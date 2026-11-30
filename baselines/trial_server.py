@@ -13,7 +13,11 @@ from datetime import datetime, timezone
 from trial_recorder import CONFIGURATIONS, TARGET_REVISION, save_json
 
 
-def server_command(configuration, root, bundle, port):
+def server_command(configuration, root, bundle, port, *, serving_mode="optimized", max_concurrency=1, enable_prefix_cache=False):
+    if serving_mode not in {"optimized", "eager-debug"}:
+        raise ValueError("Use serving_mode 'optimized' or 'eager-debug'.")
+    if not isinstance(max_concurrency, int) or isinstance(max_concurrency, bool) or max_concurrency < 1:
+        raise ValueError("max_concurrency must be a positive integer.")
     home = root / "cache/huggingface"
     backend, _ = CONFIGURATIONS[configuration]
     context = str(bundle["context_length"])
@@ -31,10 +35,13 @@ def server_command(configuration, root, bundle, port):
                    "python3", "-m", "sglang.launch_server", "--model-path", container_path(target),
                    "--served-model-name", "hpml-target", "--host", "127.0.0.1", "--port", str(port),
                    "--dtype", "bfloat16", "--context-length", context, "--mem-fraction-static", "0.7",
-                   "--max-running-requests", "1", "--attention-backend", "flashinfer",
-                   "--cuda-graph-backend-decode", "disabled", "--cuda-graph-backend-prefill", "disabled",
-                   "--disable-radix-cache", "--disable-overlap-schedule", "--random-seed", "0",
-                   "--stream-interval", "1"]
+                   "--max-running-requests", str(max_concurrency), "--attention-backend", "flashinfer"]
+        if serving_mode == "eager-debug":
+            command += ["--cuda-graph-backend-decode", "disabled", "--cuda-graph-backend-prefill", "disabled",
+                        "--disable-overlap-schedule"]
+        if not enable_prefix_cache:
+            command.append("--disable-radix-cache")
+        command += ["--random-seed", "0", "--stream-interval", "1"]
         if configuration != "ar-sglang":
             name = "eagle3-sglang" if configuration == "eagle3" else "dflash"
             draft, _ = require_snapshot(home, name)
@@ -57,11 +64,16 @@ def server_command(configuration, root, bundle, port):
         command = [str(root / "envs/hspec-cu129-py313/bin/python"), "-m", "vllm.entrypoints.openai.api_server",
                    "--model", str(target), "--tokenizer", str(target), "--served-model-name", "hpml-target",
                    "--host", "127.0.0.1", "--port", str(port), "--dtype", "bfloat16", "--seed", "0",
-                   "--tensor-parallel-size", "1", "--max-model-len", context, "--max-num-seqs", "1",
-                   "--max-num-batched-tokens", context, "--gpu-memory-utilization", "0.65",
-                   "--no-enable-prefix-caching", "--enable-chunked-prefill", "--enforce-eager",
-                   "--compilation-config", '{"mode":0}', "--attention-config", '{"backend":"FLASH_ATTN","flash_attn_version":2}',
-                   "--load-format", "safetensors", "--generation-config", "auto"]
+                   "--tensor-parallel-size", "1", "--max-model-len", context,
+                   "--max-num-seqs", str(max_concurrency),
+                   "--max-num-batched-tokens", context, "--gpu-memory-utilization", "0.65"]
+        if not enable_prefix_cache:
+            command.append("--no-enable-prefix-caching")
+        command.append("--enable-chunked-prefill")
+        if serving_mode == "eager-debug":
+            command += ["--enforce-eager", "--compilation-config", '{"mode":0}']
+        command += ["--attention-config", '{"backend":"FLASH_ATTN","flash_attn_version":2}',
+                    "--load-format", "safetensors", "--generation-config", "auto"]
         if configuration in METHODS:
             method = METHODS[configuration]
             draft, _ = require_snapshot(home, configuration, method["repo"], method["revision"])
@@ -128,6 +140,12 @@ def main():
     parser.add_argument("--prepared", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=os.environ.get("HPML_ROOT"))
     parser.add_argument("--port", type=int, default=31000)
+    parser.add_argument("--serving-mode", choices=("optimized", "eager-debug"), default="optimized",
+                        help="Enable CUDA graphs, compilation, and overlap scheduling by default; select eager-debug only for compatibility diagnostics.")
+    parser.add_argument("--max-concurrency", type=int, default=1,
+                        help="Maximum concurrent active requests allowed by the serving engine.")
+    parser.add_argument("--enable-prefix-cache", action="store_true",
+                        help="Enable prefix/radix caching (disabled by default to isolate repeated prompts).")
     parser.add_argument("--launch", action="store_true", help="Replace this foreground process with the server.")
     parser.add_argument("--record", type=Path, help="Save the exact launch settings before starting the server.")
     parser.add_argument("--diagnostic-package", type=Path, help="Select the verified directory containing the copied engine package.")
@@ -140,13 +158,17 @@ def main():
     if args.root is None:
         parser.error("Set HPML_ROOT or provide --root.")
     bundle = json.loads(args.prepared.read_text())
-    command, environment, provenance = server_command(args.configuration, args.root, bundle, args.port)
+    command, environment, provenance = server_command(
+        args.configuration, args.root, bundle, args.port,
+        serving_mode=args.serving_mode, max_concurrency=args.max_concurrency,
+        enable_prefix_cache=args.enable_prefix_cache)
     diagnostic_provenance = None
     if args.diagnostic_package is not None:
         command, diagnostic_provenance = diagnostic_command(
             command, args.configuration, args.root, args.diagnostic_package, args.diagnostic_output, args.record)
     print("Configuration: " + args.configuration, flush=True)
-    print("Context length: %d tokens. One active request. Temperature is set by the client." % bundle["context_length"], flush=True)
+    print("Context length: %d tokens. Serving mode: %s. Max concurrency: %d. Temperature is set by the client."
+          % (bundle["context_length"], args.serving_mode, args.max_concurrency), flush=True)
     print(shlex.join(command), flush=True)
     if args.launch:
         if args.record is None:
@@ -159,6 +181,8 @@ def main():
         os.umask(0o077)
         save_json(args.record, {"configuration": args.configuration, "command": command,
                                "environment": environment, "target_provenance": provenance,
+                               "serving_mode": args.serving_mode, "max_concurrency": args.max_concurrency,
+                               "prefix_cache_enabled": args.enable_prefix_cache,
                    "slurm_job_id": os.environ["SLURM_JOB_ID"], "hostname": socket.gethostname(), "uid": os.getuid(),
                    "launch_utc": datetime.now(timezone.utc).isoformat(),
                    "launch_unix_ns": time.time_ns(), "launch_perf_counter_ns": time.perf_counter_ns(),

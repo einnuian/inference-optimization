@@ -192,6 +192,12 @@ def main():
     parser.add_argument("--configurations", nargs="+", choices=CONFIGURATIONS,
                         default=[name for name in CONFIGURATIONS if name != "ar-sglang"])
     parser.add_argument("--port", type=int, default=31000)
+    parser.add_argument("--serving-mode", choices=("optimized", "eager-debug"), default="optimized",
+                        help="Passed through to trial_server.py (optimized enables CUDA graphs, compilation, and overlap scheduling).")
+    parser.add_argument("--max-concurrency", type=int, default=1,
+                        help="Passed through to trial_server.py for concurrent serving runs.")
+    parser.add_argument("--enable-prefix-cache", action="store_true",
+                        help="Passed through to trial_server.py.")
     parser.add_argument("--startup-timeout", type=float, default=1200)
     parser.add_argument("--diagnostic-runtime", type=Path,
                         help="Use isolated engine packages for a separate diagnostic sequence.")
@@ -244,7 +250,10 @@ def main():
             statuses.append(status)
             command = [sys.executable, str(base / "trial_server.py"), configuration,
                        "--prepared", str(prepared), "--record", str(record),
-                       "--port", str(args.port), "--launch"]
+                       "--port", str(args.port), "--serving-mode", args.serving_mode,
+                       "--max-concurrency", str(args.max_concurrency), "--launch"]
+            if args.enable_prefix_cache:
+                command.append("--enable-prefix-cache")
             if args.diagnostic_runtime is not None:
                 backend = CONFIGURATIONS[configuration][0]
                 package = (args.diagnostic_runtime / backend).resolve(strict=True)
@@ -297,7 +306,8 @@ def main():
     finally:
         try:
             path = output / ("sequence-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + ".json")
-            save_json(path, {"configurations": statuses, "recorded_utc": utc()})
+            save_json(path, {"configurations": statuses, "serving_mode": args.serving_mode,
+                             "max_concurrency": args.max_concurrency, "recorded_utc": utc()})
         finally:
             for signum, handler in previous_handlers.items():
                 signal.signal(signum, handler)
