@@ -128,7 +128,7 @@ def load_runtime(notebook, hf_home):
     if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
         raise ValueError("Expose exactly one allocated CUDA GPU.")
     snapshot, provenance = require_snapshot(Path(hf_home), "target", TARGET_ID, TARGET_REVISION)
-    tok = AutoTokenizer.from_pretrained(snapshot, local_files_only=True, use_fast=False)
+    tok = AutoTokenizer.from_pretrained(snapshot, local_files_only=True, use_fast=True)
     target = AutoModelForCausalLM.from_pretrained(
         snapshot, dtype=torch.bfloat16, local_files_only=True).to("cuda").eval()
     target.requires_grad_(False)
@@ -349,6 +349,17 @@ def validate_generation_payload(payload, stops, vocab_size):
     return ids, maximum, rid
 
 
+def decode_incremental_chunk(tokenizer, pending_ids, chunk, finished):
+    """Decode newly generated token IDs in O(len(chunk)) time while buffering split UTF-8 bytes."""
+    combined = pending_ids + list(chunk)
+    decoded = tokenizer.decode(combined, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+    if finished:
+        return decoded, []
+    if "\ufffd" in decoded:
+        return "", combined
+    return decoded, []
+
+
 def serve(args):
     from trial_recorder import save_json
     engine = TeamEngine(args)
@@ -400,17 +411,12 @@ def serve(args):
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
-            output, previous_text = [], ""
+            output, pending_ids = [], []
             try:
                 for chunk, reason, stop in engine.generate(prompt, maximum, rid):
                     output.extend(chunk)
-                    text = engine.ns["tok"].decode(output, skip_special_tokens=True,
-                                                   clean_up_tokenization_spaces=False)
-                    if reason is None:
-                        text = text.rstrip("\ufffd")
-                    if not text.startswith(previous_text):
-                        raise ValueError("The tokenizer rewrote previously transmitted text.")
-                    previous_text = text
+                    delta_text, pending_ids = decode_incremental_chunk(
+                        engine.ns["tok"], pending_ids, chunk, finished=reason is not None)
                     meta = {"id": rid, "completion_tokens": len(output)}
                     if reason:
                         meta.update(
@@ -426,7 +432,7 @@ def serve(args):
                             spec_num_correct_drafts=sum(r["accepted_draft_tokens"] for r in engine.rounds),
                             spec_num_proposed_drafts=8 * len(engine.rounds),
                         )
-                    event = {"output_ids": output, "text": text, "meta_info": meta}
+                    event = {"output_ids": chunk, "text": delta_text, "meta_info": meta}
                     self.wfile.write(b"data: " + json.dumps(event, ensure_ascii=False, allow_nan=False).encode() + b"\n\n")
                     self.wfile.flush()
                 self.wfile.write(b"data: [DONE]\n\n")
@@ -543,11 +549,11 @@ def record(args):
         "clock_info": vars(time.get_clock_info("perf_counter")),
         "clock_anchor": {"unix_ns": time.time_ns(), "monotonic_ns": time.perf_counter_ns()},
         "adapter_sha256": sha256(__file__), "recorder_sha256": sha256(recorder.__file__),
-        "sglang_incremental": False,
+        "sglang_incremental": True,
     })
     with recorder.LiveWriter(output / "live.jsonl") as live:
         args.live_writer = live
-        args.sglang_incremental = False
+        args.sglang_incremental = True
         recorder.measure(args, bundle, "sglang", output)
     finalize_round_artifacts(output, args.configuration)
 

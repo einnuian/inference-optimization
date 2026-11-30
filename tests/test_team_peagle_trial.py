@@ -257,6 +257,27 @@ class TeamAdapterTests(unittest.TestCase):
             team.compare(args)
         self.assertFalse(args.output.exists())
 
+    def test_incremental_chunk_decoder_buffers_split_utf8_in_linear_time(self):
+        class SplitUtf8Tokenizer:
+            def __init__(self):
+                self.calls = []
+                self.table = {1: "hi ", 2: "\ufffd", 3: "\ufffd", (2, 3): "🚀"}
+
+            def decode(self, ids, **kwargs):
+                self.calls.append(tuple(ids))
+                if tuple(ids) in self.table:
+                    return self.table[tuple(ids)]
+                return "".join(self.table.get(t, "?") for t in ids)
+
+        tok = SplitUtf8Tokenizer()
+        delta1, pending = team.decode_incremental_chunk(tok, [], [1], finished=False)
+        self.assertEqual((delta1, pending), ("hi ", []))
+        delta2, pending = team.decode_incremental_chunk(tok, pending, [2], finished=False)
+        self.assertEqual((delta2, pending), ("", [2]))
+        delta3, pending = team.decode_incremental_chunk(tok, pending, [3], finished=False)
+        self.assertEqual((delta3, pending), ("🚀", []))
+        self.assertEqual(tok.calls, [(1,), (2,), (2, 3)])
+
 
 if __name__ == "__main__":
     unittest.main()
