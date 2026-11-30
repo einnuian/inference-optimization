@@ -1,4 +1,4 @@
-"""Validate optimized and eager-debug serving commands."""
+"""Validate optimized and eager-debug serving commands and GPU monitor management."""
 
 from pathlib import Path
 import sys
@@ -9,6 +9,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "baselines"))
 import trial_server as server
+import trial_sequence as sequence
 from trial_recorder import TARGET_REVISION
 
 
@@ -70,6 +71,24 @@ class TrialServerCommandTests(unittest.TestCase):
             server.server_command("ar-sglang", self.root, self.bundle, 31000, serving_mode="invalid")
         with self.assertRaises(ValueError):
             server.server_command("ar-sglang", self.root, self.bundle, 31000, max_concurrency=0)
+
+    def test_managed_gpu_monitor_starts_and_stops_cleanly(self):
+        out = self.root / "gpu-memory.jsonl"
+        log = self.root / "gpu-memory.log"
+        fake_proc = mock.MagicMock()
+        with mock.patch.object(sequence.subprocess, "Popen", return_value=fake_proc) as popen, \
+                mock.patch.object(sequence, "stop_server") as stop:
+            with sequence.managed_gpu_monitor(ROOT / "baselines", "GPU-test", out, log, enabled=True) as path:
+                self.assertEqual(path, str(out))
+            self.assertEqual(popen.call_count, 1)
+            self.assertIn("trial_resources.py", popen.call_args.args[0][1])
+            stop.assert_called_once_with(fake_proc, timeout=10)
+
+    def test_managed_gpu_monitor_skips_when_disabled(self):
+        with mock.patch.object(sequence.subprocess, "Popen") as popen:
+            with sequence.managed_gpu_monitor(ROOT / "baselines", "GPU-test", self.root / "a", self.root / "b", enabled=False) as path:
+                self.assertIsNone(path)
+            popen.assert_not_called()
 
 
 if __name__ == "__main__":
