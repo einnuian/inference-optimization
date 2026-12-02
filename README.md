@@ -1,24 +1,20 @@
 # Inference optimization through multi-token prediction with speculative decoding
 
-This Columbia High Performance Machine Learning project investigates how a language model can generate responses faster while using less GPU time per output token. The study compares released speculative-decoding methods and evaluates feed-forward compression in a custom P-EAGLE-style drafter. The research goal is to improve generation speed and compute efficiency while preserving the target model's response behavior.
+This Columbia High Performance Machine Learning project investigates reusable architecture and method changes for faster multi-token generation with lower GPU time per output token. The research compares released speculative-decoding methods and develops an intervention that can transfer across target models. Qwen is the next target family, with later transfer studies planned for Inkling and Ergo. The exact Qwen checkpoint and next experimental design remain to be selected.
 
-In our initial evaluation, Nine configurations produce 810 timed responses from 30 selected prompts and three repetitions. DFlash leads six of the ten benchmarks in observed throughput and GPU-time efficiency. The 75% and 50% pilot widths remain slower than their matching ordinary-generation reference on every benchmark. These findings establish the next research priority: improve proposal acceptance and reduce drafting cost, then test whether the resulting architecture delivers a consistent advantage.
+The initial Llama evaluation produces 810 timed responses from nine configurations, 30 selected prompts, and three repetitions. DFlash leads six of ten benchmarks in observed throughput and GPU-time efficiency. The 75% and 50% feed-forward-width pilots remain slower than their matching ordinary-generation reference on every benchmark. These measurements provide historical evidence for evaluating the next design. The original compression hypothesis remains part of the research record, and the main intervention remains an open decision.
 
 ## Research motivation
 
 An autoregressive (AR) language model generates one token at a time. Each successive token requires another target-model evaluation. Speculative decoding introduces a smaller drafter that proposes several tokens, which the target verifies together. Acceleration depends on how much progress the target accepts and how much time drafting and verification consume.
 
-A drafter's feed-forward network transforms each hidden vector within a transformer layer. Reducing its intermediate width reduces matrix sizes while preserving the layer's input and output dimensions. A narrower network can also change proposal quality. The project examines the relationship between the compute saved by compression and the accepted progress produced during verification.
+A drafter's feed-forward network transforms each hidden vector within a transformer layer. Reducing its intermediate width reduces matrix sizes while preserving the layer's input and output dimensions. A narrower network can also change proposal quality. The original pilot examines the relationship between the compute saved by compression and the accepted progress produced during verification. The broader study considers which architectural or generation-method changes improve accepted progress per unit of GPU time and transfer across targets.
 
 ## Research questions and hypotheses
 
-The study addresses three connected questions:
+The current study asks which architecture or generation-method changes improve throughput and GPU time per output token while retaining the required response behavior and task quality. The comparison includes EAGLE-3, DFlash, P-EAGLE, and DSpark, with an ordinary-generation reference for each serving implementation. Transfer across targets is a research objective whose evaluation begins with Qwen.
 
-1. Which released implementation provides the highest throughput and lowest GPU time per output token under a shared evaluation procedure?
-2. Can a narrower feed-forward network reduce drafting cost while retaining enough accepted tokens to improve generation speed?
-3. Which changes to conditioning, drafter depth, and proposal length improve the balance between execution cost and accepted progress?
-
-The compression hypothesis predicts a speed and compute-cost benefit when reduced drafting time exceeds any additional verification work caused by lower acceptance. The architecture hypothesis predicts that better proposal quality can increase committed tokens per verification round. The next experiments test these hypotheses with fixed training conditions, matching AR references, and response-preservation checks.
+The original compression hypothesis predicts a benefit when reduced drafting time exceeds additional verification work caused by lower acceptance. The Llama pilot supplies an initial test of that hypothesis. Decisions about conditioning, drafter depth, proposal length, feed-forward width, training, and request concurrency follow selection of the next research question and controlled experiment.
 
 ## Methods and experimental scope
 
@@ -29,9 +25,10 @@ The evaluation separates the released-method comparison from the custom drafter 
 | EAGLE-3 | Feature-conditioned speculative decoding provides a released speed reference. | SGLang uses the converted released drafter and its target-only AR reference. |
 | DFlash | Block-diffusion drafting provides a second released speed reference. | SGLang uses the released UltraChat drafter and the same SGLang AR reference. |
 | P-EAGLE | Parallel drafting provides the closest released comparison for the pilot. | The H-Spec authors' Llama reproduction uses vLLM ModelRunnerV1 and a matching AR reference. |
+| DSpark | DSpark belongs to the active released-method comparison. | The existing Llama harness contains a vLLM ModelRunnerV2 configuration and matching AR reference. The initial trial has no DSpark measurements. Qwen compatibility requires qualification. |
 | Pilot FFN 100%, 75%, and 50% | Feed-forward compression tests whether a smaller custom drafter improves efficiency. | A four-layer P-EAGLE-style drafter proposes eight tokens per round and uses a Transformers AR reference. |
 
-The three released methods, three pilot widths, and three AR references form the nine completed configurations. The pilot uses the team's original imported checkpoints, whose weight hashes and available training provenance remain recorded. The supplied training file contains 200 examples. The notebook specifies one epoch and 50 optimizer updates per width. DSpark and its vLLM ModelRunnerV2 reference remain deferred.
+The three released methods, three pilot widths, and three AR references form the nine completed configurations. The pilot uses the team's original imported checkpoints, whose weight hashes and available training provenance remain recorded. The supplied training file contains 200 examples. The notebook specifies one epoch and 50 optimizer updates per width. DSpark and its vLLM ModelRunnerV2 reference were deferred during that initial trial. Both return to active comparison scope, with measurement pending.
 
 ## Evaluation design
 
@@ -44,7 +41,9 @@ The trial takes the first three prepared prompts from each of ten benchmarks. Ea
 | Conversation and instruction following | MT-Bench, Alpaca, and Arena-Hard. |
 | Summarization | CNN/DailyMail. |
 
-Every configuration uses **Meta Llama-3.1-8B-Instruct**, the same prepared input token IDs, greedy decoding at temperature zero, one active request, and a 2,048-token output limit. Each run uses one NVIDIA L40S GPU on Columbia's Insomnia cluster. The benchmark manifest and run records preserve the exact prompts, model revision, checkpoint identities, software settings, and hardware.
+Every configuration in the completed first30 trial uses **Meta Llama-3.1-8B-Instruct**, the same prepared input token IDs, greedy decoding at temperature zero, one active request, and a 2,048-token output limit. Each run uses one NVIDIA L40S GPU on Columbia's Insomnia cluster. The benchmark manifest and run records preserve the exact prompts, model revision, checkpoint identities, software settings, and hardware.
+
+The completed released-method runs use eager serving: SGLang disables CUDA graphs and overlap scheduling, and vLLM enforces eager execution with compilation disabled. Subsequent changes add an optimized serving mode, capacity flags, and an incremental team text decoder. Those changes have no measured result in this archive. The current client still submits requests sequentially, so increasing server capacity alone does not create concurrent request load.
 
 The measurement client runs on the compute node and records submission and streamed arrivals with a monotonic clock. Each timed benchmark block contains three sequential requests. Tables report the mean, sample standard deviation, and eligible repetition count. Repeated execution of the same prompts estimates timing variation. A larger prompt sample is required to evaluate generalization across a benchmark.
 
@@ -86,26 +85,25 @@ Pilot acceptance length remains approximately **1.1–1.25 tokens per verificati
 
 ## Interpretation and limitations
 
-The completed evaluation establishes baseline measurements and a first compression result. The published catalogue contains 2,056 measured cells, and the saved records preserve all 810 timed responses. The current pilot identifies concrete targets for the next architecture study: stronger proposal quality, lower drafting time, and a controlled comparison of feed-forward widths.
+The completed evaluation establishes baseline measurements and a first compression result. The published catalogue contains 2,056 measured cells, and the saved records preserve all 810 timed responses. The pilot identifies low accepted progress and substantial execution cost as questions for the next design review. Its results leave the next intervention open.
 
 **Response preservation remains unresolved.** EAGLE-3 matches its AR reference on 11 of 30 unique prompts, DFlash on 13, and P-EAGLE on 14. Each narrowed pilot matches its reference on 12. Outputs remain stable within each configuration across the three repetitions, while response lengths and stopping can differ between configurations. The speed measurements therefore describe the observed responses. An exact-preservation claim requires resolving those differences, and task accuracy remains unmeasured.
 
 The sample contains three prompts per benchmark. The five initial configurations and the full-width pilot run on one physical L40S. The narrowed pilots and their complete AR reference run on another physical L40S. The full-width pilot's paired speedup and agreement cells remain empty. The original training seed and complete training history remain unresolved. Partial memory and diagnostic coverage also limit resource comparisons, and unavailable measurements remain empty in the tables.
 
-## Next research steps
+## Next research decisions
 
-1. Establish a stronger full-width drafter with documented training data, target revision, updates, and seeds, and verify its response behavior against AR.
-2. Test conditioning, layer count, and proposal length to improve accepted progress while reducing drafting and verification time.
-3. Compare full and narrowed feed-forward widths on one physical GPU under fixed training and evaluation conditions.
-4. Measure each candidate against matched AR, EAGLE-3, DFlash, and P-EAGLE using the same throughput, GPU-time, acceptance, and response checks.
-5. Expand the held-out prompt sample, repeat training with multiple seeds, and add task-specific accuracy scoring.
-6. Extend the study to Qwen and Inkling target models after confirming runtime support and compatible drafters.
+1. Select the central architecture or generation-method hypothesis and explain how it follows from the original proposal, the pilot evidence, and the released methods.
+2. Choose the Qwen checkpoint and qualify the corresponding tokenizer, serving runtime, and available drafters.
+3. Define matched comparisons against AR, EAGLE-3, DFlash, P-EAGLE, and DSpark, recording any target-specific compatibility gaps.
+4. Specify response-preservation checks and task scoring before interpreting faster output as a research improvement.
+5. Define a transfer evaluation for Inkling and Ergo after establishing the intervention and target compatibility.
 
-A successful optimization must demonstrate higher throughput and lower GPU time per output token alongside the required response-preservation and task-quality evidence. The next phase tests that outcome through controlled architecture experiments.
+The selected design determines any training, width ablations, prompt expansion, or concurrency study. A successful optimization requires measured throughput and GPU-time gains together with the chosen response-preservation and task-quality evidence.
 
 ## Reproducibility
 
-The repository preserves the evaluation code, exact selected prompts, tokenized inputs, metric definitions, configuration summaries, allocation records, and report source. The [reproduction guide](baselines/reproducing-the-trial.md) documents runtime preparation, measurement commands, and table regeneration. The [benchmark manifest](benchmarks/manifest.json) records input hashes and source attribution.
+The repository preserves the evaluation code, exact selected prompts, tokenized inputs, metric definitions, configuration summaries, allocation records, and report source. The [reproduction guide](baselines/reproducing-the-trial.md) separates historical source replay, a fresh eager-debug measurement with current code, and table regeneration. New protocol records distinguish the current sequential procedure from the legacy archive and prevent incompatible results from silently satisfying a resumed run. The [benchmark manifest](benchmarks/manifest.json) records input hashes and source attribution.
 
 The full response archive is available in the Team-visible W&B project. The compact results and report files are included in this repository. Model weights and runtime environments retain their own storage and access requirements.
 
