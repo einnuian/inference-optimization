@@ -2,6 +2,7 @@
 """Run the prepared configurations sequentially inside one GPU allocation."""
 
 import argparse
+import warnings
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
@@ -195,10 +196,23 @@ def managed_gpu_monitor(base, gpu_uuid, output_path, log_path, enabled=True):
                "--device", str(gpu_uuid), "--output", str(output_path)]
     with Path(log_path).open("x") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        failure = None
         try:
             yield str(output_path)
+        except BaseException as error:
+            failure = error
+            raise
         finally:
-            stop_server(process, timeout=10)
+            try:
+                premature_exit = process.poll()
+                stop_server(process)
+                if premature_exit is not None:
+                    raise RuntimeError("The GPU monitor exited during measurement with code %s. Inspect %s." %
+                                       (premature_exit, log_path))
+            except Exception as cleanup_error:
+                if failure is None:
+                    raise
+                warnings.warn("GPU monitor cleanup also failed: " + str(cleanup_error), RuntimeWarning)
 
 
 def main():

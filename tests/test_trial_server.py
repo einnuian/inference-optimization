@@ -76,13 +76,14 @@ class TrialServerCommandTests(unittest.TestCase):
         out = self.root / "gpu-memory.jsonl"
         log = self.root / "gpu-memory.log"
         fake_proc = mock.MagicMock()
+        fake_proc.poll.return_value = None
         with mock.patch.object(sequence.subprocess, "Popen", return_value=fake_proc) as popen, \
-                mock.patch.object(sequence, "stop_server") as stop:
+                mock.patch.object(sequence, "stop_server", autospec=True) as stop:
             with sequence.managed_gpu_monitor(ROOT / "baselines", "GPU-test", out, log, enabled=True) as path:
                 self.assertEqual(path, str(out))
             self.assertEqual(popen.call_count, 1)
             self.assertIn("trial_resources.py", popen.call_args.args[0][1])
-            stop.assert_called_once_with(fake_proc, timeout=10)
+            stop.assert_called_once_with(fake_proc)
 
     def test_managed_gpu_monitor_skips_when_disabled(self):
         with mock.patch.object(sequence.subprocess, "Popen") as popen:
