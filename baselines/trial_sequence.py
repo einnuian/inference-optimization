@@ -2,6 +2,8 @@
 """Run the prepared configurations sequentially inside one GPU allocation."""
 
 import argparse
+import hashlib
+import json
 import warnings
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -215,6 +217,40 @@ def managed_gpu_monitor(base, gpu_uuid, output_path, log_path, enabled=True):
                 warnings.warn("GPU monitor cleanup also failed: " + str(cleanup_error), RuntimeWarning)
 
 
+def require_matching_saved_run(destination, args, root, prepared):
+    from trial_protocol import current_gpu_record, measurement_protocol, require_resume
+    from trial_recorder import INPUT_SHA256, TARGET_REVISION
+    from trial_server import server_command
+    run = json.loads((destination / "run.json").read_text())
+    raw = prepared.read_bytes()
+    bundle = json.loads(raw)
+    configuration = destination.name
+    backend = CONFIGURATIONS[configuration][0]
+    command, environment, _ = server_command(
+        configuration, root, bundle, args.port, serving_mode=args.serving_mode,
+        max_concurrency=args.max_concurrency, enable_prefix_cache=args.enable_prefix_cache)
+    expected = {
+        "configuration": configuration, "backend": backend, "gpu_uuid": args.gpu_uuid,
+        "gpu_record": current_gpu_record(args.gpu_uuid),
+        "prepared_sha256": hashlib.sha256(raw).hexdigest(), "input_sha256": INPUT_SHA256,
+        "target_revision": TARGET_REVISION, "repetitions": 3, "temperature": 0,
+        "max_new_tokens": 2048, "model": "hpml-target",
+        "measurement_protocol": measurement_protocol(backend),
+        "server_settings": {"command": command, "environment": environment,
+                            "serving_mode": args.serving_mode, "max_concurrency": args.max_concurrency,
+                            "prefix_cache_enabled": args.enable_prefix_cache,
+                            "diagnostic": bool(args.diagnostic_runtime)},
+    }
+    require_resume(run, expected)
+    if args.diagnostic_runtime:
+        manifest = args.diagnostic_runtime / backend / "diagnostic-instrumentation.json"
+        if run["server_settings"]["diagnostic"].get("instrumentation_sha256") != hashlib.sha256(manifest.read_bytes()).hexdigest():
+            raise ValueError("The saved diagnostic run uses different instrumentation. Choose a fresh output directory.")
+        entrypoint_sha = expected["measurement_protocol"]["source_sha256"]["trial_entrypoint.py"]
+        if run["server_settings"]["diagnostic"].get("entrypoint_sha256") != entrypoint_sha:
+            raise ValueError("The saved diagnostic run uses a different entrypoint. Choose a fresh output directory.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepared", type=Path, required=True)
@@ -279,6 +315,7 @@ def main():
                     except (ValueError, KeyError, TypeError, OSError) as error:
                         preserve_partial(destination, attempts, configuration, error)
                     else:
+                        require_matching_saved_run(destination, args, root, prepared)
                         print(configuration + ": the saved measurements are complete; skipping execution.", flush=True)
                         statuses.append({"configuration": configuration, "status": "previously_completed"})
                         continue

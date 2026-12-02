@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 
 from trial_recorder import CONFIGURATIONS, TARGET_REVISION, save_json
+from trial_protocol import measurement_protocol
 
 
 def server_command(configuration, root, bundle, port, *, serving_mode="optimized", max_concurrency=1, enable_prefix_cache=False):
@@ -181,6 +182,7 @@ def main():
         os.umask(0o077)
         save_json(args.record, {"configuration": args.configuration, "command": command,
                                "environment": environment, "target_provenance": provenance,
+                   "measurement_protocol": measurement_protocol(CONFIGURATIONS[args.configuration][0]),
                                "serving_mode": args.serving_mode, "max_concurrency": args.max_concurrency,
                                "prefix_cache_enabled": args.enable_prefix_cache,
                    "slurm_job_id": os.environ["SLURM_JOB_ID"], "hostname": socket.gethostname(), "uid": os.getuid(),
