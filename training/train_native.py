@@ -1,5 +1,6 @@
 """Train native Qwen3-8B baseline objectives on regenerated assistant turns."""
 import argparse
+from collections import Counter
 from contextlib import nullcontext
 import fcntl
 import hashlib
@@ -28,6 +29,7 @@ def parser():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--save-every", type=int, default=25)
     p.add_argument("--stop-after-steps", type=int)
+    p.add_argument("--profile-step", type=int, action="append", default=[])
     p.add_argument("--smoke-anchors", type=int)
     p.add_argument("--offload-activations", action="store_true")
     return p
@@ -57,6 +59,7 @@ def run(args, stop):
     import torch.distributed as dist
     from torch.nn.parallel import DistributedDataParallel
     from transformers import AutoModelForCausalLM
+    from .training_measurements import StepClock, global_counts
     from .native_baselines import NativeObjective, PE_CONFIG, PE_RELEASE
     from .regenerated_rows import RegeneratedRows
     deep_revision = subprocess.check_output(["git", "-C", str(args.deepspec_root), "rev-parse", "HEAD"],
@@ -115,7 +118,8 @@ def run(args, stop):
                      offline_feature_cache_bytes=0, offload_activations=args.offload_activations,
                      implementation_sha256={path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                          for path in (Path(__file__), Path(__file__).with_name("native_baselines.py"),
-                                      Path(__file__).with_name("regenerated_rows.py"), PE_CONFIG)})
+                                      Path(__file__).with_name("regenerated_rows.py"),
+                                      Path(__file__).with_name("training_measurements.py"), PE_CONFIG)})
     signature_file = args.run_dir / "run.json"
     if signature_file.exists() and json.loads(signature_file.read_text()) != signature:
         raise ValueError("The requested run differs from the stored experiment")
@@ -203,6 +207,7 @@ def run(args, stop):
                 json_save(best, result)
         return True
 
+    launch_id = f"{os.environ.get('SLURM_JOB_ID', 'local')}/{time.time_ns()}"
     start = time.monotonic()
     current_epoch = None
     while True:
@@ -224,7 +229,8 @@ def run(args, stop):
             current_epoch = epoch
         accumulation = args.global_batch // world
         avg_loss = torch.zeros((), device=device)
-        observed_tokens = torch.zeros((), dtype=torch.long, device=device)
+        clock = StepClock(device, completed + 1 in args.profile_step)
+        work = Counter()
         for micro in range(accumulation):
             offset = batch_index * args.global_batch + world * micro + rank
             row = train[order[offset]]
@@ -232,10 +238,14 @@ def run(args, stop):
                 loss = loss_for(row, args.seed + epoch * len(train) + offset, True)
                 (loss / accumulation).backward()
             avg_loss += loss.detach() / args.global_batch
-            observed_tokens += len(row["completion_ids"])
+            teacher_rows = len(row["prompt_ids"]) + len(row["completion_ids"])
+            work.update(objective.last_work)
+            work.update(turn_exposures=1, input_tokens=teacher_rows, assistant_input_tokens=len(row["completion_ids"]),
+                        teacher_token_rows=teacher_rows, teacher_backbone_calls=1)
             if stopped():
                 # Checkpoints contain master weights and optimizer moments only. On resume,
                 # deterministic per-turn seeds replay the unfinished accumulation from its start.
+                clock.cancel()
                 save()
                 return 75
         grad_norm = torch.nn.utils.clip_grad_norm_(trainable, 1., error_if_nonfinite=True)
@@ -245,12 +255,18 @@ def run(args, stop):
         opt.step()
         completed += 1
         dist.all_reduce(avg_loss)
-        dist.all_reduce(observed_tokens)
+        timing = clock.finish()
+        timings = [None] * world
+        dist.all_gather_object(timings, timing)
+        work = global_counts(work, device, dist)
         if rank == 0:
-            print(json.dumps(dict(event="optimizer_step", step=completed, native_loss=float(avg_loss),
-                                  grad_norm=float(grad_norm), lr=used_lr, assistant_tokens=int(observed_tokens),
-                                  peak_bytes=torch.cuda.max_memory_allocated(), elapsed_seconds=time.monotonic()-start)),
-                  flush=True)
+            receipt = dict(event="optimizer_step", step=completed, launch_id=launch_id, native_loss=float(avg_loss),
+                                  grad_norm=float(grad_norm), lr=used_lr, assistant_tokens=work["assistant_input_tokens"],
+                                  training_work=work, gpu_training_timing=timings,
+                                  peak_bytes=torch.cuda.max_memory_allocated(), elapsed_seconds=time.monotonic()-start)
+            with (args.run_dir / "optimizer-work.jsonl").open("a") as metrics:
+                print(json.dumps(receipt), file=metrics, flush=True)
+            print(json.dumps(receipt), flush=True)
         if completed % args.save_every == 0 or completed % steps_per_epoch == 0:
             save()
     save()

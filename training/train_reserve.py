@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -20,6 +21,7 @@ from .regenerated_rows import RegeneratedRows
 from .reserve_b import ReserveB, ReserveConfig
 from .reserve_rollout import train_cycle
 from .reserve_teacher import QwenBranchTeacher
+from .training_measurements import StepClock
 
 
 def output_cap(prompt, requested, limit=8192):
@@ -84,6 +86,7 @@ def arguments():
     parser.add_argument("--clip", type=float, default=1.)
     parser.add_argument("--save-every", type=int, default=100)
     parser.add_argument("--stop-after-steps", type=int)
+    parser.add_argument("--profile-step", type=int, action="append", default=[])
     parser.add_argument("--max-new-tokens", type=int, default=32)
     parser.add_argument("--decode", choices=["greedy", "stochastic", "alternating"], default="alternating")
     parser.add_argument("--temperature", type=float, default=1.)
@@ -159,11 +162,12 @@ def train(args, stop):
     cfg = ReserveConfig(states=args.states, mode=args.mode, full_head=args.full_head,
                         global_context=args.global_context)
     signature = {k: v for k, v in vars(args).items()
-                 if k not in {"teacher_snapshot", "rows", "validation_rows", "run_dir", "resume", "save_every", "stop_after_steps"}}
+                 if k not in {"teacher_snapshot", "rows", "validation_rows", "run_dir", "resume", "save_every", "stop_after_steps", "profile_step"}}
     signature.update(config=asdict(cfg), rows_sha256=rows.sha256, teacher_revision=snapshot["revision"],
                      validation_sha256=validation.sha256 if validation else None)
     sources = (Path(__file__), Path(__file__).with_name("reserve_b.py"),
-               Path(__file__).with_name("reserve_rollout.py"), Path(__file__).with_name("reserve_teacher.py"))
+               Path(__file__).with_name("reserve_rollout.py"), Path(__file__).with_name("reserve_teacher.py"),
+               Path(__file__).with_name("training_measurements.py"))
     from . import regenerated_rows
     signature.update(source_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                     for p in (*sources, Path(regenerated_rows.__file__))},
@@ -223,6 +227,7 @@ def train(args, stop):
             temp.write_text("".join(line + "\n" for line in committed))
             temp.replace(metrics)
 
+    launch_id = f"{os.environ.get('SLURM_JOB_ID', 'local')}/{time.time_ns()}"
     total_steps = args.warmup_steps + args.joint_steps
     print(json.dumps({"event": "ready", "parameters": sum(p.numel() for p in model.parameters()),
                       "train_rows": len(rows.offsets), "completed": completed,
@@ -268,11 +273,13 @@ def train(args, stop):
         numerator = 0.
         row_count = 0
         traces = []
-        start = time.monotonic()
+        clock = StepClock(device, step + 1 in args.profile_step)
+        work = Counter()
         for micro in range(args.accumulation):
             # A long accumulation window may exceed Slurm's warning time. Resume
             # its uncommitted microbatches deterministically from the last update.
             if stop[0]:
+                clock.cancel()
                 opt.zero_grad(set_to_none=True)
                 save(step)
                 print(json.dumps({"event": "interrupted", "completed_steps": step}), flush=True)
@@ -291,18 +298,27 @@ def train(args, stop):
             weighted.backward()
             numerator += float(weighted.detach())
             row_count += cycle.loss_rows
+            work.update(cycle.work)
+            work["assistant_input_tokens"] += preceding
             traces.append({"id": row_id, "preceding_assistant_tokens": preceding, "decode": decode,
                            "widths": cycle.widths, "accepted": cycle.accepted, "reached": cycle.reached,
-                           "queries": cycle.queries, "emitted": len(cycle.emitted)})
+                           "queries": cycle.queries, "emitted": len(cycle.emitted), "work": cycle.work})
         for parameter in model.parameters():
             if parameter.grad is not None:
                 parameter.grad.div_(row_count)
         norm = torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip, error_if_nonfinite=True)
         opt.step()
-        torch.cuda.synchronize()
+        timing = clock.finish()
         record = {"step": step + 1, "phase": phase, "kl": numerator / row_count, "loss_rows": row_count,
-                  "traces": traces, "grad_norm": float(norm), "elapsed_seconds": time.monotonic() - start,
+                  "traces": traces, "grad_norm": float(norm), "elapsed_seconds": timing["training_step_wall_seconds"],
+                  "training_work": dict(work), "gpu_training_timing": [timing],
                   "peak_device_bytes": torch.cuda.max_memory_allocated()}
+        # Preserve completed execution attempts even when the last durable optimizer
+        # checkpoint requires this update to be replayed after a crash.
+        with (args.run_dir / "optimizer-work.jsonl").open("a") as audit:
+            print(json.dumps({"step": step + 1, "launch_id": launch_id, "phase": phase,
+                              "training_work": dict(work), "gpu_training_timing": [timing]}),
+                  file=audit, flush=True)
         old_epoch = step * args.accumulation // len(rows)
         new_epoch = (step + 1) * args.accumulation // len(rows)
         candidate_due = new_epoch > old_epoch or step + 1 in {args.warmup_steps, total_steps}

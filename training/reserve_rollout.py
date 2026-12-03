@@ -1,9 +1,11 @@
 """Exact verification and branch-conditioned, on-policy four-round training."""
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 
 import torch
 
 from .reserve_b import History, draw
+from .training_measurements import reserve_round
 
 
 @dataclass
@@ -58,10 +60,12 @@ class Cycle:
     widths: list
     queries: list
     loss_rows: int
+    work: dict = field(default_factory=dict)
 
 
 def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
-                phase="joint", max_new_tokens=32, temperature=1., target_logits_fn=None):
+                phase="joint", max_new_tokens=32, temperature=1., target_logits_fn=None,
+                score_loss=True, after_prefill=None):
     """Average forward KL on reached rows; warmup uses every actual branch row of F.
 
     target_logits_fn(prefix_ids, logits) optionally implements deployment processors.
@@ -71,11 +75,16 @@ def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
     if phase not in {"warmup", "joint"} or max_new_tokens <= 0 or temperature <= 0:
         raise ValueError("Invalid training phase, output cap or soft-target temperature")
     anchor, position = teacher.begin(prompt)
+    work = Counter(anchors=1, turn_exposures=1, input_tokens=len(prompt), teacher_backbone_calls=int(len(prompt) > 1),
+                   teacher_token_rows=len(prompt) - 1, prefill_token_rows=len(prompt) - 1)
     emitted, accepted, reached, widths, queries = [], [], [], [], []
+    prior_bank = displacement = 0
     prefix = [int(i) for i in prompt]
     eos = frozenset(eos)
     history, total, count = None, None, 0
     try:
+        if after_prefill is not None:
+            after_prefill()
         for step in range(1 if phase == "warmup" else 4):
             remaining = max_new_tokens - len(emitted)
             bank, positions = model(teacher, anchor, position, step, history)
@@ -90,13 +99,17 @@ def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
                                             for i, row in enumerate(p_logits)])
                 outcome = verify(ids, q_logits, p_logits, mode, eos, remaining, generator)
                 scored = len(ids) if phase == "warmup" else outcome.reached
-                logp = p_logits[:scored].float().log_softmax(-1)
-                p = logp.exp()
-                # Filtered-out target tokens carry zero mass, including their entropy.
-                entropy_term = torch.where(p > 0, p * logp, 0.).sum()
-            loss = entropy_term - (p * q_logits[:scored].float().log_softmax(-1)).sum()
-            total = loss if total is None else total + loss
-            count += scored
+                if score_loss:
+                    logp = p_logits[:scored].float().log_softmax(-1)
+                    p = logp.exp()
+                    # Filtered-out target tokens carry zero mass, including their entropy.
+                    entropy_term = torch.where(p > 0, p * logp, 0.).sum()
+            if score_loss:
+                loss = entropy_term - (p * q_logits[:scored].float().log_softmax(-1)).sum()
+                total = loss if total is None else total + loss
+                count += scored
+            work.update(reserve_round(model.c, step, len(ids), width, prior_bank, displacement, len(bank), outcome))
+            prior_bank, displacement = len(bank), len(outcome.emitted)
             emitted.extend(outcome.emitted)
             prefix.extend(outcome.emitted)
             accepted.append(outcome.accepted)
@@ -106,9 +119,12 @@ def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
             if outcome.terminal or phase == "warmup" or step == 3:
                 break
             rejected = teacher.commit(outcome.accepted, outcome.rejected)
+            work["committed_state_transitions"] += 1
+            work["rejected_feature_rows_retained"] += len(ids) - outcome.accepted if outcome.rejected else 0
             history = History(bank, positions, ids.detach(), outcome.accepted, rejected)
             position += len(outcome.emitted)
             anchor = outcome.emitted[-1]
     finally:
         teacher.finish()
-    return Cycle(total / count, emitted, accepted, reached, widths, queries, count)
+    work["supervised_prediction_rows"] = count
+    return Cycle(total / count if score_loss else None, emitted, accepted, reached, widths, queries, count, dict(work))

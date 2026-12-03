@@ -5,6 +5,8 @@ from pathlib import Path
 import torch
 from torch import nn
 
+from .training_measurements import native_counts
+
 
 PE_RELEASE = "9cb73539f7c6cea840c46f5a8f09180dafd2f574"
 PE_CONFIG = Path(__file__).with_name("peagle_qwen3_8b_config.json")
@@ -102,10 +104,13 @@ class NativeObjective(nn.Module):
 
     def forward(self, batch):
         if self.method == "peagle":
-            return self.draft(**batch, **self.cod)[1]
+            _, loss, metrics = self.draft(**batch, **self.cod)
+            self.last_work = native_counts(self.method, batch, metrics, self.cod["num_depths"])
+            return loss
         if self.method == "eagle3":
             from deepspec.modeling.eagle3.loss import compute_eagle3_loss
 
+            self.last_work = native_counts(self.method, batch, None, self.recipe.ttt_length)
             return compute_eagle3_loss(model=self.draft, batch=batch,
                                        ttt_length=self.recipe.ttt_length,
                                        step_loss_decay=self.recipe.step_loss_decay)
@@ -114,6 +119,7 @@ class NativeObjective(nn.Module):
         outputs = self.draft(input_ids=batch["input_ids"], loss_mask=batch["loss_mask"],
                              target_hidden_states=batch["target_hidden_states"],
                              target_last_hidden_states=batch["target_last_hidden_states"])
+        self.last_work = native_counts(self.method, batch, outputs)
         return compute_dspark_loss(outputs=outputs, ce_loss_alpha=self.recipe.ce_loss_alpha,
                                    l1_loss_alpha=self.recipe.l1_loss_alpha,
                                    confidence_head_alpha=self.recipe.confidence_head_alpha,
