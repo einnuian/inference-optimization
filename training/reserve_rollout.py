@@ -17,6 +17,29 @@ class Outcome:
     terminal: bool
 
 
+def _integer_masses(weights):
+    """Express all finite FP32 categorical weights in units of 2**-149."""
+    masses = []
+    for weight in weights.tolist():
+        numerator, denominator = weight.as_integer_ratio()
+        masses.append(numerator << (150 - denominator.bit_length()))
+    return masses
+
+
+def _exact_correction(p_weights, q_weights, token, uniform, generator):
+    """Resolve an FP64 empty-residual rejection using the same draw and exact masses."""
+    p, q = _integer_masses(p_weights), _integer_masses(q_weights)
+    zp, zq = sum(p), sum(q)
+    u, d = float(uniform).as_integer_ratio()
+    if u * q[token] * zp < d * p[token] * zq:
+        return None
+    # Rejection implies an exact deficit at token. Conservation gives a surplus elsewhere.
+    residual = [max(0, a * zq - b * zp) for a, b in zip(p, q)]
+    total = sum(residual)
+    probabilities = p_weights.new_tensor([r / total for r in residual], dtype=torch.float64)
+    return int(torch.multinomial(probabilities, 1, generator=generator))
+
+
 @torch.no_grad()
 def verify(proposals, q_logits, p_logits, mode, eos, remaining, generator):
     """p contains one conditional per proposal plus the full-acceptance bonus."""
@@ -28,16 +51,20 @@ def verify(proposals, q_logits, p_logits, mode, eos, remaining, generator):
             fallback = int(p_logits[j].argmax())
             accept = token == fallback
         elif mode == "stochastic":
-            # Use the same FP32 softmax used to sample q; accumulate residuals in FP64.
-            p = p_logits[j].float().softmax(-1).double()
-            q = q_logits[j].float().softmax(-1).double()
+            # multinomial samples relative FP32 weights. Their rounded totals can differ.
+            p_weights = p_logits[j].float().softmax(-1).double()
+            q_weights = q_logits[j].float().softmax(-1).double()
+            p, q = p_weights / p_weights.sum(), q_weights / q_weights.sum()
             ratio = (p[token] / q[token]).clamp(max=1)
-            accept = bool(torch.rand((), device=q.device, generator=generator, dtype=torch.float64) < ratio)
+            uniform = torch.rand((), device=q.device, generator=generator, dtype=torch.float64)
+            accept = bool(uniform < ratio)
             if not accept:
                 residual = (p - q).clamp_min(0)
-                if not bool(residual.sum() > 0):
-                    raise FloatingPointError("Rejection produced an empty positive residual")
-                fallback = int(torch.multinomial(residual, 1, generator=generator))
+                if bool(residual.sum() > 0):
+                    fallback = int(torch.multinomial(residual, 1, generator=generator))
+                else:
+                    fallback = _exact_correction(p_weights, q_weights, token, uniform, generator)
+                    accept = fallback is None
         else:
             raise ValueError("Unknown verifier mode")
         if not accept:
