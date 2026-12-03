@@ -32,7 +32,7 @@ mkdir -p "$HPML_TRAIN_ROOT/envs"
 export PYTHONPATH="$HPML_DATA_TARGET${PYTHONPATH:+:$PYTHONPATH}"
 HPML_SQLITE_BASE=${SLURM_TMPDIR:-"${TMPDIR:-$HPML_TRAIN_ROOT/data/scratch}"}
 mkdir -p "$HPML_SQLITE_BASE"
-exec "$HPML_DATA_PYTHON" "$HPML_DATA_SRC/screen_generated.py" \
+exec "$HPML_DATA_PYTHON" "$HPML_DATA_SRC/screen_after_generation_audit.py" \
     --cache "$HPML_TRAIN_ROOT/data/raw" --benchmarks "$HPML_TRAIN_ROOT/benchmarks" \
     --snapshot "$HPML_TRAIN_ROOT/teacher-snapshot.json" --speed-dir "$HPML_TRAIN_ROOT/data/speed-v11-native" \
     --corpus "$HPML_TRAIN_ROOT/data/grouped-final" --scratch "$HPML_SQLITE_BASE" "$@"
