@@ -20,6 +20,7 @@ import torch
 from .regenerated_rows import RegeneratedRows
 from .reserve_b import ReserveB, ReserveConfig
 from .reserve_rollout import train_cycle
+from .refresh_warmup import distill_turn
 from .reserve_teacher import QwenBranchTeacher
 from .training_measurements import StepClock
 from .candidate_retention import CandidateRetention, sync_dir, write_json
@@ -41,13 +42,16 @@ class TrainingRows(RegeneratedRows):
         self.permutation = None
         self.epoch = None
 
-    def anchor(self, cursor):
+    def row_for(self, cursor):
         epoch, row_idx = divmod(cursor, len(self.offsets))
         if epoch != self.epoch:
             self.permutation = list(range(len(self.offsets)))
             random.Random(self.seed + epoch).shuffle(self.permutation)
             self.epoch = epoch
-        row = self[self.permutation[row_idx]]
+        return self[self.permutation[row_idx]]
+
+    def anchor(self, cursor):
+        row = self.row_for(cursor)
         # A known response prefix ends immediately before a randomly chosen assistant token.
         preceding = random.Random(f"{self.seed}/{cursor}/anchor").randrange(len(row["completion_ids"]))
         return row["prompt_ids"] + row["completion_ids"][:preceding], row["id"], preceding
@@ -79,6 +83,8 @@ def arguments():
     parser.add_argument("--validation-rows", type=Path)
     parser.add_argument("--validation-prompts", type=int,
                         help="Fixed count from validation_selection; default uses every turn")
+    parser.add_argument("--warmup-input", choices=["proposals", "teacher_forced"], default="proposals")
+    parser.add_argument("--refresh-anchors", type=int, default=1)
     parser.add_argument("--warmup-steps", type=int, required=True)
     parser.add_argument("--joint-steps", type=int, required=True)
     parser.add_argument("--accumulation", type=int, default=1)
@@ -100,6 +106,8 @@ def arguments():
     parser.add_argument("--global-context", action="store_true")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
+    if args.refresh_anchors < 1 or (args.warmup_input == "proposals" and args.refresh_anchors != 1):
+        parser.error("Multiple refresh anchors require teacher-forced warmup")
     if min(args.warmup_steps, args.joint_steps) < 0 or args.warmup_steps + args.joint_steps < 1:
         parser.error("Select at least one optimizer step")
     if min(args.accumulation, args.max_new_tokens, args.save_every, args.lr, args.clip, args.temperature) <= 0:
@@ -173,7 +181,8 @@ def train(args, stop):
     sources = (Path(__file__), Path(__file__).with_name("reserve_b.py"),
                Path(__file__).with_name("reserve_rollout.py"), Path(__file__).with_name("reserve_teacher.py"),
                Path(__file__).with_name("training_measurements.py"),
-               Path(__file__).with_name("candidate_retention.py"), Path(__file__).with_name("screened_inputs.py"))
+               Path(__file__).with_name("candidate_retention.py"), Path(__file__).with_name("screened_inputs.py"),
+               Path(__file__).with_name("refresh_warmup.py"))
     from . import regenerated_rows
     signature.update(source_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                     for p in (*sources, Path(regenerated_rows.__file__))},
@@ -205,6 +214,15 @@ def train(args, stop):
     if eos_ids is None:
         eos_ids = target.config.eos_token_id
     eos_ids = [eos_ids] if isinstance(eos_ids, int) else (eos_ids or [])
+    if args.purpose == "study":
+        initialization = args.run_dir / "initialization.pt"
+        if not initialization.exists():
+            # B initializes its trainable parameters on CPU. This small RNG snapshot
+            # recreates the exact pre-update candidate for the fixed validation probe.
+            atomic_checkpoint(initialization, {"kind": "cpu_rng_initialization", "step": 0,
+                                              "signature": signature, "config": asdict(cfg),
+                                              "torch_rng_state": torch.get_rng_state(),
+                                              "dtype": str(torch.get_default_dtype())})
     model = ReserveB(cfg).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(.9, .95),
                             weight_decay=args.weight_decay, fused=True)
@@ -298,6 +316,24 @@ def train(args, stop):
                 print(json.dumps({"event": "interrupted", "completed_steps": step}), flush=True)
                 return 75
             cursor = step * args.accumulation + micro
+            if phase == "warmup" and args.warmup_input == "teacher_forced":
+                row = rows.row_for(cursor)
+                refreshed = distill_turn(model, teacher, row, seed=args.seed, cursor=cursor,
+                                         anchors=args.refresh_anchors, temperature=args.temperature,
+                                         eos=eos_ids, stop=stop, autocast_dtype=torch.bfloat16,
+                                         max_new_tokens=args.max_new_tokens)
+                if refreshed is None:
+                    clock.cancel()
+                    opt.zero_grad(set_to_none=True)
+                    save(step)
+                    return 75
+                summed_kl, observed, sampled = refreshed
+                numerator += summed_kl
+                row_count += observed["supervised_prediction_rows"]
+                work.update(observed)
+                traces.append({"id": row["id"], "warmup_input": "teacher_forced", "anchors": sampled,
+                               "work": dict(observed)})
+                continue
             prompt, row_id, preceding = rows.anchor(cursor)
             decode = args.decode if args.decode != "alternating" else ("greedy" if cursor % 2 == 0 else "stochastic")
             rng = torch.Generator(device=device).manual_seed(args.seed + cursor)

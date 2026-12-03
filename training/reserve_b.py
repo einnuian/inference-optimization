@@ -124,6 +124,14 @@ class PrefixHead(nn.Module):
         self.full = linear(c.summary, c.rank) if c.full_head else None
 
     def propose(self, rows, anchor_id, mode, generator, eos):
+        return self._condition(rows, anchor_id, mode, generator, eos, None)
+
+    def forced_logits(self, rows, anchor_id, tokens):
+        if len(tokens) != len(rows) or not len(tokens):
+            raise ValueError("Each draft row requires one reference token")
+        return self._condition(rows, anchor_id, None, None, (), tokens)[1]
+
+    def _condition(self, rows, anchor_id, mode, generator, eos, tokens):
         z = self.project(rows)
         base = F.linear(z, self.table.weight)
         candidates = None if self.full else stable_shortlist(base.detach(), self.c.shortlist)
@@ -141,7 +149,7 @@ class PrefixHead(nn.Module):
                 corrected = base[j].float().scatter_add(0, selected, delta.float())
             logits.append(corrected)
             with torch.no_grad():
-                previous_id = draw(corrected, mode, generator)
+                previous_id = draw(corrected, mode, generator) if tokens is None else tokens[j]
             ids.append(previous_id)
             if previous_id in eos:
                 break
