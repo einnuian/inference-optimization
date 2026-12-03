@@ -101,6 +101,26 @@ def hf(ar, key, target_path, draft_path, source, ids, eos):
     return outputs, evidence
 
 
+def peagle_build(versions):
+    record_path = Path(sys.prefix) / "hpml-setup.json"
+    raw = record_path.read_bytes()
+    record = json.loads(raw)
+    expected = {
+        "source_revisions":{"VLLM":"752a3a504485790a2e8491cacbb35c137339ad34",
+                            "SPECULATORS":"3251ed020cfc954717c1d075d83dca8721713f0c",
+                            "HSPEC":"de911876905440bfd8edfa78b482050f7ac0279c"},
+        "patch_sha256":{"VLLM":"2c59f719bcd1d5747971575f1e65f2770c05891487b353f38d72225f0ec52bdd",
+                        "SPECULATORS":"8fd05dd3fbed949b47adc81aef9aeb1726011347015ffaaeecedc839fe472860"},
+        "vllm_wheel_sha256":"9e206f370c934a2d4b6b1f05d3d09708d344e05d80260189ef19f60755709431",
+        "patched_module_imports":"passed","cuda_runtime":"12.9",
+    }
+    if any(record.get(k) != v for k,v in expected.items()) or any(record.get(k) != v for k,v in versions.items()):
+        raise ValueError("P-EAGLE runtime differs from the patched build record")
+    if versions["vllm"] != "0.25.1+cu129.hspec" or versions["torch"] != "2.11.0+cu129":
+        raise ValueError("Unexpected patched vLLM or CUDA Torch version")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def peagle(ar, target_path, draft_path, ids, eos):
     from vllm import LLM, SamplingParams
     args = dict(model=target_path, tokenizer=target_path, dtype="bfloat16", tensor_parallel_size=1,
@@ -176,14 +196,17 @@ def main():
     versions = {n:version(n) for n in (("torch","transformers","vllm","speculators") if key == "peagle"
                                         else ("torch","transformers"))}
     ar = args.stage == "ar"
+    build_receipt = None
     if key == "peagle":
-        if versions["vllm"].split("+")[0] != "0.25.1":
-            raise RuntimeError("Use the registered patched vLLM 0.25.1 P-EAGLE environment")
+        build_receipt = peagle_build(versions)
         outputs, evidence = peagle(ar, snap["path"], str(draft_path), ids, eos)
     else:
+        expected = "4.57.3" if key == "dflash-author" else "5.10.2"
+        if versions["transformers"] != expected:
+            raise RuntimeError(f"Registered Transformers version is {expected} for {key}")
         outputs, evidence = hf(ar, key, snap["path"], str(draft_path), source, ids, eos)
     identity = {"method":key, "target_revision":snap["revision"], "draft_revision":release["revision"],
-                "versions":versions, "cap":CAP, "eos":eos, "prompts":PROMPTS, "temperature":0.0,
+                "versions":versions, "patched_build_sha256":build_receipt, "cap":CAP, "eos":eos, "prompts":PROMPTS, "temperature":0.0,
                 "catalog_sha256":verified["catalog_sha256"], "qualifier_sha256":hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
     write_record(folder/(args.stage+".json"), {"stage":args.stage,"identity":identity,"evidence":evidence,
                  "gpu":torch.cuda.get_device_name(0),"job_id":os.getenv("SLURM_JOB_ID"),
