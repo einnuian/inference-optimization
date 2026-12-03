@@ -41,8 +41,9 @@ def main():
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         os.set_inheritable(lock.fileno(),True)
         fds=[lock.fileno()]
-        if os.environ.get("HPML_WORK_LEASE_FD"):
-            fds.append(int(os.environ["HPML_WORK_LEASE_FD"]))
+        for key in ("HPML_WORK_LEASE_FD","HPML_MASTER_PORT_FD"):
+            if os.environ.get(key):
+                fds.append(int(os.environ[key]))
         gpu_uuid=device_uuid()
         # Preserve finished pairs across allocations. Restart an orphaned half-pair on the new GPU.
         for repeat in range(3):
