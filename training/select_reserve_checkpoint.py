@@ -1,0 +1,243 @@
+"""Select a B study checkpoint from paired greedy and stochastic validation cycles."""
+import argparse
+from collections import Counter, defaultdict
+import hashlib
+import json
+import math
+from pathlib import Path
+import random
+
+from .candidate_retention import sha_file, write_json
+
+
+LAWS = ("greedy","stochastic")
+PHASES = ("F","R1","R2","R3")
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def registry(run):
+    signature = read(run / "run-signature.json")
+    saved = read(run / "study-candidates.json")
+    computed = hashlib.sha256(json.dumps(signature,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    if (saved["signature_sha256"] != computed or not saved["study_complete"] or
+            saved["completed_steps"] != saved["total_steps"] or signature["purpose"] != "study"):
+        raise ValueError("Checkpoint selection requires a complete study registry and its original signature")
+    if signature["joint_steps"] < 1 or saved["total_steps"] != signature["warmup_steps"] + signature["joint_steps"]:
+        raise ValueError("The study must include its complete joint phase")
+    eligible = {}
+    for candidate in sorted(saved["candidates"].values(),key=lambda v:v["step"]):
+        step = candidate["step"]
+        if step <= signature["warmup_steps"]:
+            continue
+        path = run / "study-candidates" / f"step-{step}.pt"
+        if (path != run / candidate["path"] or sha_file(path) != candidate["sha256"] or
+                not 0 < step <= saved["total_steps"]):
+            raise ValueError("A registered study candidate differs from its recorded weight identity")
+        eligible[f"step-{step}"] = candidate
+    if (f"step-{signature['warmup_steps']+1}" not in eligible or
+            f"step-{saved['total_steps']}" not in eligible):
+        raise ValueError("The earliest and final joint candidates must both be present")
+    return signature, eligible
+
+
+def checked_panel(directories, signature, candidates, selection):
+    from .measure_reserve_candidates import selected_inputs
+    from .regenerated_rows import RegeneratedRows
+    rows = RegeneratedRows(selection,split="validation_selection",revision=signature["teacher_revision"])
+    data, evidence, shared = {}, {}, None
+    try:
+        if rows.sha256 != signature["validation_sha256"]:
+            raise ValueError("The selection export differs from the training signature")
+        for folder in directories:
+            runfile, rawfile, summaryfile = (folder/name for name in ("run.json","cycles.jsonl","summary.json"))
+            run, summary = read(runfile),read(summaryfile)
+            law = run["mode"]
+            if law not in LAWS or law in data or run["comparison"] != "curriculum":
+                raise ValueError("Provide one complete fixed-architecture panel for each decoding law")
+            measured = {k:run[k] for k in ("selection_sha256","teacher_revision","seed","requested_turns","repetitions",
+                         "warmup_turns_per_candidate_repeat","comparison","timing","torch","gpu_model","cuda_runtime",
+                         "transformers","evaluation_source_sha256","candidate_order","checkpoint_sha256")}
+            if shared is not None and measured != shared:
+                raise ValueError("The two decoding panels use different data, weights or timing settings")
+            shared = measured
+            if (summary["run_sha256"] != sha_file(runfile) or summary["cycles_sha256"] != sha_file(rawfile)
+                    or run["checkpoint_sha256"] != {k:v["sha256"] for k,v in candidates.items()}
+                    or len(run["candidate_order"]) != len(candidates) or set(run["candidate_order"]) != set(candidates)
+                    or run["selection_sha256"] != rows.sha256 or run["teacher_revision"] != signature["teacher_revision"]
+                    or run["seed"] != signature["seed"] or run["repetitions"] < 1 or run["repetitions"] % len(candidates)
+                    or run["requested_turns"] != min(signature["validation_prompts"] or len(rows),len(rows))):
+                raise ValueError("The completed panel lacks the complete set of registered candidates or balanced rotations")
+            protocol = summary["protocol"]
+            fields = ("rows_sha256","temperature","max_new_tokens","decode","seed","accumulation","warmup_steps",
+                      "joint_steps","lr","clip","weight_decay","validation_prompts","source_sha256","runtime",
+                      "screened_export","row_milestone")
+            if (any(protocol[k] != signature[k] for k in fields) or protocol["architecture"] != signature["config"]
+                    or any(summary["curricula"][c] != {k:signature[k] for k in ("warmup_input","refresh_anchors")}
+                           for c in candidates)):
+                raise ValueError("Candidate architecture, corpus or training protocol differs from the study")
+            n = run["requested_turns"]
+            expected = {(id_,cut,seed): (group,source) for id_,group,source,cut,_,seed in selected_inputs(rows,run["seed"],n)}
+            samples = {c:{} for c in candidates}
+            with rawfile.open() as handle:
+                for line in handle:
+                    row = json.loads(line)
+                    label, repeat = row["candidate"],row["repeat"]
+                    key = (row["id"],row["cut"],row["seed"])
+                    if (label not in samples or row["mode"] != law or row["step"] != candidates[label]["step"]
+                            or not 0 <= repeat < run["repetitions"] or expected.get(key) != (row["group_id"],row["source"])
+                            or (key,repeat) in samples[label]):
+                        raise ValueError("Duplicate, foreign or unpaired validation cycle")
+                    a,r,w = row["accepted"],row["reached"],row["widths"]
+                    elapsed, tokens = row["cycle_seconds"],row["work"]["emitted_tokens"]
+                    if (not 1 <= len(a) == len(r) == len(w) <= 4 or not math.isfinite(elapsed) or elapsed <= 0
+                            or not 1 <= tokens <= signature["max_new_tokens"]
+                            or any(not 0 <= x <= y <= z <= 7 or min(y,z)<1 for x,y,z in zip(a,r,w))):
+                        raise ValueError("Invalid duration, token count or phase measurements")
+                    samples[label][(key,repeat)] = (row["group_id"],row["source"],a,r,w,tokens,elapsed)
+            expected_count = n * run["repetitions"]
+            if len(expected) != n or any(len(v) != expected_count or summary["candidates"][k]["cycles"] != expected_count
+                                          for k,v in samples.items()):
+                raise ValueError("Incomplete fixed validation panel")
+            data[law] = samples
+            evidence[law] = {"summary_sha256":sha_file(summaryfile),"run_sha256":summary["run_sha256"],
+                             "cycles_sha256":summary["cycles_sha256"],"job_id":run.get("job_id")}
+    finally:
+        rows.close()
+    if set(data) != set(LAWS):
+        raise ValueError("Both greedy and stochastic panels are required")
+    return data,evidence
+
+
+def group_vectors(data,labels):
+    vectors = defaultdict(lambda:defaultdict(dict))
+    phase_report = {}
+    sources = defaultdict(Counter)
+    for law in LAWS:
+        phase_report[law] = {}
+        for label in labels:
+            grouped = defaultdict(list)
+            phases = {key:Counter() for key in PHASES}
+            for group,source,a,r,w,tokens,elapsed in data[law][label].values():
+                grouped[group].append((a[0],tokens,elapsed))
+                if law == LAWS[0] and label == labels[0]:
+                    sources[group][source] += 1
+                for i,(accepted,reached,width) in enumerate(zip(a,r,w)):
+                    phases[PHASES[i]].update(cycles=1,accepted=accepted,reached=reached,submitted=width)
+            count = len(data[law][label])
+            for group, values in grouped.items():
+                vectors[group][law][label] = tuple(sum(col)/len(col) for col in zip(*values))
+            phase_report[law][label] = {"phases":phases,"cycles":count,"recurrent_accepted_per_original_cycle":
+                    sum(phases[k]["accepted"] for k in PHASES[1:])/count,
+                    "committed_tokens_per_verification":sum(v[5] for v in data[law][label].values()) /
+                        sum(v["cycles"] for v in phases.values())}
+    strata = defaultdict(list)
+    for group,counts in sorted(sources.items()):
+        strata[min(counts,key=lambda s:(-counts[s],s))].append(group)
+    return vectors,strata,phase_report
+
+
+def contrast(vectors,group_ids,a,b):
+    acceptance, relative_rate = 0.,0.
+    for law in LAWS:
+        totals = {}
+        for label in (a,b):
+            totals[label] = [sum(col) for col in zip(*(vectors[g][law][label] for g in group_ids))]
+        va,vb = totals[a],totals[b]
+        acceptance += (vb[0]-va[0])/len(group_ids)/2
+        relative_rate += ((vb[1]/vb[2])/(va[1]/va[2])-1)/2
+    return acceptance,relative_rate
+
+
+def decide(data,candidates,replicates=2000,seed=42):
+    labels = sorted(candidates,key=lambda label:candidates[label]["step"])
+    vectors,strata,phases = group_vectors(data,labels)
+    if len(vectors) < 2 or replicates < 2:
+        raise ValueError("Paired bootstrap selection requires multiple groups and replicates")
+    incumbent = labels[0]
+    comparisons = []
+    for challenger in labels[1:]:
+        point = contrast(vectors,sorted(vectors),incumbent,challenger)
+        rng = random.Random(seed)
+        simulations = []
+        for _ in range(replicates):
+            groups = [g for members in strata.values() for g in rng.choices(members,k=len(members))]
+            simulations.append(contrast(vectors,groups,incumbent,challenger))
+        ci = []
+        for axis in zip(*simulations):
+            ordered = sorted(axis)
+            ci.append([ordered[int((replicates-1)*.025)],ordered[int((replicates-1)*.975)]])
+        promote = ((ci[0][0] >= .10 and ci[1][0] >= -.05) or (ci[0][0] >= -.10 and ci[1][0] >= .05))
+        comparisons.append({"incumbent":incumbent,"challenger":challenger,"promoted":promote,
+                            "first_accepted_difference":point[0],"first_accepted_ci95":ci[0],
+                            "relative_cycle_throughput":point[1],"relative_cycle_throughput_ci95":ci[1]})
+        if promote:
+            incumbent = challenger
+    return {"selected":incumbent,"comparisons":comparisons,"phase_measurements":phases,
+            "replicates":replicates,"bootstrap_seed":seed,"source_stratum_groups":{s:len(g) for s,g in strata.items()},
+            "scope":"Exploratory checkpoint selection on paired validation turns. Final evaluation uses unseen inputs."}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action",choices=("list","plan","select"))
+    parser.add_argument("--run",type=Path,required=True)
+    parser.add_argument("--measurement",type=Path,action="append",default=[])
+    parser.add_argument("--selection",type=Path)
+    parser.add_argument("--teacher-snapshot",type=Path)
+    args = parser.parse_args()
+    if args.action == "select":
+        from .train_reserve import exclusive_run
+        with exclusive_run(args.run):
+            selected = args.run / "selected-checkpoint.json"
+            if args.selection is None:
+                parser.error("Selection requires the frozen validation-selection export")
+            sig,eligible = registry(args.run)
+            data,evidence = checked_panel(args.measurement,sig,eligible,args.selection)
+            results = decide(data,eligible)
+            results.update(candidate=eligible[results["selected"]],measurement_evidence=evidence,
+                           registry_sha256=sha_file(args.run/"study-candidates.json"),source_sha256=sha_file(Path(__file__)))
+            write_json(selected,results)
+        return
+    sig,eligible = registry(args.run)
+    if args.action == "plan":
+        if args.selection is None:
+            parser.error("Planning requires the frozen validation-selection export")
+        from .regenerated_rows import RegeneratedRows
+        rows = RegeneratedRows(args.selection,split="validation_selection",revision=sig["teacher_revision"])
+        try:
+            if rows.sha256 != sig["validation_sha256"]:
+                raise ValueError("The selection export differs from the training signature")
+            turns = min(sig["validation_prompts"] or len(rows),len(rows))
+            warm = min(2,len(rows))
+        finally:
+            rows.close()
+        count = len(eligible)
+        repeats = max(2,count)
+        plan = {"candidates":count,"turns_per_law":turns,"repetitions_per_law":repeats,
+                "measured_cycles":2 * count * repeats * turns,"warmup_cycles":2 * count * repeats * warm,
+                "eligible_checkpoint_bytes":sum((args.run/v["path"]).stat().st_size for v in eligible.values()),
+                "laws":LAWS,"candidate_order":list(eligible),"comparison":"curriculum"}
+        if args.teacher_snapshot is not None:
+            teacher = read(args.teacher_snapshot)
+            if teacher["model_id"] != "Qwen/Qwen3-8B" or teacher["revision"] != sig["teacher_revision"]:
+                raise ValueError("The evaluation plan requires the training run's frozen teacher")
+            common = ["-m","training.measure_reserve_candidates","--compare","curriculum","--prompts",str(turns),
+                      "--warmup-turns","2","--repeats",str(repeats),"--seed",str(sig["seed"]),
+                      "--selection",str(args.selection.resolve()),"--teacher-snapshot",str(args.teacher_snapshot.resolve())]
+            for k,v in eligible.items():
+                common.extend(["--candidate",f"{k}={args.run.resolve()/v['path']}"])
+            dirs = [args.run.resolve()/("selection-"+law) for law in LAWS]
+            plan["python_arguments"] = [common + ["--decode",law,"--out",str(path)] for law,path in zip(LAWS,dirs)]
+            plan["select_python_arguments"] = ["-m","training.select_reserve_checkpoint","select","--run",
+                 str(args.run.resolve()),"--selection",str(args.selection.resolve()),
+                 "--measurement",str(dirs[0]),"--measurement",str(dirs[1])]
+        print(json.dumps(plan,indent=2))
+        return
+    print(json.dumps([item for k,v in eligible.items() for item in ("--candidate",f"{k}={args.run/v['path']}")]))
+
+
+if __name__ == "__main__":
+    main()

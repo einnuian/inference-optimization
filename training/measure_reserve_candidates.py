@@ -138,6 +138,7 @@ def run(args):
                                                  "clip", "weight_decay", "validation_prompts", "source_sha256",
                                                  "runtime")}
                 settings["screened_export"] = sig.get("screened_export")
+                settings["row_milestone"] = sig.get("row_milestone", [])
                 curricula[label] = {k: sig[k] for k in ("warmup_input", "refresh_anchors")}
                 if args.compare == "architecture":
                     settings["curriculum"] = curricula[label]

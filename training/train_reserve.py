@@ -25,6 +25,7 @@ from .reserve_teacher import QwenBranchTeacher
 from .training_measurements import StepClock
 from .candidate_retention import CandidateRetention, sync_dir, write_json
 from .screened_inputs import checked_manifest
+from .study_candidates import StudyCandidates
 
 
 def output_cap(prompt, requested, limit=8192):
@@ -95,6 +96,7 @@ def arguments():
     parser.add_argument("--save-every", type=int, default=100)
     parser.add_argument("--stop-after-steps", type=int)
     parser.add_argument("--retain-selected-only", action="store_true")
+    parser.add_argument("--row-milestone",type=int,action="append",default=[])
     parser.add_argument("--profile-step", type=int, action="append", default=[])
     parser.add_argument("--max-new-tokens", type=int, default=32)
     parser.add_argument("--decode", choices=["greedy", "stochastic", "alternating"], default="alternating")
@@ -106,6 +108,12 @@ def arguments():
     parser.add_argument("--global-context", action="store_true")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
+    if args.row_milestone != sorted(set(args.row_milestone)) or any(x < 1 for x in args.row_milestone):
+        parser.error("Pass unique increasing positive --row-milestone values")
+    if args.row_milestone and args.purpose != "study":
+        parser.error("Supervised-row milestones belong to study runs")
+    if args.purpose == "study" and args.retain_selected_only:
+        parser.error("Study candidates must remain available until paired checkpoint selection finishes")
     if args.refresh_anchors < 1 or (args.warmup_input == "proposals" and args.refresh_anchors != 1):
         parser.error("Multiple refresh anchors require teacher-forced warmup")
     if min(args.warmup_steps, args.joint_steps) < 0 or args.warmup_steps + args.joint_steps < 1:
@@ -182,7 +190,7 @@ def train(args, stop):
                Path(__file__).with_name("reserve_rollout.py"), Path(__file__).with_name("reserve_teacher.py"),
                Path(__file__).with_name("training_measurements.py"),
                Path(__file__).with_name("candidate_retention.py"), Path(__file__).with_name("screened_inputs.py"),
-               Path(__file__).with_name("refresh_warmup.py"))
+               Path(__file__).with_name("refresh_warmup.py"), Path(__file__).with_name("study_candidates.py"))
     from . import regenerated_rows
     signature.update(source_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                     for p in (*sources, Path(regenerated_rows.__file__))},
@@ -229,6 +237,7 @@ def train(args, stop):
     completed = 0
     best = None
     pending = None
+    study_data = None
     if args.resume and checkpoint.exists():
         record = torch.load(checkpoint, map_location="cpu", weights_only=True)
         if record["signature"] != signature:
@@ -238,7 +247,10 @@ def train(args, stop):
         completed = record["completed_steps"]
         best = record["best_validation"]
         pending = record["pending_validation"]
+        if args.purpose == "study":
+            study_data = record["study_candidates"]
         del record
+    study = StudyCandidates(args.run_dir, signature, study_data) if args.purpose == "study" else None
     if args.resume:
         # Remove diagnostic records newer than the durable optimizer state after a crash.
         if metrics.exists():
@@ -256,13 +268,20 @@ def train(args, stop):
 
     launch_id = f"{os.environ.get('SLURM_JOB_ID', 'local')}/{time.time_ns()}"
     total_steps = args.warmup_steps + args.joint_steps
+    if study is not None and pending is None:
+        study.publish(completed, total_steps)
     print(json.dumps({"event": "ready", "parameters": sum(p.numel() for p in model.parameters()),
                       "train_rows": len(rows.offsets), "completed": completed,
                       "target_revision": snapshot["revision"], "source_sha256": rows.sha256}), flush=True)
     def save(step, pending=None):
         atomic_checkpoint(checkpoint, {"format": 1, "signature": signature, "model": model.state_dict(),
                                       "optimizer": opt.state_dict(), "completed_steps": step, "best_validation": best,
-                                      "pending_validation": pending})
+                                      "pending_validation": pending,
+                                      "study_candidates": study.data if study is not None else None})
+        if study is not None:
+            sync_dir(args.run_dir)
+            if pending is None:
+                study.publish(step, total_steps)
         if args.retain_selected_only and pending is None:
             sync_dir(args.run_dir)
             retention.prune(args.run_dir / "best.json", step)
@@ -273,17 +292,21 @@ def train(args, stop):
             if record["selection"] is None:
                 save(record["step"], pending=record)
                 return False
-            candidate_name = f"candidate-step-{record['step']}.pt"
-            retention.reserve(candidate_name)
-            atomic_checkpoint(args.run_dir / candidate_name,
-                              {"model": model.state_dict(), "config": asdict(cfg), "signature": signature,
-                               "step": record["step"], "selection": record["selection"]})
-            retention.validated(candidate_name, {"step": record["step"], "selection": record["selection"],
-                                                 "seed": args.seed, "selection_sha256": validation.sha256})
-            loss = record["selection"]["joint_reached_kl"]
-            if best is None or loss < best["joint_reached_kl"]:
-                best = {"candidate": candidate_name, "step": record["step"], "joint_reached_kl": loss}
-                write_json(args.run_dir / "best.json", best)
+            if study is not None:
+                candidate = study.capture(record["step"],study.data["supervised_rows"],model,atomic_checkpoint)
+                candidate["selection_diagnostics"] = record["selection"]
+            else:
+                candidate_name = f"candidate-step-{record['step']}.pt"
+                retention.reserve(candidate_name)
+                atomic_checkpoint(args.run_dir / candidate_name,
+                                  {"model": model.state_dict(), "config": asdict(cfg), "signature": signature,
+                                   "step": record["step"], "selection": record["selection"]})
+                retention.validated(candidate_name, {"step": record["step"], "selection": record["selection"],
+                                                     "seed": args.seed, "selection_sha256": validation.sha256})
+                loss = record["selection"]["joint_reached_kl"]
+                if best is None or loss < best["joint_reached_kl"]:
+                    best = {"candidate": candidate_name, "step": record["step"], "joint_reached_kl": loss}
+                    write_json(args.run_dir / "best.json", best)
         with metrics.open("a") as handle:
             print(json.dumps(record), file=handle, flush=True)
         print(json.dumps(record), flush=True)
@@ -356,12 +379,27 @@ def train(args, stop):
             if parameter.grad is not None:
                 parameter.grad.div_(row_count)
         norm = torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip, error_if_nonfinite=True)
+        crossed = study.crossing(row_count) if study is not None else []
+        pre_update_io = 0.
+        if crossed:
+            torch.cuda.synchronize(device)
+            started = time.perf_counter()
+            study.capture(step,study.data["supervised_rows"],model,atomic_checkpoint)
+            pre_update_io = time.perf_counter() - started
         opt.step()
         timing = clock.finish()
+        timing["training_step_wall_seconds"] -= pre_update_io
+        if study is not None:
+            if crossed:
+                study.capture(step+1,study.data["supervised_rows"] + row_count,model,atomic_checkpoint)
+            study.advance(step,row_count,crossed)
         record = {"step": step + 1, "phase": phase, "kl": numerator / row_count, "loss_rows": row_count,
                   "traces": traces, "grad_norm": float(norm), "elapsed_seconds": timing["training_step_wall_seconds"],
                   "training_work": dict(work), "gpu_training_timing": [timing],
                   "peak_device_bytes": torch.cuda.max_memory_allocated()}
+        if study is not None:
+            record.update(supervised_rows=study.data["supervised_rows"], crossed_row_milestones=crossed,
+                          pre_update_candidate_io_seconds=pre_update_io)
         # Preserve completed execution attempts even when the last durable optimizer
         # checkpoint requires this update to be replayed after a crash.
         with (args.run_dir / "optimizer-work.jsonl").open("a") as audit:
@@ -371,9 +409,11 @@ def train(args, stop):
         old_epoch = step * args.accumulation // len(rows)
         new_epoch = (step + 1) * args.accumulation // len(rows)
         candidate_due = new_epoch > old_epoch or step + 1 in {args.warmup_steps, total_steps}
+        if study is not None and step == args.warmup_steps:
+            candidate_due = True
         if not finish_record(record, validation is not None and candidate_due):
             return 75
-        if (step + 1) % args.save_every == 0 or candidate_due or step + 1 == run_until or stop[0]:
+        if (step + 1) % args.save_every == 0 or candidate_due or crossed or step + 1 == run_until or stop[0]:
             save(step + 1)
         if stop[0] and step + 1 < total_steps:
             print(json.dumps({"event": "interrupted", "completed_steps": step + 1}), flush=True)
