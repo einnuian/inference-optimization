@@ -29,6 +29,7 @@ def parser():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--save-every", type=int, default=25)
     p.add_argument("--stop-after-steps", type=int)
+    p.add_argument("--retain-selected-only", action="store_true")
     p.add_argument("--profile-step", type=int, action="append", default=[])
     p.add_argument("--smoke-anchors", type=int)
     p.add_argument("--offload-activations", action="store_true")
@@ -59,6 +60,8 @@ def run(args, stop):
     import torch.distributed as dist
     from torch.nn.parallel import DistributedDataParallel
     from transformers import AutoModelForCausalLM
+    from .candidate_retention import CandidateRetention, sync_dir, write_json
+    from .screened_inputs import checked_manifest
     from .training_measurements import StepClock, global_counts
     from .native_baselines import NativeObjective, PE_CONFIG, PE_RELEASE
     from .regenerated_rows import RegeneratedRows
@@ -119,7 +122,13 @@ def run(args, stop):
                      implementation_sha256={path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                          for path in (Path(__file__), Path(__file__).with_name("native_baselines.py"),
                                       Path(__file__).with_name("regenerated_rows.py"),
-                                      Path(__file__).with_name("training_measurements.py"), PE_CONFIG)})
+                                      Path(__file__).with_name("training_measurements.py"),
+                                      Path(__file__).with_name("candidate_retention.py"),
+                                      Path(__file__).with_name("screened_inputs.py"), PE_CONFIG)})
+    if args.purpose == "study":
+        signature["screened_export"] = checked_manifest(train, val)
+    signature["retain_selected_only"] = args.retain_selected_only
+    retention = CandidateRetention(args.run_dir, args.retain_selected_only and rank == 0)
     signature_file = args.run_dir / "run.json"
     if signature_file.exists() and json.loads(signature_file.read_text()) != signature:
         raise ValueError("The requested run differs from the stored experiment")
@@ -152,6 +161,9 @@ def run(args, stop):
         if rank == 0:
             atomic_save(checkpoint, dict(signature=signature, optimizer=opt.state_dict(),
                                          steps=completed, validated_epochs=selected_epoch))
+            if args.retain_selected_only:
+                sync_dir(args.run_dir)
+                retention.prune(args.run_dir / "selected.json", selected_epoch)
         dist.barrier()
 
     def stopped():
@@ -174,6 +186,8 @@ def run(args, stop):
         # Each rank evaluates the same examples so the native DSpark loss collectives
         # retain their single-example normalization even when training uses DDP.
         path = args.run_dir / f"epoch-{epoch:02d}.pt"
+        if rank == 0:
+            retention.reserve(path.name)
         if rank == 0 and not path.exists():
             weights = {k: p.detach().cpu() for k, p in objective.draft.named_parameters() if p.requires_grad}
             atomic_save(path, dict(weights=weights, method=args.method, signature=signature, epoch=epoch))
@@ -201,10 +215,12 @@ def run(args, stop):
         if rank == 0:
             result = dict(epoch=epoch, selection_native_loss=numerator / total_weight,
                           prediction_weight=total_weight, selection_turns=len(val), candidate=path.name)
-            json_save(path.with_suffix(".json"), result)
+            retention.validated(path.name, {**result, "selection_sha256": val.sha256,
+                                            "row_rng": "little-endian first eight SHA256 bytes of row ID"})
+            write_json(path.with_suffix(".json"), result)
             best = args.run_dir / "selected.json"
             if not best.exists() or result["selection_native_loss"] < json.loads(best.read_text())["selection_native_loss"]:
-                json_save(best, result)
+                write_json(best, result)
         return True
 
     launch_id = f"{os.environ.get('SLURM_JOB_ID', 'local')}/{time.time_ns()}"
@@ -283,6 +299,8 @@ def main():
         p.error("Training dimensions and learning rate must be positive")
     if args.purpose == "study" and (not args.selection or args.smoke_anchors is not None):
         p.error("Study runs require the selection partition and the native method's anchor count")
+    if args.retain_selected_only and args.selection is None:
+        p.error("Selected-only retention requires a selection corpus")
     if args.smoke_anchors is not None and args.smoke_anchors < 1:
         p.error("Smoke anchor count must be positive")
     if args.stop_after_steps is not None and args.stop_after_steps < 1:

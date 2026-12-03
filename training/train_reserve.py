@@ -22,6 +22,8 @@ from .reserve_b import ReserveB, ReserveConfig
 from .reserve_rollout import train_cycle
 from .reserve_teacher import QwenBranchTeacher
 from .training_measurements import StepClock
+from .candidate_retention import CandidateRetention, sync_dir, write_json
+from .screened_inputs import checked_manifest
 
 
 def output_cap(prompt, requested, limit=8192):
@@ -86,6 +88,7 @@ def arguments():
     parser.add_argument("--clip", type=float, default=1.)
     parser.add_argument("--save-every", type=int, default=100)
     parser.add_argument("--stop-after-steps", type=int)
+    parser.add_argument("--retain-selected-only", action="store_true")
     parser.add_argument("--profile-step", type=int, action="append", default=[])
     parser.add_argument("--max-new-tokens", type=int, default=32)
     parser.add_argument("--decode", choices=["greedy", "stochastic", "alternating"], default="alternating")
@@ -103,6 +106,8 @@ def arguments():
         parser.error("Accumulation, output cap, cadence, learning rate, clip and temperature must be positive")
     if args.stop_after_steps is not None and args.stop_after_steps < 1:
         parser.error("--stop-after-steps must be positive")
+    if args.retain_selected_only and args.validation_rows is None:
+        parser.error("Selected-only retention requires validation rows")
     if args.purpose == "study" and args.validation_rows is None:
         parser.error("Study checkpoint selection requires --validation-rows")
     if args.validation_prompts is not None and (not args.validation_rows or args.validation_prompts < 1):
@@ -167,13 +172,17 @@ def train(args, stop):
                      validation_sha256=validation.sha256 if validation else None)
     sources = (Path(__file__), Path(__file__).with_name("reserve_b.py"),
                Path(__file__).with_name("reserve_rollout.py"), Path(__file__).with_name("reserve_teacher.py"),
-               Path(__file__).with_name("training_measurements.py"))
+               Path(__file__).with_name("training_measurements.py"),
+               Path(__file__).with_name("candidate_retention.py"), Path(__file__).with_name("screened_inputs.py"))
     from . import regenerated_rows
     signature.update(source_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                     for p in (*sources, Path(regenerated_rows.__file__))},
                      runtime={name: version(name) for name in ("torch", "transformers")},
                      stochastic_target="unfiltered finite-temperature softmax",
                      stochastic_proposal="unfiltered unit-temperature corrected softmax")
+    if args.purpose == "study":
+        signature["screened_export"] = checked_manifest(rows, validation)
+    retention = CandidateRetention(args.run_dir, args.retain_selected_only)
     checkpoint = args.run_dir / "checkpoint.pt"
     metrics = args.run_dir / "metrics.jsonl"
     manifest = args.run_dir / "run-signature.json"
@@ -236,6 +245,9 @@ def train(args, stop):
         atomic_checkpoint(checkpoint, {"format": 1, "signature": signature, "model": model.state_dict(),
                                       "optimizer": opt.state_dict(), "completed_steps": step, "best_validation": best,
                                       "pending_validation": pending})
+        if args.retain_selected_only and pending is None:
+            sync_dir(args.run_dir)
+            retention.prune(args.run_dir / "best.json", step)
     def finish_record(record, evaluate):
         nonlocal best
         if evaluate:
@@ -244,15 +256,16 @@ def train(args, stop):
                 save(record["step"], pending=record)
                 return False
             candidate_name = f"candidate-step-{record['step']}.pt"
+            retention.reserve(candidate_name)
             atomic_checkpoint(args.run_dir / candidate_name,
                               {"model": model.state_dict(), "config": asdict(cfg), "signature": signature,
                                "step": record["step"], "selection": record["selection"]})
+            retention.validated(candidate_name, {"step": record["step"], "selection": record["selection"],
+                                                 "seed": args.seed, "selection_sha256": validation.sha256})
             loss = record["selection"]["joint_reached_kl"]
             if best is None or loss < best["joint_reached_kl"]:
                 best = {"candidate": candidate_name, "step": record["step"], "joint_reached_kl": loss}
-                temp = args.run_dir / "best.tmp"
-                temp.write_text(json.dumps(best, indent=2) + "\n")
-                temp.replace(args.run_dir / "best.json")
+                write_json(args.run_dir / "best.json", best)
         with metrics.open("a") as handle:
             print(json.dumps(record), file=handle, flush=True)
         print(json.dumps(record), flush=True)
