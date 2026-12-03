@@ -133,8 +133,9 @@ class PrefixHead(nn.Module):
 
     def _condition(self, rows, anchor_id, mode, generator, eos, tokens):
         z = self.project(rows)
-        base = F.linear(z, self.table.weight)
-        candidates = None if self.full else stable_shortlist(base.detach(), self.c.shortlist)
+        if self.full is None:
+            base = F.linear(z, self.table.weight)
+            candidates = stable_shortlist(base.detach(), self.c.shortlist)
         h = rows.new_zeros(self.c.summary)
         previous_id = anchor_id
         ids, logits = [], []

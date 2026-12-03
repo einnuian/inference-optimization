@@ -109,7 +109,8 @@ def distill_turn(model, teacher, row, *, seed, cursor, anchors, temperature, eos
         numerator += float(loss.detach())
         by_anchor.append({"cut": cut, "supervised_rows": width})
         work.update(anchors=1, refresh_rounds=1, state_queries=len(bank),
-                    teacher_logit_rows=width, base_draft_logit_rows=width, supervised_prediction_rows=width,
+                    teacher_logit_rows=width, base_draft_logit_rows=0 if model.c.full_head else width,
+                    supervised_prediction_rows=width,
                     full_correction_vocab_rows=width if model.c.full_head else 0,
                     shortlist_correction_rows=0 if model.c.full_head else width)
         del loss, q, prob, logp, bank
