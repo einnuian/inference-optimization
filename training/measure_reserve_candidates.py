@@ -16,6 +16,7 @@ from .reserve_b import ReserveB, ReserveConfig
 from .reserve_rollout import train_cycle
 from .reserve_teacher import QwenBranchTeacher
 from .train_reserve import output_cap, exclusive_run
+from .released_development import device_uuid
 
 
 def selected_inputs(rows, seed, limit):
@@ -58,6 +59,13 @@ def file_hash(path):
         for chunk in iter(lambda: src.read(8 * 1024**2), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def evaluation_sources():
+    names = ("measure_reserve_candidates.py", "reserve_b.py", "reserve_teacher.py", "reserve_rollout.py",
+             "training_measurements.py", "train_reserve.py", "regenerated_rows.py", "refresh_warmup.py",
+             "released_development.py")
+    return {name:file_hash(Path(__file__).with_name(name)) for name in names}
 
 
 def build_candidate(record, config, device):
@@ -114,7 +122,7 @@ def bracket_identity(weight_path, weight_sha, record, threshold, side):
 def run(args):
     from transformers import AutoModelForCausalLM
     device = torch.device("cuda", 0)
-    if "H100" not in torch.cuda.get_device_name(device) or not torch.cuda.is_bf16_supported():
+    if torch.cuda.device_count() != 1 or "H100" not in torch.cuda.get_device_name(device) or not torch.cuda.is_bf16_supported():
         raise RuntimeError("This measurement requires one H100 with BF16 support")
     snapshot = json.loads(args.teacher_snapshot.read_text())
     rev = snapshot["revision"]
@@ -146,10 +154,10 @@ def run(args):
                 "candidate_order": labels, "checkpoint_sha256": {k: file_hash(v) for k, v in candidates.items()},
                 "job_id": os.environ.get("SLURM_JOB_ID"), "torch": str(torch.__version__),
                 "gpu_model": torch.cuda.get_device_name(device), "cuda_runtime": torch.version.cuda,
+                "gpu_uuid":device_uuid(),"visible_devices":torch.cuda.device_count(),
+                "package_versions":{name:version(name) for name in ("torch","transformers")},
                 "node": socket.gethostname(), "transformers": version("transformers"),
-                "evaluation_source_sha256": {name: file_hash(Path(__file__).with_name(name)) for name in (
-                    "measure_reserve_candidates.py", "reserve_b.py", "reserve_teacher.py", "reserve_rollout.py",
-                    "training_measurements.py", "train_reserve.py", "regenerated_rows.py", "refresh_warmup.py")}}
+                "evaluation_source_sha256": evaluation_sources()}
     tag = args.out / "run.json"
     if tag.exists():
         raise FileExistsError("Choose an unused measurement directory to preserve existing records")
@@ -165,6 +173,8 @@ def run(args):
             for label in rotated:
                 c = torch.load(candidates[label], mmap=True, weights_only=True, map_location="cpu")
                 sig = c["signature"]
+                if sig["runtime"] != identity["package_versions"]:
+                    raise ValueError("Evaluation requires the training run's Torch and Transformers versions")
                 for name in ("reserve_b.py", "reserve_teacher.py", "reserve_rollout.py", "training_measurements.py"):
                     if sig["source_sha256"].get(name) != identity["evaluation_source_sha256"][name]:
                         raise ValueError(f"Candidate and deployed inference source differ for {name}")
@@ -202,7 +212,7 @@ def run(args):
                                              max_new_tokens=output_cap(prefix, settings["max_new_tokens"]),
                                              score_loss=False, after_prefill=stamp)
                     stamp()
-                    return {"candidate": label, "step": step, "mode": args.decode, "repeat": repeat,
+                    return {"candidate": label, "step": step, "mode": args.decode, "repeat": repeat,"gpu_uuid":identity["gpu_uuid"],
                             "id": row_id, "group_id": group_id, "source": source, "cut": cut, "seed": seed, "accepted": sample.accepted,
                             "reached": sample.reached, "widths": sample.widths, "work": sample.work,
                             "total_seconds": stamps[2] - stamps[0], "cycle_seconds": stamps[2] - stamps[1]}

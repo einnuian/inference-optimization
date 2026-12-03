@@ -32,6 +32,7 @@ class StudySelectionTests(unittest.TestCase):
                   "source_sha256","runtime","screened_export")
         self.sig = {k:1 for k in fields}
         self.sig.update(purpose="study",config={"mode":"recurrent"},row_milestone=[5,6,100],warmup_steps=1,validation_prompts=4,
+                        runtime={"torch":"2.6.0+cu124","transformers":"4.57.6"},
                         joint_steps=2,decode="alternating",teacher_revision=rev,validation_sha256=sha_file(self.val),
                         max_new_tokens=32,warmup_input="teacher_forced",refresh_anchors=8)
         write_json(self.run/"run-signature.json",self.sig)
@@ -91,7 +92,9 @@ class StudySelectionTests(unittest.TestCase):
         rows=RegeneratedRows(self.val,split="validation_selection",revision=sig["teacher_revision"])
         inputs=list(selected_inputs(rows,sig["seed"],len(rows))); rows.close()
         run={k:"test" for k in ("timing","torch","gpu_model","cuda_runtime","transformers","evaluation_source_sha256")}
-        run.update(selection_sha256=sig["validation_sha256"],teacher_revision=sig["teacher_revision"],seed=sig["seed"],
+        gpu = "11111111-1111-1111-1111-111111111111" if law == "greedy" else "22222222-2222-2222-2222-222222222222"
+        run.update(visible_devices=1,gpu_uuid=gpu,gpu_model="NVIDIA H100",job_id="123",package_versions=sig["runtime"],
+                   selection_sha256=sig["validation_sha256"],teacher_revision=sig["teacher_revision"],seed=sig["seed"],
                    requested_turns=len(inputs),repetitions=2,warmup_turns_per_candidate_repeat=1,comparison="curriculum",
                    candidate_order=list(candidates),checkpoint_sha256={k:v["sha256"] for k,v in candidates.items()},mode=law)
         write_json(folder/"run.json",run)
@@ -102,7 +105,7 @@ class StudySelectionTests(unittest.TestCase):
                         if missing and k=="step-3" and repeat==1 and i==1: continue
                         accepted=challenger_accept if k=="step-3" else 1
                         print(json.dumps({"mode":law,"id":id_,"cut":cut,"seed":seed,"repeat":repeat,"step":c["step"],
-                              "group_id":group,"source":src,"candidate":k,"accepted":[accepted,0],"reached":[accepted+1,1],
+                              "group_id":group,"source":src,"candidate":k,"gpu_uuid":gpu,"accepted":[accepted,0],"reached":[accepted+1,1],
                               "widths":[7,7],"work":{"emitted_tokens":accepted+2},"cycle_seconds":float(accepted+2)}),file=dst)
         protocol={k:sig[k] for k in ("rows_sha256","temperature","max_new_tokens","decode","seed","accumulation",
                    "warmup_steps","joint_steps","lr","clip","weight_decay","validation_prompts","source_sha256",
@@ -137,6 +140,22 @@ class StudySelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Incomplete fixed"):
             checked_panel([greedy,stochastic],self.sig,candidates,self.val)
 
+    def test_per_law_receipt_rejects_mixed_physical_gpus_even_with_matching_file_hashes(self):
+        candidates=self.make_candidates()
+        folder=self.panel(candidates,"greedy")
+        _, ev=checked_panel([folder],self.sig,candidates,self.val,required_laws=("greedy",))
+        self.assertEqual(ev["greedy"]["job_id"],"123")
+        raw=folder/"cycles.jsonl"
+        data=[json.loads(line) for line in raw.read_text().splitlines()]
+        data[1]["gpu_uuid"]="22222222-2222-2222-2222-222222222222"
+        raw.write_text("".join(json.dumps(v)+"\n" for v in data))
+        summary=folder/"summary.json"
+        changed=json.loads(summary.read_text())
+        changed["cycles_sha256"]=sha_file(raw)
+        write_json(summary,changed)
+        with self.assertRaisesRegex(ValueError,"unpaired"):
+            checked_panel([folder],self.sig,candidates,self.val,required_laws=("greedy",))
+
     def test_curriculum_duration_and_verified_actual_row_brackets(self):
         candidates = self.make_candidates()
         longer = {**self.sig, "warmup_steps":2, "joint_steps":4,"refresh_anchors":32}
@@ -165,6 +184,8 @@ class StudySelectionTests(unittest.TestCase):
         with patch("sys.argv",args), redirect_stdout(out):
             main()
         result=json.loads(out.getvalue())
+        self.assertTrue(result["evaluation_python"].endswith("envs/team-peagle-cu124-py310/bin/python"))
+        self.assertEqual(result["evaluation_runtime"],self.sig["runtime"])
         self.assertEqual((result["measured_cycles"],result["warmup_cycles"]),(32,16))
         self.assertEqual([cmd[cmd.index("--decode")+1] for cmd in result["python_arguments"]],["greedy","stochastic"])
         self.assertTrue(all(cmd[cmd.index("--compare")+1]=="curriculum" and cmd.count("--candidate")==2

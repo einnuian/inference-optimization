@@ -43,7 +43,7 @@ def registry(run):
     return signature, eligible
 
 
-def checked_panel(directories, signature, candidates, selection):
+def checked_panel(directories, signature, candidates, selection, required_laws=LAWS):
     from .measure_reserve_candidates import selected_inputs
     from .regenerated_rows import RegeneratedRows
     rows = RegeneratedRows(selection,split="validation_selection",revision=signature["teacher_revision"])
@@ -55,6 +55,12 @@ def checked_panel(directories, signature, candidates, selection):
             runfile, rawfile, summaryfile = (folder/name for name in ("run.json","cycles.jsonl","summary.json"))
             run, summary = read(runfile),read(summaryfile)
             law = run["mode"]
+            from uuid import UUID
+            if (run.get("visible_devices") != 1 or not UUID(run["gpu_uuid"]).int
+                    or "H100" not in run["gpu_model"] or not run.get("job_id")):
+                raise ValueError("The timing panel must identify its single allocated physical H100")
+            if run.get("package_versions") != signature["runtime"]:
+                raise ValueError("The timing panel must use the study's registered training runtime")
             if law not in LAWS or law in data or run["comparison"] != "curriculum" or run.get("row_match") is not None:
                 raise ValueError("Provide one complete fixed-architecture panel for each decoding law")
             measured = {k:run[k] for k in ("selection_sha256","teacher_revision","seed","requested_turns","repetitions",
@@ -86,7 +92,7 @@ def checked_panel(directories, signature, candidates, selection):
                     row = json.loads(line)
                     label, repeat = row["candidate"],row["repeat"]
                     key = (row["id"],row["cut"],row["seed"])
-                    if (label not in samples or row["mode"] != law or row["step"] != candidates[label]["step"]
+                    if (label not in samples or row.get("gpu_uuid") != run["gpu_uuid"] or row["mode"] != law or row["step"] != candidates[label]["step"]
                             or not 0 <= repeat < run["repetitions"] or expected.get(key) != (row["group_id"],row["source"])
                             or (key,repeat) in samples[label]):
                         raise ValueError("Duplicate, foreign or unpaired validation cycle")
@@ -103,10 +109,10 @@ def checked_panel(directories, signature, candidates, selection):
                 raise ValueError("Incomplete fixed validation panel")
             data[law] = samples
             evidence[law] = {"summary_sha256":sha_file(summaryfile),"run_sha256":summary["run_sha256"],
-                             "cycles_sha256":summary["cycles_sha256"],"job_id":run.get("job_id")}
+                             "cycles_sha256":summary["cycles_sha256"],"job_id":run["job_id"],"gpu_uuid":run["gpu_uuid"]}
     finally:
         rows.close()
-    if set(data) != set(LAWS):
+    if set(data) != set(required_laws):
         raise ValueError("Both greedy and stochastic panels are required")
     return data,evidence
 
@@ -180,6 +186,50 @@ def decide(data,candidates,replicates=2000,seed=42):
             "scope":"Exploratory checkpoint selection on paired validation turns. Final evaluation uses unseen inputs."}
 
 
+def selection_plan(run,sig,eligible,selection,teacher_snapshot,evaluation_python=None):
+    from .regenerated_rows import RegeneratedRows
+    from .measure_reserve_candidates import evaluation_sources
+    rows = RegeneratedRows(selection,split="validation_selection",revision=sig["teacher_revision"])
+    try:
+        if rows.sha256 != sig["validation_sha256"]:
+            raise ValueError("The selection export differs from the training signature")
+        turns = min(sig["validation_prompts"] or len(rows),len(rows))
+        warm = min(2,len(rows))
+    finally:
+        rows.close()
+    count = len(eligible)
+    repeats = max(2,count)
+    plan = {"candidates":count,"turns_per_law":turns,"repetitions_per_law":repeats,
+            "measured_cycles":2 * count * repeats * turns,"warmup_cycles":2 * count * repeats * warm,
+            "eligible_checkpoint_bytes":sum((run/v["path"]).stat().st_size for v in eligible.values()),
+            "laws":list(LAWS),"candidate_order":list(eligible),"comparison":"curriculum"}
+    plan.update(registry_sha256=sha_file(run/"study-candidates.json"),
+                evaluation_source_sha256=evaluation_sources(),
+                signature_sha256=sha_file(run/"run-signature.json"),selection_sha256=sig["validation_sha256"],
+                checkpoint_sha256={k:v["sha256"] for k,v in eligible.items()},teacher_revision=sig["teacher_revision"])
+    if teacher_snapshot is not None:
+        plan["teacher_snapshot_sha256"] = sha_file(teacher_snapshot)
+        python = evaluation_python or teacher_snapshot.resolve().parent.parent/"envs/team-peagle-cu124-py310/bin/python"
+        if not python.is_absolute():
+            raise ValueError("Register an absolute path to the qualified Experiment 2 evaluation interpreter")
+        plan["evaluation_python"] = str(python)
+        plan["evaluation_runtime"] = sig["runtime"]
+        teacher = read(teacher_snapshot)
+        if teacher["model_id"] != "Qwen/Qwen3-8B" or teacher["revision"] != sig["teacher_revision"]:
+            raise ValueError("The evaluation plan requires the training run's frozen teacher")
+        common = ["-m","training.measure_reserve_candidates","--compare","curriculum","--prompts",str(turns),
+                  "--warmup-turns","2","--repeats",str(repeats),"--seed",str(sig["seed"]),
+                  "--selection",str(selection.resolve()),"--teacher-snapshot",str(teacher_snapshot.resolve())]
+        for k,v in eligible.items():
+            common.extend(["--candidate",f"{k}={run.resolve()/v['path']}"])
+        dirs = [run.resolve()/("selection-"+law) for law in LAWS]
+        plan["python_arguments"] = [common + ["--decode",law,"--out",str(path)] for law,path in zip(LAWS,dirs)]
+        plan["select_python_arguments"] = ["-m","training.select_reserve_checkpoint","select","--run",
+             str(run.resolve()),"--selection",str(selection.resolve()),
+             "--measurement",str(dirs[0]),"--measurement",str(dirs[1])]
+    return plan
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action",choices=("list","plan","select"))
@@ -187,6 +237,7 @@ def main():
     parser.add_argument("--measurement",type=Path,action="append",default=[])
     parser.add_argument("--selection",type=Path)
     parser.add_argument("--teacher-snapshot",type=Path)
+    parser.add_argument("--evaluation-python",type=Path,help="Qualified Experiment 2 interpreter for the frozen GPU plan")
     args = parser.parse_args()
     if args.action == "select":
         from .train_reserve import exclusive_run
@@ -205,35 +256,7 @@ def main():
     if args.action == "plan":
         if args.selection is None:
             parser.error("Planning requires the frozen validation-selection export")
-        from .regenerated_rows import RegeneratedRows
-        rows = RegeneratedRows(args.selection,split="validation_selection",revision=sig["teacher_revision"])
-        try:
-            if rows.sha256 != sig["validation_sha256"]:
-                raise ValueError("The selection export differs from the training signature")
-            turns = min(sig["validation_prompts"] or len(rows),len(rows))
-            warm = min(2,len(rows))
-        finally:
-            rows.close()
-        count = len(eligible)
-        repeats = max(2,count)
-        plan = {"candidates":count,"turns_per_law":turns,"repetitions_per_law":repeats,
-                "measured_cycles":2 * count * repeats * turns,"warmup_cycles":2 * count * repeats * warm,
-                "eligible_checkpoint_bytes":sum((args.run/v["path"]).stat().st_size for v in eligible.values()),
-                "laws":LAWS,"candidate_order":list(eligible),"comparison":"curriculum"}
-        if args.teacher_snapshot is not None:
-            teacher = read(args.teacher_snapshot)
-            if teacher["model_id"] != "Qwen/Qwen3-8B" or teacher["revision"] != sig["teacher_revision"]:
-                raise ValueError("The evaluation plan requires the training run's frozen teacher")
-            common = ["-m","training.measure_reserve_candidates","--compare","curriculum","--prompts",str(turns),
-                      "--warmup-turns","2","--repeats",str(repeats),"--seed",str(sig["seed"]),
-                      "--selection",str(args.selection.resolve()),"--teacher-snapshot",str(args.teacher_snapshot.resolve())]
-            for k,v in eligible.items():
-                common.extend(["--candidate",f"{k}={args.run.resolve()/v['path']}"])
-            dirs = [args.run.resolve()/("selection-"+law) for law in LAWS]
-            plan["python_arguments"] = [common + ["--decode",law,"--out",str(path)] for law,path in zip(LAWS,dirs)]
-            plan["select_python_arguments"] = ["-m","training.select_reserve_checkpoint","select","--run",
-                 str(args.run.resolve()),"--selection",str(args.selection.resolve()),
-                 "--measurement",str(dirs[0]),"--measurement",str(dirs[1])]
+        plan = selection_plan(args.run,sig,eligible,args.selection,args.teacher_snapshot,args.evaluation_python)
         print(json.dumps(plan,indent=2))
         return
     print(json.dumps([item for k,v in eligible.items() for item in ("--candidate",f"{k}={args.run/v['path']}")]))
