@@ -1,4 +1,5 @@
 import json
+import signal
 from pathlib import Path
 import tempfile
 import unittest
@@ -130,6 +131,15 @@ class DataStageTests(unittest.TestCase):
             (out / "train.jsonl").write_bytes(b"two\n")
             with self.assertRaisesRegex(ValueError, "integrity"):
                 stages.verify_screen(*args)
+
+    def test_allocation_warning_unwinds_cpu_screen_scratch(self):
+        for sig in (signal.SIGTERM, signal.SIGUSR1):
+            with self.assertRaises(SystemExit) as caught:
+                with tempfile.TemporaryDirectory() as scratch:
+                    path = Path(scratch)
+                    stages.interrupt(sig, None)
+            self.assertEqual(caught.exception.code, 75)
+            self.assertFalse(path.exists())
 
     def test_reviewed_descriptor_hash_is_immutable(self):
         ref = builder.approved_ref(INITIAL)

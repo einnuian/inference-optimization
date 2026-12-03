@@ -7,6 +7,7 @@ import fcntl
 import importlib.metadata
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -309,7 +310,14 @@ def screen(root, rung, width):
             raw.close()
 
 
+def interrupt(signum, frame):
+    # Python unwinds the frozen screen's temp-directory contexts before the worker retries.
+    raise SystemExit(75)
+
+
 def main():
+    for signum in (signal.SIGTERM, signal.SIGUSR1):
+        signal.signal(signum, interrupt)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=("runtime", "audit", "screen"))
     p.add_argument("--root", type=Path, required=True)
