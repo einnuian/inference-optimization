@@ -19,6 +19,26 @@ def peagle_prediction_mask(assistant_mask):
     return valid
 
 
+VALIDATION_WEIGHT = {
+    "peagle": "valid sampled P-EAGLE positions across depths",
+    "eagle3": "unpadded batch times sequence length shared by all native TTT depth losses",
+    "dflash": "sum of valid sampled block-slot weights after native position decay",
+    "dspark": "sum of valid sampled block-slot weights shared by CE, L1 and confidence BCE",
+}
+
+
+def native_validation_weight(method, batch, result=None, loss_decay_gamma=None):
+    if method == "peagle":
+        return result["full_acc_total"]
+    if method == "eagle3":
+        return batch["loss_mask"].numel()
+    slots = result.eval_mask.float()
+    if loss_decay_gamma is not None and loss_decay_gamma > 0:
+        depth = torch.arange(slots.shape[-1], device=slots.device, dtype=torch.float32)
+        slots = slots * torch.exp(-depth / loss_decay_gamma)
+    return slots.sum()
+
+
 class NativeObjective(nn.Module):
     def __init__(self, method, teacher, deepspec_root, snapshot, smoke_anchors=None):
         super().__init__()
@@ -105,11 +125,15 @@ class NativeObjective(nn.Module):
     def forward(self, batch):
         if self.method == "peagle":
             _, loss, metrics = self.draft(**batch, **self.cod)
+            if not self.training:
+                self.validation_weight = native_validation_weight(self.method, batch, metrics)
             self.last_work = native_counts(self.method, batch, metrics, self.cod["num_depths"])
             return loss
         if self.method == "eagle3":
             from deepspec.modeling.eagle3.loss import compute_eagle3_loss
 
+            if not self.training:
+                self.validation_weight = native_validation_weight(self.method, batch)
             self.last_work = native_counts(self.method, batch, None, self.recipe.ttt_length)
             return compute_eagle3_loss(model=self.draft, batch=batch,
                                        ttt_length=self.recipe.ttt_length,
@@ -119,6 +143,8 @@ class NativeObjective(nn.Module):
         outputs = self.draft(input_ids=batch["input_ids"], loss_mask=batch["loss_mask"],
                              target_hidden_states=batch["target_hidden_states"],
                              target_last_hidden_states=batch["target_last_hidden_states"])
+        if not self.training:
+            self.validation_weight = native_validation_weight(self.method, batch, outputs, self.recipe.loss_decay_gamma)
         self.last_work = native_counts(self.method, batch, outputs)
         return compute_dspark_loss(outputs=outputs, ce_loss_alpha=self.recipe.ce_loss_alpha,
                                    l1_loss_alpha=self.recipe.l1_loss_alpha,

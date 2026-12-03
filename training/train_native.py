@@ -63,7 +63,7 @@ def run(args, stop):
     from .candidate_retention import CandidateRetention, sync_dir, write_json
     from .screened_inputs import checked_manifest
     from .training_measurements import StepClock, global_counts
-    from .native_baselines import NativeObjective, PE_CONFIG, PE_RELEASE
+    from .native_baselines import NativeObjective, PE_CONFIG, PE_RELEASE, VALIDATION_WEIGHT
     from .regenerated_rows import RegeneratedRows
     from .training_eligibility import EligibleTrainingTurns
     deep_revision = subprocess.check_output(["git", "-C", str(args.deepspec_root), "rev-parse", "HEAD"],
@@ -121,7 +121,9 @@ def run(args, stop):
                      train_turns=len(training_turns), train_conversations=(training_turns.receipt["eligible_conversations"]
                                                                if study_screen else train.conversation_count),
                      turns_omitted_per_epoch=len(training_turns) % args.global_batch,
-                     native_validation_weight="number of adjacent assistant-token transitions",
+                     native_validation_weight=VALIDATION_WEIGHT[args.method],
+                     validation_aggregation="denominator-weighted mean of native per-turn losses",
+                     validation_excludes_one_token_turns=True,
                      offline_feature_cache_bytes=0, offload_activations=args.offload_activations,
                      implementation_sha256={path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                          for path in (Path(__file__), Path(__file__).with_name("native_baselines.py"),
@@ -201,7 +203,8 @@ def run(args, stop):
         if val is None:
             return True
         model.eval()
-        total_weight = 0
+        total_weight = 0.
+        supervised_rows = 0
         numerator = 0.
         with torch.no_grad():
             for i in range(len(val)):
@@ -209,18 +212,23 @@ def run(args, stop):
                     model.train()
                     return False
                 row = val[i]
-                weight = len(row["completion_ids"]) - 1
-                if not weight:
+                if len(row["completion_ids"]) < 2:
                     continue
                 seed = int.from_bytes(hashlib.sha256(row["id"].encode()).digest()[:8], "little")
-                numerator += float(loss_for(row, seed, False)) * weight
+                native_loss = float(loss_for(row, seed, False))
+                weight = float(objective.validation_weight)
+                if weight <= 0:
+                    raise ValueError(f"Native validation produced zero objective weight for {row['id']}")
+                supervised_rows += int(objective.last_work["supervised_prediction_rows"])
+                numerator += native_loss * weight
                 total_weight += weight
         model.train()
         if not total_weight:
             raise ValueError("The selection split has no valid transitions")
         if rank == 0:
             result = dict(epoch=epoch, selection_native_loss=numerator / total_weight,
-                          prediction_weight=total_weight, selection_turns=len(val),
+                          prediction_weight=total_weight, weight_unit=VALIDATION_WEIGHT[args.method],
+                          supervised_prediction_rows=supervised_rows, selection_turns=len(val),
                           selection_eligible_turns=len(val) - val.short_completions,
                           selection_skipped_one_token_turns=val.short_completions, candidate=path.name)
             retention.validated(path.name, {**result, "selection_sha256": val.sha256,
