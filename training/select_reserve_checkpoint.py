@@ -43,7 +43,7 @@ def registry(run):
     return signature, eligible
 
 
-def checked_panel(directories, signature, candidates, selection, required_laws=LAWS):
+def checked_panel(directories, signature, candidates, selection, required_laws=LAWS, *, row_match=None, curricula=None):
     from .measure_reserve_candidates import selected_inputs
     from .regenerated_rows import RegeneratedRows
     rows = RegeneratedRows(selection,split="validation_selection",revision=signature["teacher_revision"])
@@ -61,7 +61,7 @@ def checked_panel(directories, signature, candidates, selection, required_laws=L
                 raise ValueError("The timing panel must identify its single allocated physical H100")
             if run.get("package_versions") != signature["runtime"]:
                 raise ValueError("The timing panel must use the study's registered training runtime")
-            if law not in LAWS or law in data or run["comparison"] != "curriculum" or run.get("row_match") is not None:
+            if law not in LAWS or law in data or run["comparison"] != "curriculum" or run.get("row_match") != row_match:
                 raise ValueError("Provide one complete fixed-architecture panel for each decoding law")
             measured = {k:run[k] for k in ("selection_sha256","teacher_revision","seed","requested_turns","repetitions",
                          "warmup_turns_per_candidate_repeat","comparison","timing","torch","gpu_model","cuda_runtime",
@@ -80,9 +80,9 @@ def checked_panel(directories, signature, candidates, selection, required_laws=L
             fields = ("rows_sha256","temperature","max_new_tokens","decode","seed","accumulation",
                       "lr","clip","weight_decay","validation_prompts","source_sha256","runtime",
                       "screened_export","row_milestone")
+            registered = curricula or {c:{k:signature[k] for k in ("warmup_input","refresh_anchors","warmup_steps","joint_steps")} for c in candidates}
             if (any(protocol[k] != signature[k] for k in fields) or protocol["architecture"] != signature["config"]
-                    or any(summary["curricula"][c] != {k:signature[k] for k in ("warmup_input","refresh_anchors","warmup_steps","joint_steps")}
-                           for c in candidates)):
+                    or summary["curricula"] != registered):
                 raise ValueError("Candidate architecture, corpus or training protocol differs from the study")
             n = run["requested_turns"]
             expected = {(id_,cut,seed): (group,source) for id_,group,source,cut,_,seed in selected_inputs(rows,run["seed"],n)}
