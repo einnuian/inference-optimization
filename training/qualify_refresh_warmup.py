@@ -19,11 +19,17 @@ CAPS = (8, 32, 128)
 
 def material(directory, revision, case):
     manifest = json.loads((directory / "manifest.json").read_text())
-    identity = manifest["identity"]
-    if identity.get("revision") != revision or identity.get("split") != "train":
-        raise ValueError("Qualification requires a pinned, regenerated train export")
-    path = directory / "turns.jsonl"
-    if digest(path) != manifest["files"]["turns.jsonl"]:
+    if "core" in manifest:
+        if (manifest["core"]["target_revision"] != revision or manifest["rung"] != "10k"
+                or manifest["coverage_status"] != "registered-native-protocol"):
+            raise ValueError("Refresh qualification requires a verified, screened 10K pilot")
+        path = directory / "train.jsonl"
+    else:
+        identity = manifest["identity"]
+        if identity.get("revision") != revision or identity.get("split") != "train":
+            raise ValueError("Qualification requires a pinned, regenerated train export")
+        path = directory / "turns.jsonl"
+    if digest(path) != manifest["files"][path.name]:
         raise ValueError("Generated file SHA-256 differs from the immutable manifest")
     minimum = max(CAPS) if case == "real" else 1
     with path.open("rb") as handle:

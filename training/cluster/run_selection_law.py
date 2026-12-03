@@ -61,6 +61,7 @@ def main():
         parser.add_argument("--"+name,type=Path,required=True)
     parser.add_argument("--law",choices=LAWS,required=True)
     parser.add_argument("--plan-sha256",required=True)
+    parser.add_argument("--registered-child", action="store_true", help="Execute the reviewed CPU plan through a fixed child command")
     args = parser.parse_args()
     root, study, export, teacher, plan_file = (p.resolve() for p in
         (args.root,args.run,args.selection,args.teacher_snapshot,args.plan))
@@ -103,6 +104,9 @@ def main():
                 or acquired["verified_files"] != len(snapshot["verified_sha256"])):
             raise ValueError("The frozen teacher acquisition is incomplete or inconsistent")
         command = [str(python),*plan["python_arguments"][LAWS.index(args.law)]]
+        if args.registered_child:
+            command = [str(python), "-m", "training.cluster.planned_selection_child",
+                       "--plan", str(plan_file), "--law", args.law]
         import torch
         runtime = {"torch":str(torch.__version__),"cuda_runtime":torch.version.cuda,"transformers":version("transformers")}
         training = source / "training"

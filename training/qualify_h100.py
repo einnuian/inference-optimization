@@ -143,28 +143,22 @@ def trainer_args(args, step, full, material, run_dir):
 
 
 def lease_fds():
-    raw = os.environ.get("HPML_WORK_LEASE_FD")
-    if raw is None:
-        return ()
-    fd = int(raw)
-    if fd < 3:
-        raise ValueError("Invalid worker lease descriptor")
-    os.fstat(fd)
-    return (fd,)
+    fds = tuple(int(os.environ[name]) for name in ("HPML_WORK_LEASE_FD", "HPML_MASTER_PORT_FD") if name in os.environ)
+    for fd in fds:
+        if fd < 3:
+            raise ValueError("Invalid inherited lease descriptor")
+        os.fstat(fd)
+    return fds
 
 
 def inspect_checkpoint(python, path, method):
-    cmd = ["-c", "import json,sys; from pathlib import Path; from training.qualify_h100 import check_state; print(json.dumps(check_state(Path(sys.argv[1]),sys.argv[2])))",
-           str(path),method]
-    return json.loads(subprocess.check_output([str(python),*cmd], text=True, pass_fds=lease_fds()))
+    cmd = [str(python), "-m", "training.qualification_probe", "checkpoint", method, str(path)]
+    return json.loads(subprocess.check_output(cmd, text=True, pass_fds=lease_fds()))
 
 
 def gpu_properties(python):
-    cmd = ["-c", "import json,torch; p=torch.cuda.get_device_properties(0); print(json.dumps(dict(name=p.name,uuid=str(getattr(p,'uuid','')),bytes=p.total_memory,torch=torch.__version__,cuda=torch.version.cuda,bf16=torch.cuda.is_bf16_supported())))"]
-    gpu = json.loads(subprocess.check_output([str(python),*cmd], text=True, pass_fds=lease_fds()))
-    if "H100" not in gpu["name"] or not gpu["bf16"]:
-        raise ValueError(f"Expected a BF16-capable H100, found {gpu}")
-    return gpu
+    cmd = [str(python), "-m", "training.qualification_probe", "allocation"]
+    return json.loads(subprocess.check_output(cmd, text=True, pass_fds=lease_fds()))
 
 
 def recovered_step(folder, name, method, step):
@@ -211,6 +205,7 @@ def main():
     p.add_argument("--generation", type=Path)
     p.add_argument("--max-smoke-length", type=int, default=1024)
     p.add_argument("--offload-activations", action="store_true")
+    p.add_argument("--full-native-anchors", action="store_true")
     args = p.parse_args()
     if args.root is None:
         p.error("--root or HPML_TRAIN_ROOT is required")
@@ -224,6 +219,8 @@ def main():
         p.error("Generation requires --source-input, --source-manifest and --vllm-python")
     if args.source_count <= 0 or args.max_smoke_length <= 0:
         p.error("Qualification limits must be positive")
+    if args.full_native_anchors and (args.stage not in ("step","restart") or args.method not in ("dflash","dspark")):
+        p.error("Full native anchors apply to DFlash and DSpark optimizer qualification")
     root = args.root = args.root.resolve()
     folder = args.qualification_dir.resolve()
     folder.mkdir(parents=True, exist_ok=True)
@@ -250,6 +247,8 @@ def main():
     job = os.environ.get("SLURM_JOB_ID")
     identity = dict(stage=args.stage, method=args.method, teacher_revision=snap["revision"], source_hashes=source_hashes,
                     saved_tensor_offload=args.offload_activations)
+    if args.full_native_anchors:
+        identity["native_anchors"] = 512
     if args.stage == "generate":
         identity.update(input_sha256=digest(args.source_input), manifest_sha256=digest(args.source_manifest),
                         conversation_limit=args.source_count)
@@ -327,7 +326,7 @@ def main():
                         raise ValueError("The required 8192-token forward did not occur")
                 result = dict(input_kind="synthetic_repeated_tokens", iterations=measurements)
             else:
-                full = launch_stage == "native-anchors"
+                full = launch_stage == "native-anchors" or args.full_native_anchors
                 step = 2 if launch_stage == "restart" else 1
                 prior = folder/f"step-{args.method}.passed.json"
                 if step == 2 and not prior.exists():

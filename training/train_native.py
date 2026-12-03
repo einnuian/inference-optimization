@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import random
 from pathlib import Path
 import signal
 import subprocess
@@ -22,6 +23,7 @@ def parser():
     p.add_argument("--deepspec-root", type=Path, required=True)
     p.add_argument("--train", type=Path, required=True)
     p.add_argument("--selection", type=Path)
+    p.add_argument("--validation-prompts", type=int)
     p.add_argument("--run-dir", type=Path, required=True)
     p.add_argument("--global-batch", type=int, required=True)
     p.add_argument("--epochs", type=int, default=10)
@@ -34,6 +36,44 @@ def parser():
     p.add_argument("--smoke-anchors", type=int)
     p.add_argument("--offload-activations", action="store_true")
     return p
+
+
+def native_panel(rows, seed, limit):
+    if limit is None:
+        return range(len(rows)), None
+    if not 1 <= limit <= len(rows):
+        raise ValueError("The registered native validation panel exceeds the available turns")
+    indices = list(range(len(rows)))
+    random.Random(seed).shuffle(indices)
+    indices = indices[:limit]
+    picked = [rows[i] for i in indices]
+    return indices, dict(seed=seed, total_source_turns=len(rows), source_sha256=rows.sha256,
+                         ordered_ids=[r["id"] for r in picked],
+                         native_eligible_ids=[r["id"] for r in picked if len(r["completion_ids"]) >= 2])
+
+
+def evaluate_panel(rows, indices, stopped, evaluate):
+    numerator = denominator = 0.
+    supervised = skipped = 0
+    for index in indices:
+        if stopped():
+            return None
+        row = rows[index]
+        if len(row["completion_ids"]) < 2:
+            skipped += 1
+            continue
+        seed = int.from_bytes(hashlib.sha256(row["id"].encode()).digest()[:8], "little")
+        loss, weight, positions = evaluate(row,seed)
+        if weight <= 0:
+            raise ValueError(f"Native validation produced zero objective weight for {row['id']}")
+        numerator += loss * weight
+        denominator += weight
+        supervised += positions
+    if not denominator:
+        raise ValueError("The selection panel has no valid transitions")
+    return dict(selection_native_loss=numerator/denominator, prediction_weight=denominator,
+                supervised_prediction_rows=supervised, selection_turns=len(indices),
+                selection_eligible_turns=len(indices)-skipped, selection_skipped_one_token_turns=skipped)
 
 
 def atomic_save(path, record):
@@ -135,6 +175,9 @@ def run(args, stop):
     if args.purpose == "study":
         signature["screened_export"] = study_screen
         signature["training_eligibility"] = training_turns.receipt
+    panel_indices, panel_record = native_panel(val, args.seed, args.validation_prompts) if val is not None else ([], None)
+    if panel_record is not None:
+        signature["native_validation_panel"] = panel_record
     signature["retain_selected_only"] = args.retain_selected_only
     retention = CandidateRetention(args.run_dir, args.retain_selected_only and rank == 0)
     signature_file = args.run_dir / "run.json"
@@ -203,34 +246,17 @@ def run(args, stop):
         if val is None:
             return True
         model.eval()
-        total_weight = 0.
-        supervised_rows = 0
-        numerator = 0.
+        def evaluate(row, seed):
+            loss = float(loss_for(row, seed, False))
+            return loss, float(objective.validation_weight), int(objective.last_work["supervised_prediction_rows"])
         with torch.no_grad():
-            for i in range(len(val)):
-                if stopped():
-                    model.train()
-                    return False
-                row = val[i]
-                if len(row["completion_ids"]) < 2:
-                    continue
-                seed = int.from_bytes(hashlib.sha256(row["id"].encode()).digest()[:8], "little")
-                native_loss = float(loss_for(row, seed, False))
-                weight = float(objective.validation_weight)
-                if weight <= 0:
-                    raise ValueError(f"Native validation produced zero objective weight for {row['id']}")
-                supervised_rows += int(objective.last_work["supervised_prediction_rows"])
-                numerator += native_loss * weight
-                total_weight += weight
+            summary = evaluate_panel(val, panel_indices, stopped, evaluate)
         model.train()
-        if not total_weight:
-            raise ValueError("The selection split has no valid transitions")
+        if summary is None:
+            return False
         if rank == 0:
-            result = dict(epoch=epoch, selection_native_loss=numerator / total_weight,
-                          prediction_weight=total_weight, weight_unit=VALIDATION_WEIGHT[args.method],
-                          supervised_prediction_rows=supervised_rows, selection_turns=len(val),
-                          selection_eligible_turns=len(val) - val.short_completions,
-                          selection_skipped_one_token_turns=val.short_completions, candidate=path.name)
+            result = dict(epoch=epoch, weight_unit=VALIDATION_WEIGHT[args.method],
+                          candidate=path.name, **summary)
             retention.validated(path.name, {**result, "selection_sha256": val.sha256,
                                             "row_rng": "little-endian first eight SHA256 bytes of row ID"})
             write_json(path.with_suffix(".json"), result)
