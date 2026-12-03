@@ -10,6 +10,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest.mock import patch
 
 from training.cluster.bootstrap_teacher import acquire
 
@@ -195,9 +196,9 @@ class WorkerTests(unittest.TestCase):
         (self.queue / f"{name}.ready.json").write_text(json.dumps(req))
         return script
 
-    def start(self, job="one"):
+    def start(self, job="one", lane="gpu"):
         return subprocess.Popen([sys.executable, str(HERE / "job_worker.py"), "--root", str(self.root),
-                                 "--idle-seconds", "0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 "--idle-seconds", "0", "--lane",lane], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 env=dict(os.environ, SLURM_JOB_ID=job))
 
     def result(self, name="probe"):
@@ -214,8 +215,100 @@ class WorkerTests(unittest.TestCase):
         self.enqueue("pass", name="b").write_text("# changed")
         self.assertEqual(self.start().wait(timeout=8), 1)
         self.assertIn("required Astra review", self.result("a")["error"])
-        self.assertEqual(self.start().wait(timeout=8), 1)
         self.assertIn("source has changed", self.result("b")["error"])
+        self.assertEqual(self.start().wait(timeout=8), 0)
+
+    def edge(self, name):
+        from training.cluster.queue_dependencies import request_digest
+        req = json.loads((self.queue/(name+".ready.json")).read_text())
+        return {"id":name,"request_sha256":request_digest(req)}
+
+    def test_checked_cpu_predecessor_and_immediate_priority_rescan(self):
+        receipt = {"path":"audit.json","fields":{"specific.status":"passed"}}
+        self.enqueue("from pathlib import Path\nPath('audit.json').write_text('{\x22specific\x22:{\x22status\x22:\x22passed\x22}}')",
+                     "cpu-audit",extra={"lane":"cpu","produces":[receipt]})
+        cpu = self.edge("cpu-audit")
+        self.enqueue("from pathlib import Path\nwith Path('order').open('a') as f: f.write('K')","001")
+        kernel = self.edge("001")
+        self.enqueue("from pathlib import Path\nwith Path('order').open('a') as f: f.write('P')","pilot",
+                     extra={"requires_units":[cpu,kernel],"requires_files":[receipt],"priority":10})
+        self.enqueue("from pathlib import Path\nwith Path('order').open('a') as f: f.write('B')","020")
+        self.assertEqual(self.start(lane="cpu").wait(timeout=8),0)
+        self.assertFalse((self.root/"order").exists())
+        self.assertIn("audit.json",self.result("cpu-audit")["outputs"])
+        self.assertEqual(self.start().wait(timeout=8),0)
+        self.assertEqual((self.root/"order").read_text(),"KPB")
+
+    def test_pending_file_then_terminal_failure_and_independent_success(self):
+        self.enqueue("raise RuntimeError('fixture')","first",extra={"prerequisites":["operator-input.json"]})
+        self.enqueue("raise AssertionError('must not run')","child",extra={"requires_units":[self.edge("first")]})
+        self.enqueue("pass","independent")
+        self.assertEqual(self.start().wait(timeout=8),0)
+        self.assertFalse((self.queue/"first.result.json").exists())
+        self.assertFalse((self.queue/"child.result.json").exists())
+        (self.root/"operator-input.json").write_text("{}")
+        self.assertEqual(self.start().wait(timeout=8),1)
+        self.assertEqual(self.result("first")["state"],"failed")
+        self.assertEqual(self.result("child")["state"],"blocked")
+        self.assertEqual(self.result("independent")["state"],"complete")
+
+    def test_legacy_prerequisite_receipts_pin_file_bytes(self):
+        (self.root/"signed.json").write_text("different")
+        self.enqueue("raise AssertionError('must not launch')","legacy",
+                     extra={"prerequisites":["signed.json"],"prerequisite_receipts":{"signed.json":"0"*64}})
+        self.assertEqual(self.start().wait(timeout=8),1)
+        self.assertEqual(self.result("legacy")["state"],"blocked")
+
+    def test_interrupted_producer_blocks_the_consumer_until_success(self):
+        self.enqueue("import sys\nfrom pathlib import Path\n"
+                     "if sys.argv[-1]!='resume': sys.exit(75)\nPath('done').write_text('ok')",
+                     "producer",resume=["resume"],extra={"produces":[{"path":"done"}]})
+        self.enqueue("from pathlib import Path\nassert Path('done').read_text()=='ok'","child",
+                     extra={"priority":10,"requires_units":[self.edge("producer")]})
+        self.assertEqual(self.start().wait(timeout=8),75)
+        self.assertFalse((self.queue/"child.result.json").exists())
+        self.assertEqual(self.start().wait(timeout=8),0)
+        self.assertEqual(self.result("producer")["attempt"],2)
+        self.assertEqual(self.result("child")["state"],"complete")
+
+    def test_worker_yields_short_allocation_without_starting_accumulation(self):
+        (self.root/"timing.json").write_text('{"status":"passed","updates":[{"seconds":5}]}')
+        self.enqueue("from pathlib import Path\nPath('durable').touch()","optimizer",extra={
+            "min_remaining_seconds":3600,"walltime_estimates":[{"path":"timing.json",
+            "field":"updates.0.seconds","multiplier":1024,"padding_seconds":600}]})
+        self.enqueue("pass","independent")
+        with patch.dict(os.environ,{"SLURM_JOB_END_TIME":str(int(time.time())+5000)}):
+            self.assertEqual(self.start().wait(timeout=8),0)
+        self.assertTrue((self.queue/"optimizer.ready.json").exists())
+        self.assertFalse((self.root/"durable").exists())
+        self.assertEqual(self.result("independent")["state"],"complete")
+        with patch.dict(os.environ,{"SLURM_JOB_END_TIME":str(int(time.time())+6000)}):
+            self.assertEqual(self.start().wait(timeout=8),0)
+        self.assertTrue((self.root/"durable").exists())
+
+    def test_mutated_output_or_predecessor_and_missing_output_fail_closed(self):
+        self.enqueue("from pathlib import Path\nPath('out').write_text('abc')","producer",
+                     extra={"lane":"cpu","produces":[{"path":"out"}]})
+        edge=self.edge("producer")
+        self.enqueue("pass","consumer",extra={"requires_units":[edge]})
+        self.enqueue("pass","foreign",extra={"requires_units":[{**edge,"request_sha256":"a"*64}]})
+        self.enqueue("pass","missing",extra={"produces":[{"path":"absent.json"}]})
+        self.assertEqual(self.start(lane="cpu").wait(timeout=8),0)
+        (self.root/"out").write_text("def")
+        self.assertEqual(self.start().wait(timeout=8),1)
+        self.assertEqual(self.result("consumer")["state"],"blocked")
+        self.assertEqual(self.result("foreign")["state"],"blocked")
+        self.assertEqual(self.result("missing")["state"],"failed")
+
+    def test_concurrent_storage_reservation_and_release(self):
+        stat=os.statvfs(self.root)
+        amount=stat.f_bavail*stat.f_frsize*3//4
+        script="import time\nfrom pathlib import Path\nwith Path('busy').open('x'): time.sleep(.25)\nPath('busy').unlink()"
+        for name in ("a","b"):
+            self.enqueue(script,name,extra={"min_free_bytes":amount})
+        a,b=self.start("a"),self.start("b")
+        self.assertEqual((a.wait(timeout=8),b.wait(timeout=8)),(0,0))
+        self.assertEqual([self.result(n)["state"] for n in ("a","b")],["complete","complete"])
 
     def test_requires_entrypoint_import_and_resume_hashes(self):
         self.enqueue("pass", name="unchecked", extra={"source_hashes": {}})

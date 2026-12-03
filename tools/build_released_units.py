@@ -1,7 +1,6 @@
 """Build inactive worker descriptors for an exact committed source release."""
 import argparse
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import re
@@ -10,11 +9,12 @@ import sys
 
 
 def worker_module(checkout):
-    path=checkout/"training/cluster/job_worker.py"
-    spec=importlib.util.spec_from_file_location("reviewed_queue_worker",path)
-    mod=importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    path=(checkout/"training/cluster/job_worker.py").resolve()
+    sys.path.insert(0,str(checkout.resolve()))
+    from training.cluster import job_worker
+    if Path(job_worker.__file__).resolve()!=path:
+        raise ValueError("Queue tools were imported from another source checkout")
+    return job_worker
 
 
 def source_hashes(checkout, revision, commands, assets, worker):

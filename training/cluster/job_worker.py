@@ -14,6 +14,11 @@ import tempfile
 import time
 import uuid
 
+if __package__:
+    from . import queue_dependencies as gates
+else:
+    import queue_dependencies as gates
+
 
 def publish(path, value):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
@@ -27,6 +32,11 @@ def publish(path, value):
             temp.unlink(missing_ok=True)
             raise
     temp.replace(path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def local_module(parts, roots):
@@ -122,7 +132,47 @@ def verify(request):
     return cwd
 
 
-def work(queue, stem, lock, stop, active_child):
+def work(queue, stem, lock, stop, active_child, lane="gpu"):
+    """Wait without claiming until immutable inputs and shared storage become available."""
+    request = None
+    for suffix in ("active", "ready"):
+        try:
+            request = gates.read(queue / f"{stem}.{suffix}.json")
+            break
+        except FileNotFoundError:
+            continue
+    if request is None:
+        return None
+    try:
+        if not gates.valid_id(stem) or request.get("id") != stem:
+            raise ValueError("The queue filename and reviewed unit id must match")
+        registered = request.get("lane", "gpu")
+        if registered not in {"cpu", "gpu"}:
+            raise ValueError("Unknown resource lane")
+        if type(request.get("priority", 100)) is not int:
+            raise ValueError("Work priority must be an integer")
+        if registered != lane:
+            return None
+        if not gates.prerequisites(queue, request):
+            return None
+        needed=gates.required_seconds(queue.parent,request)
+        if needed is None:
+            return None
+        if needed and gates.remaining_seconds()<needed:
+            return "needs-longer-allocation"
+        booking = gates.reserve_storage(queue, stem, request.get("min_free_bytes", 0))
+    except (ValueError, TypeError, KeyError, IndexError, OSError) as exc:
+        return _execute(queue, stem, lock, stop, active_child, gate_error=str(exc))
+    if not booking:
+        return None
+    try:
+        return _execute(queue, stem, lock, stop, active_child)
+    finally:
+        if isinstance(booking, Path):
+            booking.unlink(missing_ok=True)
+
+
+def _execute(queue, stem, lock, stop, active_child, gate_error=None):
     ready = queue / (stem + ".ready.json")
     active = queue / (stem + ".active.json")
     done = queue / (stem + ".finished.json")
@@ -149,10 +199,10 @@ def work(queue, stem, lock, stop, active_child):
             publish(marker, {"id": stem, "state": "unknown", "reason": "Legacy descriptor has no owner lease"})
         return None
     request = json.loads((active if interrupted else ready).read_text())
-    request_sha = hashlib.sha256(json.dumps(request, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    request_sha = gates.request_digest(request)
     if last and last["request_sha256"] != request_sha:
         raise ValueError("Attempt identity differs from the reviewed work unit: " + stem)
-    if interrupted and last["state"] in {"complete", "failed"}:
+    if interrupted and last["state"] in {"complete", "failed", "blocked"}:
         publish(result, {**last, "request": request})
         active.replace(done)
         return last["exit_code"]
@@ -170,6 +220,8 @@ def work(queue, stem, lock, stop, active_child):
         ready.replace(active)
     status = 1
     try:
+        if gate_error is not None:
+            raise ValueError(gate_error)
         cwd = verify(request)
         if interrupted:
             if not request.get("resume_argv"):
@@ -196,10 +248,17 @@ def work(queue, stem, lock, stop, active_child):
                     pass
             status = child.wait()
             active_child[0] = None
+        if status == 0:
+            status = 1
+            record["outputs"] = gates.file_evidence(queue.parent, request.get("produces", []),
+                                                    must_exist=True, capture=True)
+            status = 0
     except (OSError, ValueError, KeyError, TypeError, SyntaxError) as exc:
         record["error"] = str(exc)
         print("WORK_ERROR", request["id"], exc, flush=True)
     state = "complete" if status == 0 else "failed"
+    if gate_error is not None:
+        state = "blocked"
     if request.get("resume_argv") and (status == 75 or (status < 0 and stop[0] is not None)):
         state = "interrupted"
     record.update(state=state, exit_code=status, finished=time.time())
@@ -211,13 +270,55 @@ def work(queue, stem, lock, stop, active_child):
     return 75 if state == "interrupted" else status
 
 
+def ordered_units(queue, lane):
+    units = {}
+    for suffix in ("active", "ready"):
+        for path in queue.glob("*." + suffix + ".json"):
+            name = path.name.rsplit(".", 2)[0]
+            try:
+                descriptor = gates.read(path)
+                declared = descriptor.get("lane", "gpu")
+                if declared in {"gpu", "cpu"} and declared != lane:
+                    continue
+                priority = descriptor.get("priority", 100)
+                units[name] = priority if type(priority) is int else 100
+            except (FileNotFoundError, ValueError, AttributeError, TypeError):
+                units[name] = 100
+    return sorted(units, key=lambda name: (units[name], name))
+
+
+def quarantine(queue, name, error):
+    """Keep unusable descriptor bytes for inspection and release independent tasks."""
+    for suffix in ("active", "ready"):
+        path = queue / (name + "." + suffix + ".json")
+        if path.exists():
+            done = queue / (name + ".finished.json")
+            if done.exists():
+                path.replace(queue / (name + f".conflict-{time.time_ns()}.json"))
+            else:
+                publish(queue / (name + ".result.json"),
+                        {"id":name, "state":"failed", "exit_code":1, "error":str(error),
+                         "raw_descriptor_sha256":hashlib.sha256(path.read_bytes()).hexdigest()})
+                path.replace(done)
+            return
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--idle-seconds", type=int, default=1800)
+    parser.add_argument("--lane", choices=("cpu", "gpu"), default="gpu")
     args = parser.parse_args()
     queue = args.root.resolve() / "queue"
     queue.mkdir(exist_ok=True)
+    job = os.getenv("SLURM_JOB_ID")
+    if job:
+        starts = queue.parent/"control"/"worker-starts"
+        starts.mkdir(parents=True, exist_ok=True)
+        publish(starts/f"{job}-{args.lane}.json",
+                {"job_id":job,"lane":args.lane,"host":socket.gethostname(),"pid":os.getpid(),
+                 "started":time.time(),"source_sha256":{p.name:hashlib.sha256(p.read_bytes()).hexdigest()
+                 for p in (Path(__file__),Path(gates.__file__))}})
     stop, child = [None], [None]
     def terminate(signum, frame):
         stop[0] = signum
@@ -229,10 +330,11 @@ def main():
     signal.signal(signal.SIGTERM, terminate)
     signal.signal(signal.SIGUSR1, terminate)
     idle_start = time.monotonic()
+    failures = False
     while stop[0] is None and not (args.root / "STOP").exists():
-        names = sorted({p.name.rsplit(".", 2)[0] for suffix in ("active", "ready")
-                        for p in queue.glob("*." + suffix + ".json")})
+        names = ordered_units(queue, args.lane)
         progressed = False
+        too_short = False
         for stem in names:
             if stop[0] is not None:
                 break
@@ -241,18 +343,28 @@ def main():
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     continue
-                status = work(queue, stem, lock, stop, child)
+                try:
+                    status = work(queue, stem, lock, stop, child, args.lane)
+                except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                    quarantine(queue, stem, exc)
+                    status = 1
             if status is None:
                 continue
-            if status:
+            if status == "needs-longer-allocation":
+                too_short=True
+                continue
+            if status == 75:
                 return status
+            failures |= bool(status)
             progressed = True
             idle_start = time.monotonic()
+            # A successful predecessor can release a higher-priority unit in either lane.
+            break
         if not progressed:
-            if time.monotonic() - idle_start >= args.idle_seconds:
-                return 0
-            time.sleep(1)
-    return 0
+            if too_short or time.monotonic() - idle_start >= args.idle_seconds:
+                return int(failures)
+            time.sleep(min(15, 1 + int((time.monotonic() - idle_start) / 10)))
+    return 75 if stop[0] is not None else int(failures)
 
 
 if __name__ == "__main__":
