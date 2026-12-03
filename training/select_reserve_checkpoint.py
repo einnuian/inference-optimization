@@ -55,7 +55,7 @@ def checked_panel(directories, signature, candidates, selection):
             runfile, rawfile, summaryfile = (folder/name for name in ("run.json","cycles.jsonl","summary.json"))
             run, summary = read(runfile),read(summaryfile)
             law = run["mode"]
-            if law not in LAWS or law in data or run["comparison"] != "curriculum":
+            if law not in LAWS or law in data or run["comparison"] != "curriculum" or run.get("row_match") is not None:
                 raise ValueError("Provide one complete fixed-architecture panel for each decoding law")
             measured = {k:run[k] for k in ("selection_sha256","teacher_revision","seed","requested_turns","repetitions",
                          "warmup_turns_per_candidate_repeat","comparison","timing","torch","gpu_model","cuda_runtime",
@@ -71,11 +71,11 @@ def checked_panel(directories, signature, candidates, selection):
                     or run["requested_turns"] != min(signature["validation_prompts"] or len(rows),len(rows))):
                 raise ValueError("The completed panel lacks the complete set of registered candidates or balanced rotations")
             protocol = summary["protocol"]
-            fields = ("rows_sha256","temperature","max_new_tokens","decode","seed","accumulation","warmup_steps",
-                      "joint_steps","lr","clip","weight_decay","validation_prompts","source_sha256","runtime",
+            fields = ("rows_sha256","temperature","max_new_tokens","decode","seed","accumulation",
+                      "lr","clip","weight_decay","validation_prompts","source_sha256","runtime",
                       "screened_export","row_milestone")
             if (any(protocol[k] != signature[k] for k in fields) or protocol["architecture"] != signature["config"]
-                    or any(summary["curricula"][c] != {k:signature[k] for k in ("warmup_input","refresh_anchors")}
+                    or any(summary["curricula"][c] != {k:signature[k] for k in ("warmup_input","refresh_anchors","warmup_steps","joint_steps")}
                            for c in candidates)):
                 raise ValueError("Candidate architecture, corpus or training protocol differs from the study")
             n = run["requested_turns"]

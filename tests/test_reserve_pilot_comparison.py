@@ -32,6 +32,18 @@ class PilotComparisonTests(unittest.TestCase):
             self.assertEqual(result["paired_cycles"], 3)
             self.assertEqual(result["first_round_accepted_difference"]["ci95"], [1., 1.])
             self.assertEqual(result["committed_throughput_relative_difference"]["ci95"], [1., 1.])
+            for r in records:
+                r["accepted"] = [1,1] if r["candidate"] == "base" else [1,3,2,1]
+            p.write_text("".join(json.dumps(r)+"\n" for r in records))
+            summary["cycles_sha256"] = digest(p)
+            summary_path.write_text(json.dumps(summary))
+            phases = estimate(collect_cycles([p],["base","multi"]),50,42)
+            self.assertEqual(phases["first_round_accepted_difference"]["point"],0)
+            self.assertEqual(phases["r1_accepted_per_original_cycle_difference"]["ci95"],[2.,2.])
+            self.assertEqual(phases["r2_accepted_per_original_cycle_difference"]["ci95"],[2.,2.])
+            self.assertEqual(phases["r3_accepted_per_original_cycle_difference"]["ci95"],[1.,1.])
+            self.assertEqual(phases["whole_cycle_accepted_per_original_cycle_difference"]["ci95"],[5.,5.])
+            self.assertEqual(phases["accepted_per_verification_round_difference"]["ci95"],[.75,.75])
             p.write_text("".join(json.dumps(r) + "\n" for r in records[:-1]))
             with self.assertRaisesRegex(ValueError, "differ"):
                 collect_cycles([p], ["base", "multi"])

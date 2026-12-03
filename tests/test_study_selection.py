@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import torch
 from training.candidate_retention import sha_file, write_json
-from training.measure_reserve_candidates import selected_inputs
+from training.measure_reserve_candidates import selected_inputs, comparison_fields, bracket_identity
 from training.regenerated_rows import RegeneratedRows
 from training.select_reserve_checkpoint import checked_panel, decide, main, registry
 from training.study_candidates import StudyCandidates
@@ -109,7 +109,7 @@ class StudySelectionTests(unittest.TestCase):
                    "runtime","screened_export","row_milestone")}
         summary={"run_sha256":sha_file(folder/"run.json"),"cycles_sha256":sha_file(folder/"cycles.jsonl"),
                  "protocol":{**protocol,"architecture":sig["config"]},
-                 "curricula":{k:{"warmup_input":"teacher_forced","refresh_anchors":8} for k in candidates},
+                 "curricula":{k:{name:sig[name] for name in ("warmup_input","refresh_anchors","warmup_steps","joint_steps")} for k in candidates},
                  "candidates":{k:{"cycles":len(inputs)*2} for k in candidates}}
         write_json(folder/"summary.json",summary)
         return folder
@@ -136,6 +136,25 @@ class StudySelectionTests(unittest.TestCase):
         stochastic=self.panel(candidates,"stochastic",missing=True)
         with self.assertRaisesRegex(ValueError,"Incomplete fixed"):
             checked_panel([greedy,stochastic],self.sig,candidates,self.val)
+
+    def test_curriculum_duration_and_verified_actual_row_brackets(self):
+        candidates = self.make_candidates()
+        longer = {**self.sig, "warmup_steps":2, "joint_steps":4,"refresh_anchors":32}
+        a, ca = comparison_fields(self.sig,"curriculum")
+        b, cb = comparison_fields(longer,"curriculum")
+        self.assertEqual(a,b)
+        self.assertNotEqual(ca,cb)
+        self.assertNotEqual(comparison_fields(self.sig,"architecture")[0],comparison_fields(longer,"architecture")[0])
+        self.assertNotEqual(a,comparison_fields({**longer,"lr":0.3},"curriculum")[0])
+        after = candidates["step-2"]
+        path = self.run / after["path"]
+        record = torch.load(path,weights_only=True)
+        match = bracket_identity(path,after["sha256"],record,5,"after")
+        self.assertEqual((match["before_rows"],match["actual_rows"],match["difference_from_milestone"]),(3,7,2))
+        with self.assertRaisesRegex(ValueError,"registered side"):
+            bracket_identity(path,after["sha256"],record,5,"before")
+        with self.assertRaisesRegex(ValueError,"did not bracket"):
+            bracket_identity(path,after["sha256"],record,100,"after")
 
     def test_plan_registers_correct_mixed_law_commands_and_exact_work(self):
         self.make_candidates()

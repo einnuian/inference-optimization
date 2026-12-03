@@ -73,6 +73,43 @@ def build_candidate(record, config, device):
     return model
 
 
+def comparison_fields(signature, comparison):
+    fields = ("rows_sha256","temperature","max_new_tokens","decode","seed","accumulation","lr","clip",
+              "weight_decay","validation_prompts","source_sha256","runtime")
+    fixed = {k:signature[k] for k in fields}
+    fixed["screened_export"] = signature.get("screened_export")
+    fixed["row_milestone"] = signature.get("row_milestone",[])
+    curriculum = {k:signature[k] for k in ("warmup_input","refresh_anchors","warmup_steps","joint_steps")}
+    if comparison == "architecture":
+        fixed["curriculum"] = curriculum
+    else:
+        fixed["architecture"] = signature["config"]
+    return fixed,curriculum
+
+
+def bracket_identity(weight_path, weight_sha, record, threshold, side):
+    if threshold is None:
+        return None
+    weight_path = weight_path.resolve()
+    run = weight_path.parent.parent
+    path = run / "study-candidates.json"
+    registry = json.loads(path.read_text())
+    signature_sha = hashlib.sha256(json.dumps(record["signature"],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    if not registry["study_complete"] or registry["signature_sha256"] != signature_sha:
+        raise ValueError("Row matching requires the completed candidate registry from the same training run")
+    bracket = registry["brackets"].get(str(threshold))
+    if not bracket or not bracket["before_rows"] < threshold <= bracket["after_rows"]:
+        raise ValueError("The run did not bracket the requested supervised-row milestone")
+    step, actual = bracket[side+"_step"],bracket[side+"_rows"]
+    registered = registry["candidates"][str(step)]
+    if (record["step"] != step or record["supervised_rows"] != actual or registered["supervised_rows"] != actual
+            or registered["sha256"] != weight_sha or (run/registered["path"]).resolve() != weight_path):
+        raise ValueError("This checkpoint does not match the registered side of the requested row milestone")
+    return {"milestone":threshold,"side":side,"actual_rows":actual,"difference_from_milestone":actual-threshold,
+            "before_step":bracket["before_step"],"after_step":bracket["after_step"],
+            "before_rows":bracket["before_rows"],"after_rows":bracket["after_rows"],"registry_sha256":file_hash(path)}
+
+
 @torch.inference_mode()
 def run(args):
     from transformers import AutoModelForCausalLM
@@ -102,6 +139,7 @@ def run(args):
     labels = list(candidates)
     repeats = args.repeats or max(2, len(labels))
     identity = {"selection_sha256": rows.sha256, "teacher_revision": rev, "seed": args.seed,
+                "row_match": {"milestone":args.row_milestone,"side":args.bracket_side} if args.row_milestone else None,
                 "requested_turns": args.prompts or len(rows), "mode": args.decode, "repetitions": repeats,
                 "warmup_turns_per_candidate_repeat": args.warmup_turns,
                 "comparison": args.compare, "timing": "eager batch-one synchronized host wall including verification, correction and cleanup",
@@ -120,6 +158,7 @@ def run(args):
     grouped = {}
     comparison = None
     curricula = {}
+    exposure = {}
     with raw.open("x") as handle:
         for repeat in range(repeats):
             rotated = labels[repeat % len(labels):] + labels[:repeat % len(labels)]
@@ -133,23 +172,19 @@ def run(args):
                     raise ValueError(f"Candidate configuration differs from its signed training record for {label}")
                 if sig["teacher_revision"] != rev or sig["validation_sha256"] != rows.sha256:
                     raise ValueError(f"Selection corpus or target mismatch for {label}")
-                settings = {k: sig[k] for k in ("rows_sha256", "temperature", "max_new_tokens", "decode",
-                                                 "seed", "accumulation", "warmup_steps", "joint_steps", "lr",
-                                                 "clip", "weight_decay", "validation_prompts", "source_sha256",
-                                                 "runtime")}
-                settings["screened_export"] = sig.get("screened_export")
-                settings["row_milestone"] = sig.get("row_milestone", [])
-                curricula[label] = {k: sig[k] for k in ("warmup_input", "refresh_anchors")}
-                if args.compare == "architecture":
-                    settings["curriculum"] = curricula[label]
-                else:
-                    settings["architecture"] = sig["config"]
+                settings,curricula[label] = comparison_fields(sig,args.compare)
                 if comparison is not None and settings != comparison:
                     raise ValueError("Candidates used different training data or protocol")
                 comparison = settings
                 cfg = ReserveConfig(**sig["config"])
                 model = build_candidate(c, cfg, device)
                 step = c["step"] if "step" in c else c["completed_steps"]
+                if repeat == 0:
+                    bracket = bracket_identity(candidates[label],identity["checkpoint_sha256"][label],c,
+                                               args.row_milestone,args.bracket_side)
+                    exposure[label] = {"step":step,"completed_warmup_updates":min(step,sig["warmup_steps"]),
+                                       "completed_joint_updates":max(0,step-sig["warmup_steps"]),
+                                       "supervised_rows":c.get("supervised_rows"),"bracket":bracket}
                 del c
                 adapter = QwenBranchTeacher(teacher, cfg)
 
@@ -181,7 +216,8 @@ def run(args):
                 del model, adapter
     rows.close()
     output = {"run_sha256": file_hash(tag), "cycles_sha256": file_hash(raw),
-              "protocol": comparison, "curricula": curricula, "candidates": {k: readout(v) for k, v in grouped.items()}}
+              "protocol": comparison, "curricula": curricula, "exposure":exposure,
+              "candidates": {k: readout(v) for k, v in grouped.items()}}
     temp = args.out / "summary.partial"
     temp.write_text(json.dumps(output, indent=2) + "\n")
     temp.replace(args.out / "summary.json")
@@ -197,9 +233,13 @@ def main():
     p.add_argument("--prompts", type=int)
     p.add_argument("--decode", choices=["greedy", "stochastic"], required=True)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--row-milestone",type=int)
+    p.add_argument("--bracket-side",choices=("before","after"))
     p.add_argument("--repeats", type=int, help="Default rotates every candidate through every order position")
     p.add_argument("--warmup-turns", type=int, default=2)
     args = p.parse_args()
+    if (args.row_milestone is None) != (args.bracket_side is None) or (args.row_milestone is not None and args.row_milestone < 1):
+        p.error("Pass a positive --row-milestone together with its --bracket-side")
     if args.warmup_turns < 1 or (args.repeats is not None and args.repeats < 1) or (args.prompts is not None and args.prompts < 1):
         p.error("Repeat, warmup, and selection counts must be positive")
     with exclusive_run(args.out):
