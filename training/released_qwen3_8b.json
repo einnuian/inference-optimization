@@ -1,0 +1,129 @@
+{
+  "format": 1,
+  "sources": {
+    "deepspec": {
+      "github": "deepseek-ai/DeepSpec",
+      "revision": "005e03b81cec38b7da6399833d609ee89a2587f2"
+    },
+    "speculators": {
+      "github": "vllm-project/speculators",
+      "revision": "3251ed020cfc954717c1d075d83dca8721713f0c"
+    },
+    "dflash": {
+      "github": "z-lab/dflash",
+      "revision": "1a3834c3bcadca24a3b996ef102ec8dd957514a0"
+    },
+    "dpace": {
+      "github": "Lucas-TY/D-PACE",
+      "revision": "f36bad6e6b0f9f5b59e1e6cf405c705b46d2b43f"
+    }
+  },
+  "models": {
+    "eagle3": {
+      "id": "deepseek-ai/eagle3_qwen3_8b_ttt7",
+      "revision": "f6485ba8d21e11942958617dbe7e71b467f38f38",
+      "source": "deepspec",
+      "architecture": "Qwen3Eagle3Model",
+      "target": "Qwen/Qwen3-8B",
+      "files": {
+        "config.json": {
+          "size": 1042,
+          "git_blob_sha1": "b7e07d65664681cd865242fced9237bba456f6df",
+          "sha256": "bc2d33fc1ef6de65a4aea2369389190414d6293da2211793debdec1dbc80d222"
+        },
+        "model.safetensors": {
+          "size": 3093334184,
+          "sha256": "3f74680b5dffaa2f954a06e43c92139305f5ccaa71934707ca5a87c172625615"
+        }
+      }
+    },
+    "peagle": {
+      "id": "RedHatAI/Qwen3-8B-speculator.peagle",
+      "revision": "9cb73539f7c6cea840c46f5a8f09180dafd2f574",
+      "source": "speculators",
+      "architecture": "PEagleDraftModel",
+      "target": "Qwen/Qwen3-8B",
+      "files": {
+        "config.json": {
+          "size": 1831,
+          "git_blob_sha1": "485d5764ff46f15573dab0035d6e232513ea3638",
+          "sha256": "ea17a34251921e0ba71dccdb6e1d7005f50a3110f5f766b144172fb2d8d2bcf2"
+        },
+        "config.py": {
+          "size": 2044,
+          "git_blob_sha1": "6c860720abcef5d40bac61fb65bb06de64552b02"
+        },
+        "model.safetensors": {
+          "size": 4183929280,
+          "sha256": "a9ab6b7f79b2c0a1d03845e32839964ec2c366cbe13f52d9eab5f485d7ff53d8"
+        }
+      }
+    },
+    "dflash-author": {
+      "id": "z-lab/Qwen3-8B-DFlash-b16",
+      "revision": "9b41424b7109f9c5413454f481b09a82b85333f4",
+      "source": "dflash",
+      "architecture": "DFlashDraftModel",
+      "target": "Qwen/Qwen3-8B",
+      "files": {
+        "config.json": {
+          "size": 1099,
+          "git_blob_sha1": "15e54c3c5f3f81c90c2a6954cb0858400bb11e61",
+          "sha256": "9834d608c9ca53d5548b415471ae9e8ebc9aab6cedfc2a7af95b6bd097373102"
+        },
+        "dflash.py": {
+          "size": 12340,
+          "git_blob_sha1": "f3cd5d26057e92f4721977cf53195c2d738a6b76"
+        },
+        "model.safetensors": {
+          "size": 2097259104,
+          "sha256": "c702878094f38ad5843e6ac40b327720b3147ffbf669a5d9ca1974865ca6c080"
+        },
+        "modeling_dflash.py": {
+          "size": 13271,
+          "git_blob_sha1": "ec9f19ffd11e242b0dd9e9469817f21ef31c2b04"
+        },
+        "utils.py": {
+          "size": 5731,
+          "git_blob_sha1": "a05eee433eac10792f8ab6bb75b7d3cf7027ed56"
+        }
+      }
+    },
+    "dflash-deepspec": {
+      "id": "deepseek-ai/dflash_qwen3_8b_block7",
+      "revision": "9e44dbbb6cb68b0c943abf9c5fc3c17c00897cdf",
+      "source": "deepspec",
+      "architecture": "Qwen3DSparkModel",
+      "target": "Qwen/Qwen3-8B",
+      "files": {
+        "config.json": {
+          "size": 1128,
+          "git_blob_sha1": "31f44eeb9cabbd2062d6de78b5f490404592d56e",
+          "sha256": "9d7a9ab2be15452877bda2a335542c7c6ee500fc986c05a4b9ea5fba95fbf914"
+        },
+        "model.safetensors": {
+          "size": 4586578776,
+          "sha256": "9d9482b3d342c762dd428878ff1714da829beeadb9b823d4955a257ea7c067ae"
+        }
+      }
+    },
+    "dspark": {
+      "id": "deepseek-ai/dspark_qwen3_8b_block7",
+      "revision": "03326e5043815da1f81b109078b2889737c26017",
+      "source": "deepspec",
+      "architecture": "Qwen3DSparkModel",
+      "target": "Qwen/Qwen3-8B",
+      "files": {
+        "config.json": {
+          "size": 1201,
+          "git_blob_sha1": "66793be9520acdb300ddc46e695da6a9663f6895",
+          "sha256": "e470e70a553616f0dce8f783f42cfd25b7bd7dfdcd57ead680a0623040725611"
+        },
+        "model.safetensors": {
+          "size": 4742170330,
+          "sha256": "5c922d1f96c8d18dbdf005c40ea99878d9133d70eaa3be4bd1077ee5f2afc1e5"
+        }
+      }
+    }
+  }
+}
