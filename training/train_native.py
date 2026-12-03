@@ -65,6 +65,7 @@ def run(args, stop):
     from .training_measurements import StepClock, global_counts
     from .native_baselines import NativeObjective, PE_CONFIG, PE_RELEASE
     from .regenerated_rows import RegeneratedRows
+    from .training_eligibility import EligibleTrainingTurns
     deep_revision = subprocess.check_output(["git", "-C", str(args.deepspec_root), "rev-parse", "HEAD"],
                                           text=True).strip()
     if deep_revision != "005e03b81cec38b7da6399833d609ee89a2587f2":
@@ -103,7 +104,9 @@ def run(args, stop):
     val = RegeneratedRows(args.selection, split="validation_selection", revision=rev) if args.selection else None
     if val is not None and train.groups & val.groups:
         raise ValueError("The training and selection corpora share a group")
-    steps_per_epoch = len(train) // args.global_batch
+    study_screen = checked_manifest(train, val) if args.purpose == "study" else None
+    training_turns = EligibleTrainingTurns(train) if study_screen else train
+    steps_per_epoch = len(training_turns) // args.global_batch
     if not steps_per_epoch:
         raise ValueError("The training split must contain a full global batch")
     total_steps = args.epochs * steps_per_epoch
@@ -115,18 +118,21 @@ def run(args, stop):
                      epochs=args.epochs, total_steps=total_steps, global_batch=args.global_batch,
                      world_size=world, seed=args.seed, lr=args.lr, smoke_anchors=args.smoke_anchors,
                      warmup_ratio=.04, precision="bf16", optimizer="DeepSpec BF16Optimizer",
-                     train_turns=len(train), train_conversations=train.conversation_count,
-                     turns_omitted_per_epoch=len(train) % args.global_batch,
+                     train_turns=len(training_turns), train_conversations=(training_turns.receipt["eligible_conversations"]
+                                                               if study_screen else train.conversation_count),
+                     turns_omitted_per_epoch=len(training_turns) % args.global_batch,
                      native_validation_weight="number of adjacent assistant-token transitions",
                      offline_feature_cache_bytes=0, offload_activations=args.offload_activations,
                      implementation_sha256={path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                          for path in (Path(__file__), Path(__file__).with_name("native_baselines.py"),
                                       Path(__file__).with_name("regenerated_rows.py"),
+                                      Path(__file__).with_name("training_eligibility.py"),
                                       Path(__file__).with_name("training_measurements.py"),
                                       Path(__file__).with_name("candidate_retention.py"),
                                       Path(__file__).with_name("screened_inputs.py"), PE_CONFIG)})
     if args.purpose == "study":
-        signature["screened_export"] = checked_manifest(train, val)
+        signature["screened_export"] = study_screen
+        signature["training_eligibility"] = training_turns.receipt
     signature["retain_selected_only"] = args.retain_selected_only
     retention = CandidateRetention(args.run_dir, args.retain_selected_only and rank == 0)
     signature_file = args.run_dir / "run.json"
@@ -214,7 +220,9 @@ def run(args, stop):
             raise ValueError("The selection split has no valid transitions")
         if rank == 0:
             result = dict(epoch=epoch, selection_native_loss=numerator / total_weight,
-                          prediction_weight=total_weight, selection_turns=len(val), candidate=path.name)
+                          prediction_weight=total_weight, selection_turns=len(val),
+                          selection_eligible_turns=len(val) - val.short_completions,
+                          selection_skipped_one_token_turns=val.short_completions, candidate=path.name)
             retention.validated(path.name, {**result, "selection_sha256": val.sha256,
                                             "row_rng": "little-endian first eight SHA256 bytes of row ID"})
             write_json(path.with_suffix(".json"), result)
@@ -241,7 +249,7 @@ def run(args, stop):
         epoch, batch_index = divmod(completed, steps_per_epoch)
         if epoch != current_epoch:
             gen = torch.Generator().manual_seed(args.seed + epoch)
-            order = torch.randperm(len(train), generator=gen).tolist()
+            order = torch.randperm(len(training_turns), generator=gen).tolist()
             current_epoch = epoch
         accumulation = args.global_batch // world
         avg_loss = torch.zeros((), device=device)
@@ -249,9 +257,9 @@ def run(args, stop):
         work = Counter()
         for micro in range(accumulation):
             offset = batch_index * args.global_batch + world * micro + rank
-            row = train[order[offset]]
+            row = training_turns[order[offset]]
             with model.no_sync() if world > 1 and micro + 1 < accumulation else nullcontext():
-                loss = loss_for(row, args.seed + epoch * len(train) + offset, True)
+                loss = loss_for(row, args.seed + epoch * len(training_turns) + offset, True)
                 (loss / accumulation).backward()
             avg_loss += loss.detach() / args.global_batch
             teacher_rows = len(row["prompt_ids"]) + len(row["completion_ids"])

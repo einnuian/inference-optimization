@@ -18,6 +18,7 @@ import time
 import torch
 
 from .regenerated_rows import RegeneratedRows
+from .training_eligibility import EligibleTrainingTurns
 from .reserve_b import ReserveB, ReserveConfig
 from .reserve_rollout import train_cycle
 from .refresh_warmup import distill_turn
@@ -39,17 +40,18 @@ class TrainingRows(RegeneratedRows):
     """Shuffle the shared regenerated train corpus once per epoch."""
     def __init__(self, path, revision, seed):
         super().__init__(path, split="train", revision=revision)
+        self.training_indices = range(len(self))
         self.seed = seed
         self.permutation = None
         self.epoch = None
 
     def row_for(self, cursor):
-        epoch, row_idx = divmod(cursor, len(self.offsets))
+        epoch, row_idx = divmod(cursor, len(self.training_indices))
         if epoch != self.epoch:
-            self.permutation = list(range(len(self.offsets)))
+            self.permutation = list(range(len(self.training_indices)))
             random.Random(self.seed + epoch).shuffle(self.permutation)
             self.epoch = epoch
-        return self[self.permutation[row_idx]]
+        return self[self.training_indices[self.permutation[row_idx]]]
 
     def anchor(self, cursor):
         row = self.row_for(cursor)
@@ -180,6 +182,10 @@ def train(args, stop):
                   if args.validation_rows is not None else None)
     if validation is not None and not rows.groups.isdisjoint(validation.groups):
         raise ValueError("Train and validation share conversation groups")
+    study_screen = checked_manifest(rows, validation) if args.purpose == "study" else None
+    if study_screen:
+        eligible = EligibleTrainingTurns(rows)
+        rows.training_indices = eligible.indices
     cfg = ReserveConfig(states=args.states, mode=args.mode, full_head=args.full_head,
                         global_context=args.global_context)
     signature = {k: v for k, v in vars(args).items()
@@ -190,6 +196,7 @@ def train(args, stop):
                Path(__file__).with_name("reserve_rollout.py"), Path(__file__).with_name("reserve_teacher.py"),
                Path(__file__).with_name("training_measurements.py"),
                Path(__file__).with_name("candidate_retention.py"), Path(__file__).with_name("screened_inputs.py"),
+               Path(__file__).with_name("training_eligibility.py"),
                Path(__file__).with_name("refresh_warmup.py"), Path(__file__).with_name("study_candidates.py"))
     from . import regenerated_rows
     signature.update(source_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest()
@@ -198,7 +205,9 @@ def train(args, stop):
                      stochastic_target="unfiltered finite-temperature softmax",
                      stochastic_proposal="unfiltered unit-temperature corrected softmax")
     if args.purpose == "study":
-        signature["screened_export"] = checked_manifest(rows, validation)
+        signature["screened_export"] = study_screen
+        signature["training_eligibility"] = eligible.receipt
+        signature["rollout_validation_eligibility"] = "all screened selection turns including one-token answers"
     retention = CandidateRetention(args.run_dir, args.retain_selected_only)
     checkpoint = args.run_dir / "checkpoint.pt"
     metrics = args.run_dir / "metrics.jsonl"
@@ -271,7 +280,7 @@ def train(args, stop):
     if study is not None and pending is None:
         study.publish(completed, total_steps)
     print(json.dumps({"event": "ready", "parameters": sum(p.numel() for p in model.parameters()),
-                      "train_rows": len(rows.offsets), "completed": completed,
+                      "train_rows": len(rows.training_indices), "completed": completed,
                       "target_revision": snapshot["revision"], "source_sha256": rows.sha256}), flush=True)
     def save(step, pending=None):
         atomic_checkpoint(checkpoint, {"format": 1, "signature": signature, "model": model.state_dict(),
@@ -406,8 +415,8 @@ def train(args, stop):
             print(json.dumps({"step": step + 1, "launch_id": launch_id, "phase": phase,
                               "training_work": dict(work), "gpu_training_timing": [timing]}),
                   file=audit, flush=True)
-        old_epoch = step * args.accumulation // len(rows)
-        new_epoch = (step + 1) * args.accumulation // len(rows)
+        old_epoch = step * args.accumulation // len(rows.training_indices)
+        new_epoch = (step + 1) * args.accumulation // len(rows.training_indices)
         candidate_due = new_epoch > old_epoch or step + 1 in {args.warmup_steps, total_steps}
         if study is not None and step == args.warmup_steps:
             candidate_due = True
