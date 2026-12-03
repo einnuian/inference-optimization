@@ -83,7 +83,7 @@ def render(checkout,root,revision,output):
         descriptor(f"020-{i}-parity-{method}-{revision[:8]}",cmd,stages(method,root,gates,python),assets,ready)
     cmd=[*prefix,"development","--root",str(root),"--gates",str(gates),"--output",str(development)]
     driver=[baseline,"-m","training.cluster.run_released_development",*cmd[4:]]
-    children=[driver]
+    children=[driver,[baseline,"-m","training.released_development","device-uuid"]]
     jobs=[("audit",0,k,"draft") for k in METHODS]+[("timed",r,k,a) for r,k,a in schedule(list(METHODS))]
     for stage,r,k,arm in jobs:
         children.append([runners.get(k,baseline),"-m","training.released_development",stage,"--root",str(root),

@@ -9,8 +9,9 @@ import signal
 import subprocess
 import sys
 import time
+from uuid import UUID
 
-from training.released_development import METHODS, device_uuid, read_panel
+from training.released_development import METHODS, read_panel
 from training.released_accounting import schedule
 
 
@@ -44,13 +45,28 @@ def main():
         for key in ("HPML_WORK_LEASE_FD","HPML_MASTER_PORT_FD"):
             if os.environ.get(key):
                 fds.append(int(os.environ[key]))
-        gpu_uuid=device_uuid()
+        gpu_uuid=None
         # Preserve finished pairs across allocations. Restart an orphaned half-pair on the new GPU.
         for repeat in range(3):
             for method in METHODS:
                 paths=[args.output/f"timed-{repeat}-{method}-{arm}" for arm in ("ar","draft")]
                 complete=[path for path in paths if (path/"cell.json").is_file()]
                 if len(complete)==1:
+                    if gpu_uuid is None:
+                        # The probe exits and releases its CUDA context before any measured child starts.
+                        argv=[str(baseline),"-m","training.released_development","device-uuid"]
+                        process=subprocess.Popen(argv,stdout=subprocess.PIPE,text=True,pass_fds=tuple(fds),
+                                                 start_new_session=True)
+                        if stopping:
+                            stop(stopping[-1],None)
+                        out,_=process.communicate()
+                        rc=process.returncode
+                        process=None
+                        if stopping:
+                            return 75
+                        if rc:
+                            return rc
+                        gpu_uuid=str(UUID(out.strip()))
                     old=json.loads((complete[0]/"cell.json").read_text())["identity"]
                     if old["gpu_uuid"]!=gpu_uuid:
                         for path in paths:

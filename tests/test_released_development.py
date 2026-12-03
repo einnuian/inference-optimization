@@ -1,8 +1,12 @@
 import copy
 import json
+import os
 from pathlib import Path
+import signal
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from training.released_development import METHODS, read_panel
 from training.released_accounting import account, eager_decisions, schedule
@@ -10,6 +14,42 @@ from training.summarize_released_development import load_cell
 
 
 class DevelopmentTests(unittest.TestCase):
+    def test_only_half_finished_pair_probes_uuid_in_an_exited_child(self):
+        from training.cluster import run_released_development as driver
+        from uuid import UUID
+        gpu=str(UUID(int=123))
+        for partial in (False,True):
+            with self.subTest(partial=partial),tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                exe=root/"envs/baselines-torch291-cu126/bin/python"
+                exe.parent.mkdir(parents=True)
+                exe.write_text("#!"+sys.executable+"\n"
+                    "import os, sys\nfrom pathlib import Path\n"
+                    "state=Path(os.environ['PROBE_TEST_PID'])\n"
+                    "if sys.argv[-1]=='device-uuid':\n"
+                    "    state.write_text(str(os.getpid()))\n"
+                    "    print("+repr(gpu)+")\n"
+                    "    sys.exit(0)\n"
+                    "if state.exists():\n"
+                    "    try: os.kill(int(state.read_text()),0)\n"
+                    "    except ProcessLookupError: pass\n"
+                    "    else: sys.exit(9)\n"
+                    "sys.exit(23)\n")
+                exe.chmod(0o700)
+                output=root/"output"
+                if partial:
+                    folder=output/"timed-0-eagle3-ar"
+                    folder.mkdir(parents=True)
+                    (folder/"cell.json").write_text(json.dumps({"identity":{"gpu_uuid":gpu}}))
+                pid=root/"probe-pid"
+                argv=["driver","--root",str(root),"--gates",str(root/"gates"),"--output",str(output)]
+                with patch.object(sys,"argv",argv),patch.dict(os.environ,{"PROBE_TEST_PID":str(pid)}), \
+                     patch.object(signal,"signal"):
+                    self.assertEqual(driver.main(),23)
+                self.assertEqual(pid.exists(),partial)
+                if partial:
+                    self.assertTrue((folder/"cell.json").exists())
+
     def test_manifest_and_rotation(self):
         rows=read_panel()
         self.assertEqual(len({r["source"] for r in rows}),11)
@@ -25,7 +65,7 @@ class DevelopmentTests(unittest.TestCase):
         miss=eager_decisions([3,7,8],[0,1,2])
         counts=account([pre,full,partial,miss],[8,1,2,3,4,2,3,0],{0},12)["totals"]
         self.assertEqual(counts,dict(verification_rounds=3,submitted=8,accepted_before_stop=4,accepted_emitted=4,
-                                    bonus_emitted=1,correction_emitted=2,target_only_tokens=1,emitted=8))
+                                    bonus_emitted=1,correction_emitted=2,target_only_calls=1,target_only_tokens=1,emitted=8))
 
     def test_eos_and_output_cap_clip_accepted_and_bonus(self):
         e=[{"submitted":None,"accepted_before_stop":0,"tokens":[8]},
@@ -41,8 +81,13 @@ class DevelopmentTests(unittest.TestCase):
         pre={"submitted":None,"accepted_before_stop":0,"tokens":[8]}
         t=account([pre],[8],{8},32)["totals"]
         self.assertEqual((t["verification_rounds"],t["target_only_tokens"]),(0,1))
-        count=account([pre,eager_decisions([8],[9])],[8,9],{9},32)["totals"]
-        self.assertEqual((count["verification_rounds"],count["target_only_tokens"],count["bonus_emitted"]),(1,2,0))
+        audit=account([pre,eager_decisions([8],[9])],[8,9],{9},32)
+        count=audit["totals"]
+        self.assertEqual((count["verification_rounds"],count["target_only_calls"],count["target_only_tokens"]),(0,2,2))
+        self.assertEqual(audit["rounds"],[])
+        audit=account([pre,eager_decisions([8],[9]),eager_decisions([9,1],[1,2])],[8,9,1,2],{2},32)
+        self.assertEqual(len(audit["rounds"]),audit["totals"]["verification_rounds"])
+        self.assertEqual((audit["totals"]["verification_rounds"],audit["totals"]["submitted"]),(1,1))
 
     def test_invalid_native_trace_fails(self):
         e=[{"submitted":1,"accepted_before_stop":1,"tokens":[9,7]}]

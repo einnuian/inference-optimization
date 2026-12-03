@@ -292,13 +292,16 @@ def cell(args):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("stage",choices=("timed","audit","schedule"))
+    p.add_argument("stage",choices=("timed","audit","schedule","device-uuid"))
     p.add_argument("--method",choices=METHODS)
     p.add_argument("--arm",choices=("ar","draft"))
     p.add_argument("--repeat",type=int,choices=range(3),default=0)
     for name in ("root","gates","output"):
         p.add_argument("--"+name,type=Path)
     args=p.parse_args()
+    if args.stage=="device-uuid":
+        print(device_uuid())
+        return
     if args.stage=="schedule":
         print(json.dumps(schedule(list(METHODS))))
         return
