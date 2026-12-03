@@ -96,32 +96,79 @@ def verify_snapshot(snapshot, pin):
 
 def acquire(root, model_id, hub, download):
     pin_path = root / "teacher-pin.json"
-    # A single I/O lease protects pin migration, verification, and both ready files.
+    snapshot_path = root / "teacher-snapshot.json"
+    acquisition_path = root / "teacher-acquisition.json"
+
+    def revoke():
+        for path in (acquisition_path, snapshot_path):
+            path.unlink(missing_ok=True)
+
+    def complete_pin(record):
+        if not record or not all(k in record for k in ("model_id","revision","files","resolved_at")):
+            return False
+        assets = {f["name"]: f for f in record["files"]}
+        shards = {name for name in assets if "/" not in name and name.endswith(".safetensors")}
+        if not shards or not REQUIRED.issubset(assets):
+            return False
+        for name in REQUIRED | (OPTIONAL & set(assets)) | shards:
+            item = assets[name]
+            sha = item.get("sha256") or ""
+            git = item.get("blob_id") or ""
+            if sha:
+                if not re.fullmatch("[0-9a-f]{64}", sha):
+                    return False
+            elif name in shards or not re.fullmatch("[0-9a-f]{40}", git):
+                return False
+        return True
+
+    # The lock covers pin migration, full local byte verification, and readiness repair.
     with (root / "teacher-pin.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            if pin_path.exists():
-                pin = json.loads(pin_path.read_text())
-                if pin["model_id"] != model_id or not re.fullmatch("[a-f0-9]{40}", pin["revision"]):
-                    raise RuntimeError("Invalid existing teacher pin")
-                # Old receipts predate Git blob identities for tokenizer/config files.
-                if any("blob_id" not in f for f in pin["files"] if f["name"] in REQUIRED):
-                    pin = hub_pin(hub, model_id, pin["revision"])
-                    write_json(pin_path, pin)
-            else:
-                pin = hub_pin(hub, model_id)
-                write_json(pin_path, pin)
+            snapshot_record = json.loads(snapshot_path.read_text()) if snapshot_path.exists() else {}
+            acquisition = json.loads(acquisition_path.read_text()) if acquisition_path.exists() else {}
+            pin = json.loads(pin_path.read_text()) if pin_path.exists() else None
+            records = [record for record in (snapshot_record, acquisition, pin) if record is not None]
+            revisions = {record["revision"] for record in records if record}
+            if (len(revisions) > 1 or any(not re.fullmatch("[a-f0-9]{40}", r) for r in revisions)
+                    or any(record.get("model_id", model_id) != model_id for record in records)):
+                raise RuntimeError("Published teacher records disagree on the frozen model or revision")
+            cached = snapshot_record.get("path") or acquisition.get("snapshot")
+            if cached and acquisition.get("snapshot", cached) != cached:
+                raise RuntimeError("Published teacher records point to different snapshot paths")
+            if cached and not Path(cached).is_absolute():
+                raise RuntimeError("The registered teacher snapshot requires an absolute cache path")
+            stored_pin = pin
+            if not complete_pin(pin) and complete_pin(snapshot_record):
+                pin = {k: snapshot_record[k] for k in ("model_id","revision","resolved_at","files")}
+            refresh_pin = not complete_pin(pin)
+        except (AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+            revoke()
+            raise
+
+        # A remote failure supplies no evidence about the local snapshot. Preserve its receipts.
+        if refresh_pin:
+            pin = hub_pin(hub, model_id, next(iter(revisions), None))
+        if pin != stored_pin:
+            write_json(pin_path, pin)
+        snapshot = cached
+        if snapshot is None:
             snapshot = download(model_id, revision=pin["revision"], token=False,
                                 allow_patterns=["*.safetensors", "*.json", "*.model", "*.tiktoken",
                                                 "*.jinja", "merges.txt", "README.md", "LICENSE*"], max_workers=4)
+        try:
             manifests = verify_snapshot(snapshot, pin)
-            write_json(root / "teacher-snapshot.json", {"path": snapshot, **pin, "verified_sha256": manifests})
-            write_json(root / "teacher-acquisition.json", {"status": "passed", "revision": pin["revision"],
-                                                         "snapshot": snapshot, "verified_files": len(manifests)})
-        except Exception:
-            for name in ("teacher-snapshot.json", "teacher-acquisition.json"):
-                (root / name).unlink(missing_ok=True)
+        except (FileNotFoundError, KeyError, TypeError, ValueError, RuntimeError):
+            revoke()
             raise
+
+        checked_snapshot = {"path": snapshot, **pin, "verified_sha256": manifests}
+        checked_acquisition = {"status": "passed", "revision": pin["revision"],
+                               "snapshot": snapshot, "verified_files": len(manifests)}
+        if snapshot_record != checked_snapshot:
+            write_json(snapshot_path, checked_snapshot)
+        if acquisition != checked_acquisition:
+            write_json(acquisition_path, checked_acquisition)
     return pin, snapshot
 
 

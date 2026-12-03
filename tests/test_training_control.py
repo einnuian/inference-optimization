@@ -58,6 +58,74 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(record["revision"], self.sha)
         self.assertEqual(len(record["verified_sha256"]), 6)
 
+    def test_registered_snapshot_checks_bytes_without_hub_or_download(self):
+        self.check()
+        paths = [self.root / name for name in ("teacher-snapshot.json", "teacher-acquisition.json")]
+        before = [(p.read_bytes(), p.stat().st_ino) for p in paths]
+        def offline(*args, **kwargs):
+            raise AssertionError("An existing verified pin and snapshot require no network access")
+        self.hub.model_info = offline
+        pin, cached = acquire(self.root, "Qwen/Qwen3-8B", self.hub, offline)
+        self.assertEqual((pin["revision"], cached), (self.sha, str(self.snapshot)))
+        self.assertEqual([(p.read_bytes(), p.stat().st_ino) for p in paths], before)
+        (self.snapshot / "model.safetensors").write_bytes(b"bad")
+        with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
+            acquire(self.root, "Qwen/Qwen3-8B", self.hub, offline)
+        self.assertTrue(all(not p.exists() for p in paths))
+
+    def test_metadata_outage_preserves_existing_receipts_and_revision(self):
+        self.check()
+        paths = [self.root / name for name in ("teacher-snapshot.json", "teacher-acquisition.json")]
+        pin_path = self.root / "teacher-pin.json"
+        for p in (pin_path,paths[0]):
+            pin = json.loads(p.read_text())
+            for row in pin["files"]:
+                row["blob_id"] = None
+            p.write_text(json.dumps(pin))
+        before = [p.read_bytes() for p in paths]
+        def offline(model, *, revision, **kwargs):
+            self.assertEqual(revision, self.sha)
+            raise ConnectionError("Hub is unavailable")
+        self.hub.model_info = offline
+        for missing_pin in (False, True):
+            if missing_pin:
+                pin_path.unlink()
+            with self.assertRaises(ConnectionError):
+                self.check()
+            self.assertEqual([p.read_bytes() for p in paths], before)
+
+    def test_missing_or_partial_pin_recovers_from_verified_snapshot_offline(self):
+        self.check()
+        p = self.root / "teacher-pin.json"
+        original = json.loads(p.read_text())
+        def offline(*args, **kwargs):
+            raise AssertionError("The local snapshot retains complete pinned metadata")
+        self.hub.model_info = offline
+        for case in ("missing", "missing_blob", "missing_weight_sha"):
+            if case == "missing":
+                p.unlink()
+            else:
+                damaged = json.loads(p.read_text())
+                for row in damaged["files"]:
+                    if case == "missing_blob" and row["name"] == "tokenizer.json":
+                        row["blob_id"] = None
+                    if case == "missing_weight_sha" and row["name"] == "model.safetensors":
+                        row["sha256"] = None
+                p.write_text(json.dumps(damaged))
+            acquire(self.root, "Qwen/Qwen3-8B", self.hub, offline)
+            self.assertEqual(json.loads(p.read_text()), original)
+
+    def test_missing_snapshot_receipt_recovers_from_acquisition_without_download(self):
+        self.check()
+        path = self.root / "teacher-snapshot.json"
+        before = path.read_bytes()
+        path.unlink()
+        def offline(*args, **kwargs):
+            raise AssertionError("The acquisition receipt still registers the local snapshot")
+        self.hub.model_info = offline
+        acquire(self.root, "Qwen/Qwen3-8B", self.hub, offline)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_corruption_revokes_previous_readiness(self):
         self.check()
         (self.snapshot / "model.safetensors").write_bytes(b"bad")
@@ -89,11 +157,12 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_migration_refetches_same_revision(self):
         self.check()
-        p = self.root / "teacher-pin.json"
-        pin = json.loads(p.read_text())
-        for row in pin["files"]:
-            del row["blob_id"]
-        p.write_text(json.dumps(pin))
+        for name in ("teacher-pin.json","teacher-snapshot.json"):
+            p = self.root / name
+            pin = json.loads(p.read_text())
+            for row in pin["files"]:
+                del row["blob_id"]
+            p.write_text(json.dumps(pin))
         info = self.hub.model_info()
         calls = []
         def refresh(model, **kwargs):
