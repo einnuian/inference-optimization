@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import math
 import random
 from pathlib import Path
 import signal
@@ -52,28 +53,57 @@ def native_panel(rows, seed, limit):
                          native_eligible_ids=[r["id"] for r in picked if len(r["completion_ids"]) >= 2])
 
 
-def evaluate_panel(rows, indices, stopped, evaluate):
-    numerator = denominator = 0.
-    supervised = skipped = 0
-    for index in indices:
+class ValidationProgress:
+    """Save bounded native validation progress for one immutable candidate and panel."""
+    def __init__(self, path, identity):
+        from .candidate_retention import write_json
+        self.path = path
+        self.identity = identity
+        self.write_json = write_json
+
+    def load(self, total):
+        if not self.path.exists():
+            return 0, 0., 0., 0, 0
+        value = json.loads(self.path.read_text())
+        if value["identity"] != self.identity:
+            raise ValueError("Partial validation belongs to different candidate weights, data or row order")
+        cursor, numerator, denominator, positions, skipped = value["state"]
+        if (type(cursor) is not int or not 0 <= cursor <= total or not math.isfinite(numerator)
+                or not math.isfinite(denominator) or denominator < 0 or type(positions) is not int or positions < 0
+                or type(skipped) is not int or not 0 <= skipped <= cursor):
+            raise ValueError("Invalid native validation cursor or partial totals")
+        return cursor,numerator,denominator,positions,skipped
+
+    def save(self, state):
+        self.write_json(self.path, {"identity":self.identity,"state":state})
+
+
+def evaluate_panel(rows, indices, stopped, evaluate, progress=None, primary=True):
+    start,numerator,denominator,supervised,skipped = progress.load(len(indices)) if progress else (0,0.,0.,0,0)
+    for cursor in range(start,len(indices)):
         if stopped():
+            if progress and primary:
+                progress.save([cursor,numerator,denominator,supervised,skipped])
             return None
-        row = rows[index]
+        row = rows[indices[cursor]]
         if len(row["completion_ids"]) < 2:
             skipped += 1
-            continue
-        seed = int.from_bytes(hashlib.sha256(row["id"].encode()).digest()[:8], "little")
-        loss, weight, positions = evaluate(row,seed)
-        if weight <= 0:
-            raise ValueError(f"Native validation produced zero objective weight for {row['id']}")
-        numerator += loss * weight
-        denominator += weight
-        supervised += positions
+        else:
+            seed = int.from_bytes(hashlib.sha256(row["id"].encode()).digest()[:8], "little")
+            loss, weight, positions = evaluate(row,seed)
+            if weight <= 0 or not math.isfinite(weight) or not math.isfinite(loss):
+                raise ValueError(f"Native validation produced invalid objective terms for {row['id']}")
+            numerator += loss * weight
+            denominator += weight
+            supervised += positions
+        if progress and primary and ((cursor + 1) % 128 == 0 or cursor+1 == len(indices)):
+            progress.save([cursor+1,numerator,denominator,supervised,skipped])
     if not denominator:
         raise ValueError("The selection panel has no valid transitions")
     return dict(selection_native_loss=numerator/denominator, prediction_weight=denominator,
                 supervised_prediction_rows=supervised, selection_turns=len(indices),
                 selection_eligible_turns=len(indices)-skipped, selection_skipped_one_token_turns=skipped)
+
 
 
 def atomic_save(path, record):
@@ -249,8 +279,16 @@ def run(args, stop):
         def evaluate(row, seed):
             loss = float(loss_for(row, seed, False))
             return loss, float(objective.validation_weight), int(objective.last_work["supervised_prediction_rows"])
+        progress = None
+        if args.purpose == "study" and args.validation_prompts is None:
+            from .candidate_retention import sha_file
+            # The complete ordered source bytes bind every row ID and target token.
+            identity = {"candidate_sha256":sha_file(path), "epoch":epoch, "selection_sha256":val.sha256,
+                        "panel_order":"complete verified source order", "turns":len(panel_indices),
+                        "run_sha256":sha_file(signature_file), "weight_unit":VALIDATION_WEIGHT[args.method]}
+            progress = ValidationProgress(args.run_dir / f"epoch-{epoch:02d}-validation-progress.json",identity)
         with torch.no_grad():
-            summary = evaluate_panel(val, panel_indices, stopped, evaluate)
+            summary = evaluate_panel(val, panel_indices, stopped, evaluate, progress, primary=rank==0)
         model.train()
         if summary is None:
             return False

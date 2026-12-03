@@ -1,0 +1,32 @@
+{
+  "scope": "Unattended training stages after the matched 10K pilots",
+  "target_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+  "native_100k": {
+    "state": "executable_after_per_method_pilot_and_screen",
+    "methods": ["eagle3", "peagle", "dflash", "dspark"],
+    "gates": ["complete two-epoch native pilot", "finite native validation and optimizer curves", "verified selected weights", "common eligible turns and measured teacher and supervision positions", "screened 100K export"],
+    "epochs": 10,
+    "seed": 42,
+    "effective_batch_turns": 512,
+    "selection": "Each epoch uses the complete validation_selection split and the native objective's weighted denominator. The saved cursor identifies the ordered data and exact candidate.",
+    "outputs": "study-v1/100k/<method>-s42/training-complete.json"
+  },
+  "reserve_100k": {
+    "name": "Experiment 2 reserve-state drafter",
+    "state": "awaiting_cross_curriculum_selection",
+    "required_evidence": ["Both decoding laws, identical fixed validation turns and group-bootstrap intervals", "Acceptance and throughput for caps of 8, 32 and 128 on both sides of the common supervised-row milestone", "Equal joint-exposure comparison with the common random initialization", "Finite held-out KL and reached recurrent-phase supervision", "Resolution of whether a second warmup pass is needed"],
+    "acceptance_margin": 0.1,
+    "relative_throughput_margin": 0.05,
+    "registered_controls": ["carried and reset states", "seven and sixteen positions", "stopped and enabled gradients across rounds", "fresh computation and recurrent updates"]
+  },
+  "final_training": {
+    "state": "awaiting_frozen_recipe_after_100k_learning_curves",
+    "seeds": [101, 202, 303],
+    "required_evidence": ["Selected Experiment 2 architecture and curriculum", "Final frozen duration and optimization settings", "Screened full training inputs", "Storage admission covering actual checkpoint and candidate sizes"]
+  },
+  "post_training": {
+    "state": "awaiting_trained_model_inference_adapters_and_scoring",
+    "available_hooks": ["Native draft weights, selected checkpoint hash and run signature", "Experiment 2 selected-checkpoint.json and exact candidate weights", "Experiment 2 eager single-cycle evaluator for development"],
+    "requires_qualification": ["Multi-step trained native drafter adapters with exact target parity", "Frozen inference settings and independent validation_calibration", "Registered benchmark scorers and sealed test runs on three trained seeds"]
+  }
+}
