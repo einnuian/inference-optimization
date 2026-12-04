@@ -1,0 +1,30 @@
+{
+  "rows": [
+    {
+      "id": "qualification/ascending",
+      "source": "qualification",
+      "origin": "qualify_released.PROMPTS",
+      "source_item_id": "ascending",
+      "text_sha256": "ad5f1d59e4f22df4ee8996c640374d394784cec5d3ca147128c68658268cedb5",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Write the integers from one through twenty in ascending order."
+        }
+      ]
+    },
+    {
+      "id": "qualification/squares",
+      "source": "qualification",
+      "origin": "qualify_released.PROMPTS",
+      "source_item_id": "squares",
+      "text_sha256": "033fe93d2e5e1c266f6c4f7e486f5f5b39d012fe7860f8e243397a3926cf1315",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Write a Python function that returns the sum of the squares of a list of integers."
+        }
+      ]
+    }
+  ]
+}

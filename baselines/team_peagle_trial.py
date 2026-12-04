@@ -236,6 +236,7 @@ class TeamEngine:
                 checkpoint_path=str(checkpoint.resolve()), checkpoint_sha256=checkpoint_sha,
                 training_data_sha256=sha256(data_path), vocabulary_reconstruction_rows=200, checkpoint_updates=50,
                 draft_vocabulary_size=len(keep),
+                draft_vocabulary_file_sha256=sha256(vocabulary),
                 draft_vocabulary_sha256=hashlib.sha256(json.dumps(keep, separators=(",", ":")).encode()).hexdigest(),
                 training_target_revision=manifest["training_target_revision"] if original else manifest["target_revision"],
                 training_provenance=manifest["training_provenance"] if original else "Recorded local reproduction.",
@@ -363,9 +364,11 @@ def decode_incremental_chunk(tokenizer, pending_ids, chunk, finished):
 def serve(args):
     from trial_recorder import save_json
     engine = TeamEngine(args)
+    from trial_protocol import measurement_protocol
     settings = {
+        "measurement_protocol": measurement_protocol("transformers-team"),
         "configuration": args.configuration, "backend": "transformers-team",
-        "stream_protocol": "sglang-compatible cumulative output",
+        "stream_protocol": "sglang-compatible incremental output",
         "slurm_job_id": os.environ["SLURM_JOB_ID"], "hostname": socket.gethostname(),
         "gpu_uuid": args.gpu_uuid, "phase": "diagnostic" if args.diagnostic_dir else "primary",
         "classification": "Team P-EAGLE-style FFN-width pilot",
@@ -522,6 +525,9 @@ def record(args):
             raise ValueError("Prepared prompt text differs from its checksum.")
     server_raw = Path(args.server_record).read_bytes()
     server = json.loads(server_raw)
+    from trial_protocol import measurement_protocol
+    if server.get("measurement_protocol") != measurement_protocol("transformers-team"):
+        raise ValueError("The server protocol differs from the current recorder sources.")
     for field, expected in (("configuration", args.configuration), ("hostname", socket.gethostname()),
                             ("slurm_job_id", os.environ["SLURM_JOB_ID"]), ("gpu_uuid", args.gpu_uuid)):
         if server[field] != expected:
@@ -541,6 +547,7 @@ def record(args):
         "backend": "transformers-team", "stream_protocol": "sglang-compatible",
         "artifact_origin": server.get("artifact_origin", "paired-reference"),
         "server_url": args.url, "model": args.model, "server_settings": server,
+        "measurement_protocol": server["measurement_protocol"],
         "server_record_sha256": recorder.digest(server_raw), "prepared_sha256": recorder.digest(raw),
         "input_sha256": recorder.INPUT_SHA256, "target_revision": recorder.TARGET_REVISION,
         "gpu_uuid": args.gpu_uuid, "gpu_record": device, "slurm_job_id": os.environ["SLURM_JOB_ID"],

@@ -69,7 +69,7 @@ def run_logged(command, path, environment, phase):
         raise subprocess.CalledProcessError(returncode, command)
 
 
-def validate_completed(path, configuration, phase, gpu_uuid, prepared_sha256):
+def validate_completed(path, configuration, phase, gpu_uuid, prepared_sha256, *, manifest=None, gpu_record=None):
     path = Path(path)
     run = json.loads((path / "run.json").read_text())
     for name, expected in (("configuration", configuration), ("phase", phase), ("gpu_uuid", gpu_uuid),
@@ -77,6 +77,11 @@ def validate_completed(path, configuration, phase, gpu_uuid, prepared_sha256):
                            ("target_revision", TARGET_REVISION), ("repetitions", 3)):
         if run[name] != expected:
             raise ValueError("The saved team run differs in " + name)
+    if gpu_record is not None and run.get("gpu_record") != gpu_record:
+        raise ValueError("The saved team run differs in GPU model or driver. Choose a fresh output directory.")
+    if manifest is not None:
+        from trial_protocol import require_current_team
+        require_current_team(run, configuration, phase, manifest)
     summaries = json.loads((path / "summary.json").read_text())
     if set(summaries) != BENCHMARKS:
         raise ValueError("The team summary must cover all ten benchmarks.")
@@ -121,7 +126,7 @@ def require_preparation_idle(output):
         raise ValueError("The CPU preparation lock is active. Complete its job before starting model evaluation.")
 
 
-def reuse_completed_primary(source, destination, configuration, gpu_uuid, prepared_sha256):
+def reuse_completed_primary(source, destination, configuration, gpu_uuid, prepared_sha256, *, manifest, gpu_record):
     """Reuse complete same-GPU evidence while preserving its original run metadata."""
     source, destination = Path(source), Path(destination)
     if not (source / "summary.json").exists() or not (source / "run.json").exists():
@@ -130,13 +135,13 @@ def reuse_completed_primary(source, destination, configuration, gpu_uuid, prepar
     if run.get("gpu_uuid") != gpu_uuid:
         return {"status": "different_gpu", "source": str(source), "source_gpu_uuid": run.get("gpu_uuid")}
     try:
-        validate_completed(source, configuration, "primary", gpu_uuid, prepared_sha256)
+        validate_completed(source, configuration, "primary", gpu_uuid, prepared_sha256, manifest=manifest, gpu_record=gpu_record)
     except FileNotFoundError:
         return {"status": "incomplete", "source": str(source)}
     temporary = destination.parent / (".reuse-" + uuid.uuid4().hex)
     try:
         shutil.copytree(source, temporary)
-        validate_completed(temporary, configuration, "primary", gpu_uuid, prepared_sha256)
+        validate_completed(temporary, configuration, "primary", gpu_uuid, prepared_sha256, manifest=manifest, gpu_record=gpu_record)
         temporary.rename(destination)
     finally:
         if temporary.exists():
@@ -197,6 +202,8 @@ def main():
         print("Provide --run inside the allocation to execute the sequence.")
         return
     require_compute_allocation()
+    from trial_protocol import current_gpu_record
+    gpu_record = current_gpu_record(args.gpu_uuid)
     require_preparation_idle(output)
     if not port_free(args.port):
         raise ValueError("The team server port is occupied.")
@@ -278,13 +285,13 @@ def main():
                 for configuration in args.configurations:
                     destination = results / configuration
                     if destination.exists():
-                        validate_completed(destination, configuration, mode, args.gpu_uuid, prepared_sha256)
+                        validate_completed(destination, configuration, mode, args.gpu_uuid, prepared_sha256, manifest=manifest, gpu_record=gpu_record)
                         statuses.append({"configuration": configuration, "phase": mode, "status": "previously_completed"})
                         continue
                     reuse_source = (policy or {}).get("reuse_completed_primary", {}).get(configuration)
                     if mode == "primary" and reuse_source:
                         Path(reuse_source).resolve().relative_to(root)
-                        reuse = reuse_completed_primary(reuse_source, destination, configuration, args.gpu_uuid, prepared_sha256)
+                        reuse = reuse_completed_primary(reuse_source, destination, configuration, args.gpu_uuid, prepared_sha256, manifest=manifest, gpu_record=gpu_record)
                         ledger.write({"event": "completed_result_reuse", "configuration": configuration, **reuse})
                         if reuse["status"] == "reused_completed":
                             statuses.append({"configuration": configuration, "phase": mode, **reuse})
@@ -318,7 +325,7 @@ def main():
                                             "--gpu-uuid", args.gpu_uuid, "--url", f"http://127.0.0.1:{args.port}",
                                             "--output", str(destination)], attempt / (prefix + "-recorder.log"),
                                            environment, phase)
-                            validate_completed(destination, configuration, mode, args.gpu_uuid, prepared_sha256)
+                            validate_completed(destination, configuration, mode, args.gpu_uuid, prepared_sha256, manifest=manifest, gpu_record=gpu_record)
                         status["status"] = "completed"
                     except BaseException as error:
                         status.update(status="failed", error_type=type(error).__name__, error=str(error))

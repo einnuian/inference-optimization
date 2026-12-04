@@ -1,0 +1,252 @@
+"""Benchmark complete batch-one Experiment 2 and ordinary Qwen responses on the same GPU."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+import hashlib
+from importlib.metadata import version
+import json
+import math
+import os
+from pathlib import Path
+import re
+import socket
+
+import torch
+
+from . import reserve_b, reserve_rollout, reserve_teacher, reserve_response, reserve_logit_drift
+from .candidate_retention import sha_file, write_json
+from .qualify_released import mismatch
+from .released_development import PANEL, device_uuid, read_panel
+from .reserve_b import ReserveB, ReserveConfig
+from .reserve_response import qwen_response, reserve_response as generate_reserve
+from .reserve_teacher import QwenBranchTeacher
+
+
+def load_panel(path, tokenizer, cap, context):
+    if path.resolve() == PANEL.resolve():
+        rows = read_panel()
+    elif path.suffix == ".jsonl":
+        rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    else:
+        rows = json.loads(path.read_text())["rows"]
+    prompts = []
+    seen = set()
+    for row in rows:
+        key = row["id"]
+        if not isinstance(key, str) or not key or key in seen:
+            raise ValueError(f"Invalid or repeated panel ID: {key!r}")
+        seen.add(key)
+        tokens = list(tokenizer.apply_chat_template(row["messages"], tokenize=True, return_dict=False,
+                                                    add_generation_prompt=True, enable_thinking=False))
+        if not tokens or len(tokens) + cap > context:
+            raise ValueError(f"Prompt {key} plus the output cap exceeds the agreed context or is empty")
+        prompts.append((key, row.get("source", row.get("benchmark")), tokens))
+    if not prompts:
+        raise ValueError("The panel is empty")
+    return prompts
+
+
+def load_drafter(path, revision, runtime, device):
+    inputs = (reserve_b, reserve_rollout, reserve_teacher)
+    hashes = {Path(m.__file__).name: sha_file(Path(m.__file__)) for m in inputs}
+    record = torch.load(path, map_location="cpu", mmap=True, weights_only=True)
+    signature = record["signature"]
+    step = record.get("step", record.get("completed_steps"))
+    if not isinstance(step, int) or step < 1 or "model" not in record:
+        raise ValueError("Supply a trained ReserveB state dictionary with a positive update count")
+    if signature["teacher_revision"] != revision or signature["runtime"] != runtime:
+        raise ValueError("The target revision or inference environment differs from the training record")
+    if any(signature["source_sha256"].get(name) != sha for name, sha in hashes.items()):
+        raise ValueError("The trained drafter, verifier or target adapter source differs")
+    cfg = signature["config"]
+    if record.get("config", cfg) != cfg:
+        raise ValueError("The candidate architecture differs from its training signature")
+    config = ReserveConfig(**cfg)
+    with torch.device("meta"):
+        model = ReserveB(config)
+    model.load_state_dict(record["model"], assign=True)
+    model = model.to(device=device, dtype=torch.bfloat16).eval().requires_grad_(False)
+    return model, {"update": step, "config": cfg, "training_temperature": signature["temperature"],
+                   "training_purpose": signature.get("purpose"), "supervised_rows": record.get("supervised_rows"),
+                   "source_sha256": hashes}
+
+
+def seed_for(seed, repeat, key, mode):
+    material = json.dumps([seed, repeat, key, mode], separators=(",", ":"))
+    return int.from_bytes(hashlib.sha256(material.encode()).digest()[:8], "big") % (2**63 - 1)
+
+
+def summary_totals(records, gpu_count):
+    groups = defaultdict(Counter)
+    for record in records:
+        group = groups[record["mode"], record["arm"]]
+        group["requests"] += 1
+        for key in ("committed_tokens", "prefill_seconds", "decode_seconds", "request_seconds"):
+            group[key] += record[key]
+    result = {}
+    for (mode, arm), counts in groups.items():
+        tokens, seconds = counts["committed_tokens"], counts["request_seconds"]
+        result.setdefault(mode, {})[arm] = {
+            **counts, "tokens_per_request_second": tokens / seconds,
+            "tokens_per_decode_second": tokens / counts["decode_seconds"], "gpu_seconds": seconds * gpu_count,
+            "gpu_seconds_per_1000_tokens": 1000 * gpu_count * seconds / tokens}
+    return result
+
+
+def run(args):
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    if torch.cuda.device_count() != 1 or not torch.cuda.is_bf16_supported():
+        raise RuntimeError("Expose one BF16-capable CUDA GPU to this batch-one benchmark")
+    allocated = os.environ.get("SLURM_GPUS_ON_NODE")
+    if allocated and allocated != "1":
+        raise ValueError(f"Run both arms on one allocated GPU (SLURM_GPUS_ON_NODE={allocated})")
+    device = torch.device("cuda", 0)
+    snapshot = json.loads(args.teacher_snapshot.read_text())
+    revision, snapshot_path = snapshot["revision"], Path(snapshot["path"])
+    if (snapshot["model_id"] != "Qwen/Qwen3-8B" or not re.fullmatch("[0-9a-f]{40}", revision)
+            or snapshot_path.name != revision):
+        raise ValueError("Supply the project's pinned Qwen3-8B teacher snapshot")
+    runtime = {package: version(package) for package in ("torch", "transformers")}
+    model, checkpoint = load_drafter(args.checkpoint, revision, runtime, device)
+    temperature = args.temperature if args.temperature is not None else checkpoint["training_temperature"]
+    if not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError("Pass a finite positive sampling temperature")
+    target = AutoModelForCausalLM.from_pretrained(str(snapshot_path), local_files_only=True,
+                trust_remote_code=False, torch_dtype=torch.bfloat16, attn_implementation="sdpa").to(device)
+    target.eval().requires_grad_(False)
+    teacher = QwenBranchTeacher(target, model.c)
+    tokenizer = AutoTokenizer.from_pretrained(str(snapshot_path), local_files_only=True, trust_remote_code=False)
+    eos = target.generation_config.eos_token_id
+    if eos is None:
+        eos = target.config.eos_token_id
+    eos = frozenset([eos] if isinstance(eos, int) else (eos or []))
+    context = min(8192, target.config.max_position_embeddings)
+    prompts = load_panel(args.panel, tokenizer, args.max_new_tokens, context)
+    warmup = prompts[-min(args.warmup_prompts, len(prompts)):] if args.warmup_prompts else []
+    args.out.mkdir(parents=True, exist_ok=False)
+    identity = {
+        "target_revision": revision, "target_snapshot_sha256": sha_file(args.teacher_snapshot),
+        "checkpoint": str(args.checkpoint.resolve()), "checkpoint_sha256": sha_file(args.checkpoint), **checkpoint,
+        "runtime": runtime, "gpu_model": torch.cuda.get_device_name(device), "gpu_uuid": device_uuid(),
+        "gpu_count": 1, "cuda_runtime": torch.version.cuda, "node": socket.gethostname(),
+        "job_id": os.environ.get("SLURM_JOB_ID"), "panel": str(args.panel.resolve()),
+        "panel_sha256": sha_file(args.panel), "panel_size": len(prompts), "warmup_ids": [p[0] for p in warmup],
+        "template": "Qwen tokenizer, add_generation_prompt=True, enable_thinking=False", "batch_size": 1,
+        "target_dtype": "bfloat16", "draft_dtype": "bfloat16", "attention": "sdpa",
+        "decode": args.decode, "temperature": temperature, "sampling": "unfiltered target softmax",
+        "stochastic_laws": {"qwen": "serial cached Qwen logits", "reserve": "parallel verifier logits"},
+        "numerical_comparison": "BF16 kernel shapes can change target conditionals on the same prefix",
+        "proposal_temperature": 1.0, "seed": args.seed, "repeats": args.repeats,
+        "eos": sorted(eos), "max_new_tokens": args.max_new_tokens, "context_limit": context,
+        "phase_profile": args.profile_rounds, "benchmark_source_sha256": {
+            Path(p).name: sha_file(Path(p)) for p in (__file__, reserve_response.__file__, reserve_logit_drift.__file__)}}
+    write_json(args.out / "run.json", identity)
+    metrics = []
+    round_counts = defaultdict(lambda: defaultdict(Counter))
+    profile_ids = {}
+    mismatches = []
+    probe_prefixes = []
+
+    def generate(arm, prompt, mode, seed, profile=False):
+        options = dict(cap=args.max_new_tokens, mode=mode, temperature=temperature, eos=eos,
+                       generator=torch.Generator(device=device).manual_seed(seed))
+        if arm == "qwen":
+            return qwen_response(target, prompt, **options)
+        return generate_reserve(model, teacher, prompt, profile=profile, **options)
+
+    with (args.out / "responses.jsonl").open("x") as dst:
+        for repeat in range(args.repeats):
+            for mode in args.decode:
+                for arm in ("qwen", "reserve"):
+                    for key, _, prompt in warmup:
+                        generate(arm, prompt, mode, seed_for(args.seed, -1, key, mode))
+                for index, (key, source, prompt) in enumerate(prompts):
+                    seed = seed_for(args.seed, repeat, key, mode)
+                    pair = {}
+                    order = ("qwen", "reserve") if (repeat + index) % 2 == 0 else ("reserve", "qwen")
+                    for arm in order:
+                        result = generate(arm, prompt, mode, seed)
+                        result.update(arm=arm, mode=mode, repeat=repeat, id=key, source=source,
+                                      seed=seed, prompt_ids=prompt, gpu_seconds=result["request_seconds"],
+                                      tokens_per_request_second=result["committed_tokens"] / result["request_seconds"],
+                                      tokens_per_decode_second=result["committed_tokens"] / result["decode_seconds"])
+                        print(json.dumps(result), file=dst, flush=True)
+                        pair[arm] = result["completion_ids"]
+                        if arm == "reserve":
+                            if repeat == 0 and args.profile_rounds:
+                                profile_ids[mode, key] = result["completion_ids"]
+                            for row in result["rounds"]:
+                                counts = round_counts[mode][row["round"]]
+                                counts["verifications"] += 1
+                                for metric in ("proposed", "reached", "accepted", "bonuses", "corrections", "committed"):
+                                    counts[metric] += row[metric]
+                        metrics.append({k: result[k] for k in ("mode", "arm", "committed_tokens", "prefill_seconds",
+                                                               "decode_seconds", "request_seconds")})
+                    if repeat == 0 and index < 2:
+                        # Sample both the prompt endpoint and a committed serial-Qwen prefix.
+                        completion = pair["qwen"]
+                        for offset in sorted({0, min(8, len(completion) - 1)}):
+                            probe_prefixes.append((key, mode, offset, prompt + completion[:offset]))
+                    if mode == "greedy":
+                        divergence = mismatch(pair["qwen"], pair["reserve"])
+                        if divergence is not None:
+                            mismatches.append({"id": key, "repeat": repeat, "zero_based_token": divergence})
+
+    if args.profile_rounds:
+        # Replay once after all timed requests. Synchronized diagnostic times never enter speed ratios.
+        with (args.out / "round-profile.jsonl").open("x") as dst:
+            for mode in args.decode:
+                for key, _, prompt in prompts:
+                    seed = seed_for(args.seed, 0, key, mode)
+                    result = generate("reserve", prompt, mode, seed, profile=True)
+                    if result["completion_ids"] != profile_ids[mode, key]:
+                        raise RuntimeError(f"The phase profile changed the timed completion for {key} ({mode})")
+                    print(json.dumps({"id": key, "mode": mode, "seed": seed, "completion_ids": result["completion_ids"],
+                                      "rounds": result["rounds"]}), file=dst, flush=True)
+    probes = []
+    for key, mode, offset, prefix in probe_prefixes:
+        seed = seed_for(args.seed, -2 - offset, key, mode)
+        generator = torch.Generator(device=device).manual_seed(seed)
+        drift = reserve_logit_drift.measure_drift(model, teacher, prefix, cap=min(32, args.max_new_tokens-offset),
+                    mode=mode, temperature=temperature, eos=eos, generator=generator, max_rounds=2)
+        probes.append({"id": key, "mode": mode, "serial_completion_prefix_tokens": offset,
+                       "seed": seed, **drift})
+    drift_path = args.out / "conditional-drift.json"
+    write_json(drift_path, {"target_revision": revision, "checkpoint_sha256": identity["checkpoint_sha256"],
+               "temperature": temperature, "probes": probes})
+    totals = summary_totals(metrics, identity["gpu_count"])
+    speedup = {mode: pair["reserve"]["tokens_per_request_second"] / pair["qwen"]["tokens_per_request_second"]
+               for mode, pair in totals.items() if not mismatches}
+    write_json(args.out / "summary.json", {"totals": totals, "request_throughput_ratio_reserve_over_qwen": speedup,
+               "greedy_pairs": args.repeats * len(prompts) if "greedy" in args.decode else 0,
+               "greedy_mismatches": mismatches, "round_totals_by_mode": round_counts,
+               "conditional_drift_sha256": sha_file(drift_path), "responses_sha256": sha_file(args.out / "responses.jsonl")})
+    if mismatches:
+        raise RuntimeError(f"{len(mismatches)} greedy pairs diverged; inspect responses.jsonl and summary.json")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--teacher-snapshot", required=True, type=Path)
+    parser.add_argument("--checkpoint", required=True, type=Path)
+    parser.add_argument("--panel", type=Path, default=PANEL, help="JSON with a rows array or JSONL with id and messages")
+    parser.add_argument("--out", required=True, type=Path, help="New output directory")
+    parser.add_argument("--decode", nargs="+", choices=("greedy", "stochastic"), default=["greedy", "stochastic"])
+    parser.add_argument("--temperature", type=float, help="Default uses the checkpoint's stochastic target temperature")
+    parser.add_argument("--max-new-tokens", type=int, default=2048)
+    parser.add_argument("--repeats", type=int, default=2)
+    parser.add_argument("--warmup-prompts", type=int, default=2)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--profile-rounds", action="store_true", help="Replay the first repetition for phase timing")
+    args = parser.parse_args()
+    if args.repeats < 1 or args.max_new_tokens < 1 or args.warmup_prompts < 0:
+        parser.error("Repeats and the output cap must be positive; warmup count must be nonnegative")
+    if len(set(args.decode)) != len(args.decode):
+        parser.error("Specify each decode law once")
+    run(args)
+
+
+if __name__ == "__main__":
+    main()
