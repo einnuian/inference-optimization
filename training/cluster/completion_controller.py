@@ -1,4 +1,4 @@
-"""Run the registered CPU and two GPU worker slots until the published queue drains."""
+"""Renew registered CPU and GPU worker slots until the published queue drains."""
 import argparse
 import json
 import os
@@ -28,6 +28,26 @@ def policy_sources():
     return {p.name:digest(p) for p in paths}
 
 
+def expand_pool(base, policy):
+    jobs = policy["gpu_pool"]
+    if (not d.gates.valid_sha(policy["previous_policy_sha256"]) or policy["gpu_minimum_minutes"] != 720
+            or set(jobs) != {"short", "burst", "short2", "burst2"}
+            or any(not isinstance(job, str) or not re.fullmatch("[0-9]+", job) for job in jobs.values())
+            or len(set(jobs.values())) != 4):
+        raise ValueError("Register the prior policy, four distinct GPU jobs and a 12-hour minimum")
+    slots = {slot["name"]: dict(slot) for slot in base["slots"]}
+    if set(slots) != {"short", "burst", "cpu"}:
+        raise ValueError("The base plan must contain short, burst and CPU slots")
+    for partition, qos in (("short", "h012"), ("burst", "burst")):
+        first = slots[partition]
+        if first["lane"] != "gpu" or first["partition"] != partition:
+            raise ValueError("The base GPU slot has the wrong partition")
+        first["qos"] = qos
+        second = partition + "2"
+        slots[second] = dict(first, name=second, original=jobs[second])
+    return {**base, "slots": list(slots.values())}
+
+
 def verify(root, policy):
     if (SOURCE.parent != root/"source-releases" or not re.fullmatch("[0-9a-f]{40}",SOURCE.name)
             or policy["source"] != str(SOURCE) or policy["root"] != str(root) or policy["sources"] != policy_sources()):
@@ -45,7 +65,7 @@ def verify(root, policy):
     minimum=policy["gpu_minimum_minutes"]
     if type(minimum) is not int or not 60 <= minimum <= 720 or policy["fault_threshold"] != RETRIES:
         raise ValueError("Unrecognized worker admission or retry policy")
-    return base
+    return expand_pool(base, policy) if "gpu_pool" in policy else base
 
 
 def quiescent(state,policy):
@@ -63,21 +83,52 @@ def quiescent(state,policy):
         raise ValueError("A legacy controller is still visible in Slurm")
 
 
-def register(root,path,sha,state,persist,index,previous=None):
+def controller_prefix(policy, sha):
+    return KEY + "-" + sha[:12] if "gpu_pool" in policy else KEY
+
+
+def register(root,path,sha,state,persist,index,previous=None,prefix=KEY):
     cmd=[f"--output={root}/queue/.continuation/completion-%j.log"]
     cmd.append("--hold" if index==1 else f"--dependency=afterany:{previous}")
     cmd.extend([str(BATCH),str(SOURCE),str(root),str(path),sha,str(index)])
-    key=f"{KEY}-{index}"
+    key=f"{prefix}-{index}"
     return d.submit_once(state,persist,key,f"hpcq-{sha[:12]}-{index}",cmd)
 
 
-def adopt(root,path,policy,sha):
+def check_expansion(state, policy, base):
+    if state.get("completion_controller_sha256") != policy["previous_policy_sha256"] or state.get("completion_status"):
+        raise ValueError("Only the active registered predecessor may transfer this queue")
+    jobs = policy["gpu_pool"]
+    for slot in base["slots"]:
+        if slot["lane"] != "gpu":
+            continue
+        name = slot["name"]
+        keys = d.registered_slot_keys(state, name)
+        if name in ("short2", "burst2") and keys:
+            raise ValueError("The additional worker slot already has an independent registration")
+        current = state["submissions"][keys[-1]].get("job_id") if keys else slot["original"]
+        if current != jobs[name]:
+            raise ValueError(f"The registered {name} worker changed before handoff")
+    live = dict(line.split("|", 1) for line in d.command("squeue", "--me", "-h", "-o", "%i|%P").splitlines())
+    if any(live.get(job) != name.rstrip("2") for name, job in jobs.items()):
+        raise ValueError("Slurm must confirm all four owned GPU jobs in their registered partitions")
+
+
+def adopt(root,path,policy,sha,base=None):
+    expanded = "gpu_pool" in policy
+    prefix = controller_prefix(policy, sha)
     with d.ledger(root,policy["base_sha256"]) as (state,persist):
         owner=state.get("completion_controller_sha256")
-        if owner is not None and owner!=sha:
-            raise ValueError("Another completion policy owns this queue")
-        quiescent(state,policy)
-        if owner is None:
+        if expanded:
+            if owner != sha:
+                check_expansion(state, policy, base)
+            elif state.get("completion_status"):
+                return
+        else:
+            if owner is not None and owner!=sha:
+                raise ValueError("Another completion policy owns this queue")
+            quiescent(state,policy)
+        if not expanded and owner is None:
             # Preserve worker submission keys and ordinals, including pending grants.
             for slot in ("short","burst","cpu"):
                 keys=d.registered_slot_keys(state,slot)
@@ -85,16 +136,23 @@ def adopt(root,path,policy,sha):
                     raise ValueError("Reconcile uncertain worker registration before adoption")
             state.update(completion_controller_sha256=sha,completion_health={})
             persist()
-        job=register(root,path,sha,state,persist,1)
+        job=register(root,path,sha,state,persist,1,prefix=prefix)
         if job is None:
             raise RuntimeError("Reconcile the first held controller submission before proceeding")
-        next_job=register(root,path,sha,state,persist,2,job)
+        next_job=register(root,path,sha,state,persist,2,job,prefix=prefix)
         actual=json.loads((root/"queue/.continuation/ledger.json").read_bytes())
-        if not next_job or actual["submissions"][KEY+"-1"].get("job_id")!=job or actual["submissions"][KEY+"-2"].get("job_id")!=next_job:
+        if not next_job or actual["submissions"][prefix+"-1"].get("job_id")!=job or actual["submissions"][prefix+"-2"].get("job_id")!=next_job:
             raise RuntimeError("The first controller is not durably registered")
+        if expanded and owner != sha:
+            state["completion_controller_sha256"] = sha
+            persist()
     # The first controller is held until all writes complete. Later jobs use afterany.
-    status=d.command("squeue","--me","-h","-j",job,"-o","%T|%r")
-    if status=="PENDING|JobHeldUser":
+    if expanded:
+        rows=d.command("squeue","--me","-h","--name",f"hpcq-{sha[:12]}-1","-o","%i|%T|%r").splitlines()
+        held=f"{job}|PENDING|JobHeldUser" in rows
+    else:
+        held=d.command("squeue","--me","-h","-j",job,"-o","%T|%r")=="PENDING|JobHeldUser"
+    if held:
         d.command("scontrol","release",job)
     print("registered",job,flush=True)
 
@@ -228,7 +286,8 @@ def tick(root,path,policy,sha,base,ordinal,job):
     with d.ledger(root,policy["base_sha256"]) as (state,persist):
         if state.get("completion_controller_sha256")!=sha:
             raise ValueError("This controller does not own the completion policy")
-        rec=state["submissions"].get(f"{KEY}-{ordinal}",{})
+        prefix=controller_prefix(policy,sha)
+        rec=state["submissions"].get(f"{prefix}-{ordinal}",{})
         if not job or rec.get("job_id")!=job:
             raise ValueError("Unregistered controller allocation")
         status=state.get("completion_status")
@@ -238,7 +297,7 @@ def tick(root,path,policy,sha,base,ordinal,job):
             return finish(root,state,"stopped",{"reason":"operator STOP file"},persist)
         # An afterany successor cannot run while its predecessor owns the ledger.
         # Keep one successor armed before visiting potentially large dependency graphs.
-        next_job=register(root,path,sha,state,persist,ordinal+1,job)
+        next_job=register(root,path,sha,state,persist,ordinal+1,job,prefix=prefix)
         health=state["completion_health"]
         uncertain=[k for k,v in state["submissions"].items() if not v.get("job_id")]
         if uncertain:
@@ -280,6 +339,8 @@ def main():
     p.add_argument("--legacy-sha256")
     p.add_argument("--ordinal",type=int)
     p.add_argument("--gpu-minimum-minutes",type=int,default=60)
+    p.add_argument("--previous-policy-sha256")
+    p.add_argument("--gpu-pool", nargs=4, metavar=("SHORT", "BURST", "SHORT2", "BURST2"))
     args=p.parse_args()
     root,path=args.root.resolve(),args.policy.resolve()
     if args.action=="plan":
@@ -289,6 +350,11 @@ def main():
                "base_plan":str(args.base_plan.resolve()),"base_sha256":args.base_sha256,
                "legacy_extension":str(args.legacy_extension.resolve()),"legacy_sha256":args.legacy_sha256,
                "gpu_minimum_minutes":args.gpu_minimum_minutes,"fault_threshold":RETRIES}
+        if args.gpu_pool or args.previous_policy_sha256:
+            if not args.gpu_pool or not args.previous_policy_sha256:
+                p.error("Supply both the four current GPU job IDs and the previous policy digest")
+            value.update(previous_policy_sha256=args.previous_policy_sha256,
+                         gpu_pool=dict(zip(("short", "burst", "short2", "burst2"), args.gpu_pool)))
         verify(root,value)
         if path.exists() and d.gates.read(path)!=value:
             raise ValueError("The completion policy already has a different identity")
@@ -301,7 +367,7 @@ def main():
     policy=d.gates.read(path)
     base=verify(root,policy)
     if args.action=="arm":
-        adopt(root,path,policy,args.sha256)
+        adopt(root,path,policy,args.sha256,base)
         return 0
     if not args.ordinal or args.ordinal<1:
         p.error("Use the registered positive controller ordinal")
@@ -324,7 +390,7 @@ def main():
             if errors>=RETRIES:
                 with d.ledger(root,policy["base_sha256"]) as (state,persist):
                     if (state.get("completion_controller_sha256")!=args.sha256 or
-                            state["submissions"].get(f"{KEY}-{args.ordinal}",{}).get("job_id")!=job):
+                            state["submissions"].get(f"{controller_prefix(policy,args.sha256)}-{args.ordinal}",{}).get("job_id")!=job):
                         raise
                     finish(root,state,"needs_attention",{"controller":job,"error":str(exc)},persist)
                 return 1

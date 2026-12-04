@@ -117,7 +117,7 @@ def submit_once(state, persist, key, name, args):
     return job
 
 
-def demand(queue):
+def demand(queue, gpu_slots=2):
     """Count actionable leaves, excluding unavailable space and pending external decisions."""
     ready, busy, minimum = Counter(), {"cpu":set(),"gpu":set()},Counter()
     reserved = 0
@@ -158,7 +158,7 @@ def demand(queue):
                     except (ValueError,TypeError,KeyError,AttributeError) as error:
                         job_worker.quarantine(queue,stem,error)
                     continue
-                if ready[lane] < (2 if lane=="gpu" else 1):
+                if ready[lane] < (gpu_slots if lane=="gpu" else 1):
                     reserved += amount
                     ready[lane] += 1
                     minimum[lane]=max(minimum[lane],required)
@@ -194,7 +194,7 @@ def advance(root, plan, sha, state, persist, *, completion_guard=None, gpu_minim
             current[slot["name"]] = slot["original"]
     states=allocation_states({job for job in current.values() if job})
     available=Counter()
-    ready,busy,minimum=demand(root/"queue")
+    ready,busy,minimum=demand(root/"queue", sum(slot["lane"] == "gpu" for slot in slots))
     for slot in slots:
         name,lane=slot["name"],slot["lane"]
         job=current[name]

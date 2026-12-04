@@ -157,3 +157,93 @@ class CompletionTests(unittest.TestCase):
             c.tick(self.root,self.path,self.policy,self.sha,self.plan,3,"502")
         with patch.object(c,"register",side_effect=AssertionError):
             self.assertEqual(c.tick(self.root,self.path,self.policy,self.sha,self.plan,3,"501"),"complete")
+
+    def pool_fixture(self):
+        old = "d" * 64
+        pool = dict(short="105", burst="106", short2="101", burst2="108")
+        policy = {**self.policy, "previous_policy_sha256": old, "gpu_pool": pool, "gpu_minimum_minutes": 720}
+        plan = c.expand_pool(self.plan, policy)
+        with c.d.ledger(self.root,self.policy["base_sha256"]) as (state,persist):
+            state.update(completion_controller_sha256=old,completion_health={"short": {"failures": 0}})
+            state["submissions"].update({"short-1": {"job_id":"105","argv":[],"name":"s"},
+                                         "burst-1": {"job_id":"106","argv":[],"name":"b"},
+                                         c.KEY+"-1": {"job_id":"201","argv":[],"name":"old"}})
+            persist()
+        return policy, plan
+
+    def test_four_slot_policy_handoff_is_idempotent_and_preserves_workers(self):
+        policy, plan = self.pool_fixture()
+        ledger=self.q/".continuation/ledger.json"
+        original=json.loads(ledger.read_bytes())
+        calls=[]
+        def scheduler(*cmd):
+            calls.append(cmd)
+            if cmd[0]=="squeue":
+                if "%i|%P" in cmd:
+                    return "105|short\n106|burst\n101|short\n108|burst"
+                return "301|PENDING|JobHeldUser" if not any(x[0]=="scontrol" for x in calls) else ""
+            if cmd[0]=="sbatch":
+                self.assertEqual(json.loads(ledger.read_bytes())["completion_controller_sha256"],
+                                 policy["previous_policy_sha256"])
+                return str(300+sum(x[0]=="sbatch" for x in calls))
+            if cmd[0]=="scontrol":
+                self.assertEqual(cmd,("scontrol","release","301"))
+                registered=json.loads(ledger.read_bytes())
+                self.assertEqual(registered["completion_controller_sha256"], self.sha)
+                self.assertEqual(registered["submissions"][c.controller_prefix(policy,self.sha)+"-2"]["job_id"],"302")
+                return ""
+            self.fail(cmd)
+        with patch.object(c.d,"command",scheduler):
+            for _ in range(2):
+                c.adopt(self.root,self.path,policy,self.sha,plan)
+        saved=json.loads(ledger.read_bytes())
+        for key,record in original["submissions"].items():
+            self.assertEqual(saved["submissions"][key],record)
+        self.assertEqual(saved["completion_health"],original["completion_health"])
+        self.assertEqual(sum(x[0]=="sbatch" for x in calls),2)
+        self.assertEqual(sum(x[0]=="scontrol" for x in calls),1)
+
+    def test_expansion_rejects_wrong_owner_duplicate_and_changed_worker_before_submission(self):
+        policy,plan=self.pool_fixture()
+        with self.assertRaises(ValueError):
+            c.expand_pool(self.plan,{**policy,"gpu_pool":{**policy["gpu_pool"],"burst2":"105"}})
+        with patch.object(c.d,"command",return_value="105|short\n106|burst\n101|short\n108|short"), patch.object(c,"register") as register:
+            for candidate in (dict(policy,previous_policy_sha256="f"*64), policy,
+                              dict(policy,gpu_pool={**policy["gpu_pool"],"short":"109"})):
+                with self.assertRaises(ValueError):
+                    c.adopt(self.root,self.path,candidate,self.sha,plan)
+            register.assert_not_called()
+
+    def test_uncertain_successor_preserves_prior_owner_and_does_not_release(self):
+        policy,plan=self.pool_fixture()
+        def scheduler(*cmd):
+            if cmd[0]=="squeue":
+                return "105|short\n106|burst\n101|short\n108|burst"
+            if cmd[0]=="sbatch" and "--hold" in cmd:
+                return "301"
+            if cmd[0]=="sbatch":
+                raise RuntimeError("scheduler response unavailable")
+            self.fail(cmd)
+        with patch.object(c.d,"command",scheduler), self.assertRaises(RuntimeError):
+            c.adopt(self.root,self.path,policy,self.sha,plan)
+        state=json.loads((self.q/".continuation/ledger.json").read_bytes())
+        self.assertEqual(state["completion_controller_sha256"],policy["previous_policy_sha256"])
+
+    def test_four_runnable_units_renew_two_short_two_burst_at_twelve_hours(self):
+        policy,plan=self.pool_fixture()
+        with c.d.ledger(self.root,self.policy["base_sha256"]) as (state,persist):
+            for i in range(5):
+                (self.q/f"u{i}.ready.json").write_text(json.dumps({"id":f"u{i}","lane":"gpu"}))
+            self.assertEqual(c.d.demand(self.q)[0]["gpu"],2)
+            self.assertEqual(c.d.demand(self.q,4)[0]["gpu"],4)
+            def scheduler(*cmd):
+                self.assertEqual(cmd[0],"sbatch")
+                return "8" + str(len(state["submissions"]))
+            with patch.object(c.d,"command",scheduler),patch.object(c.d,"allocation_states",
+                        return_value={job:"terminal" for job in policy["gpu_pool"].values()}):
+                c.d.advance(self.root,plan,self.sha,state,persist,completion_guard=lambda *a:None,gpu_minimum_minutes=720)
+            for slot,key in (("short","short-2"),("short","short2-1"),("burst","burst-2"),("burst","burst2-1")):
+                argv=state["submissions"][key]["argv"]
+                self.assertIn("--time-min=720",argv)
+                self.assertIn("--partition="+slot,argv)
+                self.assertIn("--qos="+("h012" if slot=="short" else "burst"),argv)
