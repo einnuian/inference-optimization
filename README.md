@@ -103,7 +103,7 @@ The selected design determines any training, width ablations, prompt expansion, 
 
 ## Reproducibility
 
-The repository preserves the evaluation code, exact selected prompts, tokenized inputs, metric definitions, configuration summaries, allocation records, and report source. The [reproduction guide](baselines/reproducing-the-trial.md) separates historical source replay, a fresh eager-debug measurement with current code, and table regeneration. New protocol records distinguish the current sequential procedure from the legacy archive and prevent incompatible results from silently satisfying a resumed run. The [benchmark manifest](benchmarks/manifest.json) records input hashes and source attribution.
+The repository preserves the evaluation code, exact selected prompts, tokenized inputs, metric definitions, configuration summaries, allocation records, and report source. New protocol records distinguish the current sequential procedure from the legacy archive and prevent incompatible results from silently satisfying a resumed run. The [benchmark manifest](benchmarks/manifest.json) records input hashes and source attribution.
 
 The full response archive is available in the Team-visible W&B project. The compact results and report files are included in this repository. Model weights and runtime environments retain their own storage and access requirements.
 
@@ -117,6 +117,5 @@ The full response archive is available in the Team-visible W&B project. The comp
 | [Compact measured results](measurements/results/trial-first30-20261122/) | The exports preserve measured cells, evidence hashes, configuration summaries, allocations, and provenance. |
 | [Final W&B run](https://wandb.ai/ayoadetayo-columbia-university/hpml-first30-trial-2026-11-22/runs/48b0a0ffa383382fa011) | The Team-visible run preserves the complete recording archive and report artifacts. |
 | [W&B project](https://wandb.ai/ayoadetayo-columbia-university/hpml-first30-trial-2026-11-22) | The Team-visible project preserves individual configuration runs and earlier evidence versions. |
-| [Reproduction guide](baselines/reproducing-the-trial.md) | The guide provides the commands and prerequisites for repeating the evaluation. |
 | [Baseline implementation records](baselines/README.md) | The technical records describe source revisions, runtime preparation, and implementation boundaries. |
 | [Pilot implementation](peagle_ffn.ipynb) | The notebook contains the team's original custom drafter and width experiment. |
