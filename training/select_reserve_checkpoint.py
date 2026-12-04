@@ -43,7 +43,7 @@ def registry(run):
     return signature, eligible
 
 
-def checked_panel(directories, signature, candidates, selection, required_laws=LAWS, *, row_match=None, curricula=None):
+def checked_panel(directories, signature, candidates, selection, required_laws=LAWS, *, row_match=None, curricula=None, comparison="curriculum"):
     from .measure_reserve_candidates import selected_inputs
     from .regenerated_rows import RegeneratedRows
     rows = RegeneratedRows(selection,split="validation_selection",revision=signature["teacher_revision"])
@@ -61,7 +61,7 @@ def checked_panel(directories, signature, candidates, selection, required_laws=L
                 raise ValueError("The timing panel must identify its single allocated physical H100")
             if run.get("package_versions") != signature["runtime"]:
                 raise ValueError("The timing panel must use the study's registered training runtime")
-            if law not in LAWS or law in data or run["comparison"] != "curriculum" or run.get("row_match") != row_match:
+            if law not in LAWS or law in data or run["comparison"] != comparison or run.get("row_match") != row_match:
                 raise ValueError("Provide one complete fixed-architecture panel for each decoding law")
             measured = {k:run[k] for k in ("selection_sha256","teacher_revision","seed","requested_turns","repetitions",
                          "warmup_turns_per_candidate_repeat","comparison","timing","torch","gpu_model","cuda_runtime",
@@ -81,7 +81,11 @@ def checked_panel(directories, signature, candidates, selection, required_laws=L
                       "lr","clip","weight_decay","validation_prompts","source_sha256","runtime",
                       "screened_export","row_milestone")
             registered = curricula or {c:{k:signature[k] for k in ("warmup_input","refresh_anchors","warmup_steps","joint_steps")} for c in candidates}
-            if (any(protocol[k] != signature[k] for k in fields) or protocol["architecture"] != signature["config"]
+            stored = dict(signature)
+            if comparison == "duration":
+                from .duration_compatibility import common_trainer_sources
+                stored["source_sha256"] = common_trainer_sources(signature)
+            if (any(protocol[k] != stored[k] for k in fields) or protocol["architecture"] != signature["config"]
                     or summary["curricula"] != registered):
                 raise ValueError("Candidate architecture, corpus or training protocol differs from the study")
             n = run["requested_turns"]
@@ -145,19 +149,29 @@ def group_vectors(data,labels):
     return vectors,strata,phase_report
 
 
-def contrast(vectors,group_ids,a,b):
+def contrast(vectors,group_ids,a,b,laws=LAWS):
     acceptance, relative_rate = 0.,0.
-    for law in LAWS:
+    for law in laws:
         totals = {}
         for label in (a,b):
             totals[label] = [sum(col) for col in zip(*(vectors[g][law][label] for g in group_ids))]
         va,vb = totals[a],totals[b]
-        acceptance += (vb[0]-va[0])/len(group_ids)/2
-        relative_rate += ((vb[1]/vb[2])/(va[1]/va[2])-1)/2
+        acceptance += (vb[0]-va[0])/len(group_ids)/len(laws)
+        relative_rate += ((vb[1]/vb[2])/(va[1]/va[2])-1)/len(laws)
     return acceptance,relative_rate
 
 
-def decide(data,candidates,replicates=2000,seed=42):
+def bounded_intervals(simulations):
+    n=len(simulations)
+    return [[ordered[int((n-1)*.025)],ordered[int((n-1)*.975)]] for ordered in map(sorted,zip(*simulations))]
+
+
+def safeguards_required(signature):
+    screened=signature.get("screened_export")
+    return isinstance(screened,dict) and screened.get("rung")=="100k"
+
+
+def decide(data,candidates,replicates=2000,seed=42, *, per_law_safeguard=False):
     labels = sorted(candidates,key=lambda label:candidates[label]["step"])
     vectors,strata,phases = group_vectors(data,labels)
     if len(vectors) < 2 or replicates < 2:
@@ -168,20 +182,22 @@ def decide(data,candidates,replicates=2000,seed=42):
         point = contrast(vectors,sorted(vectors),incumbent,challenger)
         rng = random.Random(seed)
         simulations = []
+        law_draws={law:[] for law in LAWS} if per_law_safeguard else {}
         for _ in range(replicates):
             groups = [g for members in strata.values() for g in rng.choices(members,k=len(members))]
             simulations.append(contrast(vectors,groups,incumbent,challenger))
-        ci = []
-        for axis in zip(*simulations):
-            ordered = sorted(axis)
-            ci.append([ordered[int((replicates-1)*.025)],ordered[int((replicates-1)*.975)]])
+            for law,draws in law_draws.items():
+                draws.append(contrast(vectors,groups,incumbent,challenger,(law,)))
+        ci=bounded_intervals(simulations)
+        law_intervals={law:bounded_intervals(draws) for law,draws in law_draws.items()}
         promote = ((ci[0][0] >= .10 and ci[1][0] >= -.05) or (ci[0][0] >= -.10 and ci[1][0] >= .05))
-        comparisons.append({"incumbent":incumbent,"challenger":challenger,"promoted":promote,
+        promote = promote and all(bounds[0][0]>=-.10 and bounds[1][0]>=-.05 for bounds in law_intervals.values())
+        comparisons.append({"incumbent":incumbent,"challenger":challenger,"promoted":promote,"per_law_intervals":law_intervals,
                             "first_accepted_difference":point[0],"first_accepted_ci95":ci[0],
                             "relative_cycle_throughput":point[1],"relative_cycle_throughput_ci95":ci[1]})
         if promote:
             incumbent = challenger
-    return {"selected":incumbent,"comparisons":comparisons,"phase_measurements":phases,
+    return {"per_law_safeguard":per_law_safeguard,"selected":incumbent,"comparisons":comparisons,"phase_measurements":phases,
             "replicates":replicates,"bootstrap_seed":seed,"source_stratum_groups":{s:len(g) for s,g in strata.items()},
             "scope":"Exploratory checkpoint selection on paired validation turns. Final evaluation uses unseen inputs."}
 
@@ -207,6 +223,8 @@ def selection_plan(run,sig,eligible,selection,teacher_snapshot,evaluation_python
                 evaluation_source_sha256=evaluation_sources(),
                 signature_sha256=sha_file(run/"run-signature.json"),selection_sha256=sig["validation_sha256"],
                 checkpoint_sha256={k:v["sha256"] for k,v in eligible.items()},teacher_revision=sig["teacher_revision"])
+    if safeguards_required(sig):
+        plan["promotion_rule"]="pooled improvement plus per-law noninferiority"
     if teacher_snapshot is not None:
         plan["teacher_snapshot_sha256"] = sha_file(teacher_snapshot)
         python = evaluation_python or teacher_snapshot.resolve().parent.parent/"envs/team-peagle-cu124-py310/bin/python"
@@ -247,7 +265,7 @@ def main():
                 parser.error("Selection requires the frozen validation-selection export")
             sig,eligible = registry(args.run)
             data,evidence = checked_panel(args.measurement,sig,eligible,args.selection)
-            results = decide(data,eligible)
+            results = decide(data,eligible,per_law_safeguard=safeguards_required(sig))
             results.update(candidate=eligible[results["selected"]],measurement_evidence=evidence,
                            registry_sha256=sha_file(args.run/"study-candidates.json"),source_sha256=sha_file(Path(__file__)))
             write_json(selected,results)

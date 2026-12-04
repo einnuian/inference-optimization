@@ -15,9 +15,9 @@ def main():
     registered = read(path)
     root = Path.cwd().resolve().parents[1]
     sig, candidates = registry(run)
-    if run.parent.parent != root / "study-v1" or run.parent.name != "10k" or path.name != "selection-plan.json":
+    if run.parent.parent != root / "study-v1" or run.parent.name not in ("10k","100k") or path.name != "selection-plan.json":
         raise ValueError("Use the registered pilot selection plan")
-    checked = selection_plan(run,sig,candidates,root/"data/screened-v1/10k/validation-selection.jsonl",
+    checked = selection_plan(run,sig,candidates,root/"data/screened-v1"/run.parent.name/"validation-selection.jsonl",
                              root/"teacher-snapshot.json",Path(registered["evaluation_python"]))
     if checked != registered:
         raise ValueError("Candidate, corpus, runtime or selection plan changed before measurement")

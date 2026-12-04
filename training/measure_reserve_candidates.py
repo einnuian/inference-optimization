@@ -64,7 +64,7 @@ def file_hash(path):
 def evaluation_sources():
     names = ("measure_reserve_candidates.py", "reserve_b.py", "reserve_teacher.py", "reserve_rollout.py",
              "training_measurements.py", "train_reserve.py", "regenerated_rows.py", "refresh_warmup.py",
-             "released_development.py")
+             "released_development.py","duration_compatibility.py")
     return {name:file_hash(Path(__file__).with_name(name)) for name in names}
 
 
@@ -85,6 +85,9 @@ def comparison_fields(signature, comparison):
     fields = ("rows_sha256","temperature","max_new_tokens","decode","seed","accumulation","lr","clip",
               "weight_decay","validation_prompts","source_sha256","runtime")
     fixed = {k:signature[k] for k in fields}
+    if comparison == "duration":
+        from .duration_compatibility import common_trainer_sources
+        fixed["source_sha256"] = common_trainer_sources(signature)
     fixed["screened_export"] = signature.get("screened_export")
     fixed["row_milestone"] = signature.get("row_milestone",[])
     curriculum = {k:signature[k] for k in ("warmup_input","refresh_anchors","warmup_steps","joint_steps")}
@@ -235,7 +238,7 @@ def run(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--compare", choices=["architecture", "curriculum"], default="architecture")
+    p.add_argument("--compare", choices=["architecture", "curriculum", "duration"], default="architecture")
     p.add_argument("--candidate", action="append", required=True, metavar="NAME=CHECKPOINT")
     p.add_argument("--selection", type=Path, required=True)
     p.add_argument("--teacher-snapshot", type=Path, required=True)

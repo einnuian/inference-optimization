@@ -29,6 +29,12 @@ from .screened_inputs import checked_manifest
 from .study_candidates import StudyCandidates
 
 
+def data_cursor(step, micro, accumulation, warmup_steps, joint_cursor_start_step):
+    if step >= warmup_steps and joint_cursor_start_step is not None:
+        step = joint_cursor_start_step + (step - warmup_steps)
+    return step * accumulation + micro
+
+
 def output_cap(prompt, requested, limit=8192):
     available = limit - len(prompt)
     if available < 1:
@@ -90,6 +96,7 @@ def arguments():
     parser.add_argument("--refresh-anchors", type=int, default=1)
     parser.add_argument("--warmup-steps", type=int, required=True)
     parser.add_argument("--joint-steps", type=int, required=True)
+    parser.add_argument("--joint-cursor-start-step",type=int,help="Register the first data step used by the joint phase")
     parser.add_argument("--accumulation", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--lr", type=float, default=5e-5)
@@ -110,6 +117,8 @@ def arguments():
     parser.add_argument("--global-context", action="store_true")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
+    if args.joint_cursor_start_step is not None and (args.purpose!="study" or not 0 <= args.joint_cursor_start_step <= args.warmup_steps):
+        parser.error("The explicit joint cursor must index a completed study warmup step")
     if args.row_milestone != sorted(set(args.row_milestone)) or any(x < 1 for x in args.row_milestone):
         parser.error("Pass unique increasing positive --row-milestone values")
     if args.row_milestone and args.purpose != "study":
@@ -347,7 +356,7 @@ def train(args, stop):
                 save(step)
                 print(json.dumps({"event": "interrupted", "completed_steps": step}), flush=True)
                 return 75
-            cursor = step * args.accumulation + micro
+            cursor = data_cursor(step,micro,args.accumulation,args.warmup_steps,args.joint_cursor_start_step)
             if phase == "warmup" and args.warmup_input == "teacher_forced":
                 row = rows.row_for(cursor)
                 refreshed = distill_turn(model, teacher, row, seed=args.seed, cursor=cursor,

@@ -3,8 +3,19 @@
   "target_revision": "b968826d9c46dd6066d109eabc6255188de91218",
   "native_100k": {
     "state": "executable_after_per_method_pilot_and_screen",
-    "methods": ["eagle3", "peagle", "dflash", "dspark"],
-    "gates": ["complete two-epoch native pilot", "finite native validation and optimizer curves", "verified selected weights", "common eligible turns and measured teacher and supervision positions", "screened 100K export"],
+    "methods": [
+      "eagle3",
+      "peagle",
+      "dflash",
+      "dspark"
+    ],
+    "gates": [
+      "complete two-epoch native pilot",
+      "finite native validation and optimizer curves",
+      "verified selected weights",
+      "common eligible turns and measured teacher and supervision positions",
+      "screened 100K export"
+    ],
     "epochs": 10,
     "seed": 42,
     "effective_batch_turns": 512,
@@ -13,20 +24,78 @@
   },
   "reserve_100k": {
     "name": "Experiment 2 reserve-state drafter",
-    "state": "awaiting_cross_curriculum_selection",
-    "required_evidence": ["Both decoding laws, identical fixed validation turns and group-bootstrap intervals", "Acceptance and throughput for caps of 8, 32 and 128 on both sides of the common supervised-row milestone", "Equal joint-exposure comparison with the common random initialization", "Finite held-out KL and reached recurrent-phase supervision", "Resolution of whether a second warmup pass is needed"],
+    "state": "executable_after_six_arm_recipe_freeze",
+    "required_evidence": [
+      "Three one-pass and three two-pass warmup pilots",
+      "Identical joint turn order, anchor cuts and verification RNG in the duration comparison",
+      "Paired acceptance and throughput per law at both row-milestone brackets and after equal joint exposure",
+      "Finite held-out KL, reached recurrent rounds, positive per-law learning and verified initialization",
+      "Two-update memory measurements for each changed control geometry"
+    ],
     "acceptance_margin": 0.1,
     "relative_throughput_margin": 0.05,
-    "registered_controls": ["carried and reset states", "seven and sixteen positions", "stopped and enabled gradients across rounds", "fresh computation and recurrent updates"]
+    "registered_controls": [
+      "carried and reset states",
+      "seven and sixteen positions",
+      "stopped and enabled gradients across rounds",
+      "fresh computation and recurrent updates"
+    ],
+    "registered_validation_turns": 128,
+    "cap_and_duration_recipe": "study-v1/10k/cross-duration/100k-recipe.json",
+    "admission": "Each law must independently meet the 0.10 accepted-token and 5% throughput margins and support learning above the shared initialization.",
+    "training_controls": [
+      "recurrent16",
+      "recurrent7",
+      "reset16",
+      "stopgrad16",
+      "fresh16"
+    ],
+    "completed_output": "study-v1/100k/b-<control>-s42/training-complete.json",
+    "checkpoint_selection": "Promote a challenger only when the pooled improvement and separate per-law noninferiority conditions pass. Inconclusive comparisons retain the earlier incumbent.",
+    "selection_panel_admission": {
+      "reference_panel": "Three completed one-pass pilots supply each law\u2019s measured inclusive timing and startup overhead. The completed six-arm terminal panel supplies the 100K checkpoint-selection timing.",
+      "allocation": "Each law measures all candidate pairs on one physical H100. A missing timing receipt waits. An estimate that exceeds the usable 12-hour allocation requires a revised measurement plan.",
+      "selection_receipt": "study-v1/100k/b-<control>-s42/selected-checkpoint.json"
+    }
   },
   "final_training": {
     "state": "awaiting_frozen_recipe_after_100k_learning_curves",
-    "seeds": [101, 202, 303],
-    "required_evidence": ["Selected Experiment 2 architecture and curriculum", "Final frozen duration and optimization settings", "Screened full training inputs", "Storage admission covering actual checkpoint and candidate sizes"]
+    "seeds": [
+      101,
+      202,
+      303
+    ],
+    "required_evidence": [
+      "Selected Experiment 2 architecture and curriculum",
+      "Final frozen duration and optimization settings",
+      "Screened full training inputs",
+      "Storage admission covering actual checkpoint and candidate sizes"
+    ],
+    "decision_owner": "A reviewed final recipe must identify the architecture, training duration, initialization, selection rule and inference configuration using the measured 100K learning curves and matched development comparisons.",
+    "upstream_evidence": {
+      "native": "study-v1/100k/<method>-s42/training-complete.json and its selected native checkpoint",
+      "reserve_control": "study-v1/100k/b-<control>-s42/training-complete.json and selected-checkpoint.json",
+      "reserve_measurements": "study-v1/100k/b-<control>-s42/selection-{greedy,stochastic}/completed-law.json",
+      "full_corpus": "data/screened-v1/full/manifest.json and data/screened-v1/full-training-inputs.json"
+    },
+    "pending_work": [
+      "Compare the five selected 100K reserve-state controls on common development inputs and timed configurations.",
+      "Review the measured learning curves and freeze each final recipe, including the final duration.",
+      "Materialize the independent full-data runs for seeds 101, 202 and 303 against the frozen recipe and screened full corpus.",
+      "Select final checkpoints, fit confidence calibration on validation_calibration, and evaluate the frozen inference configurations on the sealed test inputs."
+    ]
   },
   "post_training": {
     "state": "awaiting_trained_model_inference_adapters_and_scoring",
-    "available_hooks": ["Native draft weights, selected checkpoint hash and run signature", "Experiment 2 selected-checkpoint.json and exact candidate weights", "Experiment 2 eager single-cycle evaluator for development"],
-    "requires_qualification": ["Multi-step trained native drafter adapters with exact target parity", "Frozen inference settings and independent validation_calibration", "Registered benchmark scorers and sealed test runs on three trained seeds"]
+    "available_hooks": [
+      "Native draft weights, selected checkpoint hash and run signature",
+      "Experiment 2 selected-checkpoint.json and exact candidate weights",
+      "Experiment 2 eager single-cycle evaluator for development"
+    ],
+    "requires_qualification": [
+      "Multi-step trained native drafter adapters with exact target parity",
+      "Frozen inference settings and independent validation_calibration",
+      "Registered benchmark scorers and sealed test runs on three trained seeds"
+    ]
   }
 }
