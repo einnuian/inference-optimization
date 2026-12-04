@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from datetime import datetime
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import signal
@@ -65,7 +66,7 @@ def ledger(root, sha):
     with (directory/"dispatch.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         path = directory/"ledger.json"
-        state = gates.read(path) if path.exists() else {"plan_sha256":sha,"submissions":{}}
+        state = json.loads(path.read_bytes()) if path.exists() else {"plan_sha256":sha,"submissions":{}}
         if state["plan_sha256"] != sha:
             raise ValueError("Another finite dispatch plan already owns this queue")
         yield state, lambda:job_worker.publish(path,state)
@@ -164,7 +165,16 @@ def demand(queue):
     return ready,busy,minimum
 
 
-def advance(root, plan, sha, state, persist):
+def registered_slot_keys(state, name):
+    prefix = name + "-"
+    ordinals = sorted(int(k[len(prefix):]) for k in state["submissions"]
+                      if k.startswith(prefix) and k[len(prefix):].isdigit())
+    if ordinals != list(range(1, len(ordinals) + 1)):
+        raise ValueError(f"Worker slot {name} has a missing or duplicate ordinal")
+    return [prefix + str(i) for i in ordinals]
+
+
+def advance(root, plan, sha, state, persist, *, completion_guard=None, gpu_minimum_minutes=60):
     if (root/"STOP").exists():
         return "stopped"
     terminal = plan["terminal_units"]
@@ -174,8 +184,7 @@ def advance(root, plan, sha, state, persist):
     slots = plan["slots"]
     current,count = {},{}
     for slot in slots:
-        keys = [f"{slot['name']}-{i}" for i in range(1,slot["replacements"]+1)]
-        existing = [k for k in keys if k in state["submissions"]]
+        existing = registered_slot_keys(state,slot["name"])
         count[slot["name"]] = len(existing)
         if existing:
             k = existing[-1]
@@ -200,10 +209,14 @@ def advance(root, plan, sha, state, persist):
                     raise ValueError(f"Worker {job} started with a different control release")
             if job not in busy[lane]:
                 available[lane]+=1
+    if completion_guard is not None:
+        outcome = completion_guard(slots,current,states,ready,busy)
+        if outcome:
+            return outcome
     for slot in slots:
         name,lane=slot["name"],slot["lane"]
         job,n=current[name],count[name]
-        if (n>=slot["replacements"] or (job and states.get(job)!="terminal") or
+        if ((completion_guard is None and n>=slot["replacements"]) or (job and states.get(job)!="terminal") or
                 (n and not job) or ready[lane]<=available[lane]):
             continue
         key=f"{name}-{n+1}"
@@ -211,7 +224,8 @@ def advance(root, plan, sha, state, persist):
         cmd=[f"--partition={slot['partition']}",f"--qos={slot['qos']}",
              f"--output={root}/queue/.continuation/{name}-%j.log","--requeue"]
         # sbatch accepts integral minutes. Leave setup time before the worker's admission check.
-        minutes=max(10,(minimum[lane]+gates.BOOTSTRAP_MARGIN+59)//60)
+        floor=gpu_minimum_minutes if completion_guard is not None and lane=="gpu" else 10
+        minutes=max(floor,(minimum[lane]+gates.BOOTSTRAP_MARGIN+59)//60)
         cmd.append(f"--time-min={minutes}")
         cmd.append(str(root/"control"/script))
         submit_once(state,persist,key,f"hpq-{sha[:12]}-{key}",cmd)
