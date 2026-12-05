@@ -89,11 +89,11 @@ class NativeResponseTests(unittest.TestCase):
         q = torch.tensor([[.5, .5], [.99, .01], [.5, .5]])
         p = torch.tensor([[.5, .5], [.05, .95], [.5, .5], [.5, .5]])
         ids = torch.tensor([1, 0, 1])
-        with patch("torch.rand", return_value=torch.tensor([.9, .9, .9], dtype=torch.float64)) as uniform:
-            with patch("torch.multinomial", wraps=torch.multinomial) as correction:
-                n, stopped, token, emitted = native.batch_verify(p, q, ids, torch.tensor([], dtype=torch.long))
+        with patch("torch.rand", side_effect=[torch.tensor([.9, .9, .9], dtype=torch.float64),
+                                             torch.tensor(.25, dtype=torch.float64)]) as uniform:
+            n, stopped, token, emitted = native.batch_verify(p, q, ids, torch.tensor([], dtype=torch.long))
         self.assertEqual((n, stopped, token.tolist(), emitted.tolist()), (1, False, [1], [1, 1]))
-        self.assertEqual((uniform.call_count, correction.call_count), (1, 1))
+        self.assertEqual(uniform.call_count, 2)
         draws = native.MatchedDraws(1.)
         for _ in range(3):
             draws.sample(torch.tensor([[[1., 2.]]]), 1.)

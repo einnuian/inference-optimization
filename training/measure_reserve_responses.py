@@ -15,6 +15,7 @@ import socket
 import torch
 
 from . import reserve_b, reserve_rollout, reserve_teacher, reserve_response, reserve_logit_drift
+from . import sampling_correction
 from .candidate_retention import sha_file, write_json
 from .qualify_released import mismatch
 from .released_development import PANEL, device_uuid, read_panel
@@ -138,10 +139,12 @@ def run(args):
         "decode": args.decode, "temperature": temperature, "sampling": "unfiltered target softmax",
         "stochastic_laws": {"qwen": "serial cached Qwen logits", "reserve": "parallel verifier logits"},
         "numerical_comparison": "BF16 kernel shapes can change target conditionals on the same prefix",
+        "inference_verifier": "training.sampling_correction.verify_logits",
         "proposal_temperature": 1.0, "seed": args.seed, "repeats": args.repeats,
         "eos": sorted(eos), "max_new_tokens": args.max_new_tokens, "context_limit": context,
         "phase_profile": args.profile_rounds, "benchmark_source_sha256": {
-            Path(p).name: sha_file(Path(p)) for p in (__file__, reserve_response.__file__, reserve_logit_drift.__file__)}}
+            Path(p).name: sha_file(Path(p)) for p in (
+                __file__, reserve_response.__file__, reserve_logit_drift.__file__, sampling_correction.__file__)}}
     write_json(args.out / "run.json", identity)
     metrics = []
     round_counts = defaultdict(lambda: defaultdict(Counter))

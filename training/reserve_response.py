@@ -7,7 +7,7 @@ from time import perf_counter
 import torch
 
 from .reserve_b import History, draw
-from .reserve_rollout import verify
+from .sampling_correction import verify_logits
 
 
 def _validate(prompt, cap, mode, temperature):
@@ -76,7 +76,7 @@ def reserve_response(model, teacher, prompt, *, cap, mode, temperature, eos, gen
             ids, q_logits = model.head.propose(bank[:width], anchor, mode, generator, eos)
             drafted = _clock(device) if profile else None
             p_logits = _target_law(teacher.verify(anchor, ids), mode, temperature)
-            result = verify(ids, q_logits, p_logits, mode, eos, remaining, generator)
+            result = verify_logits(ids, q_logits, p_logits, mode, eos, remaining, generator)
             verified = _clock(device) if profile else None
             record = {"cycle": len(rounds) // 4, "round": step + 1, "bank_rows": len(bank),
                       "proposed": len(ids), "reached": result.reached, "accepted": result.accepted,

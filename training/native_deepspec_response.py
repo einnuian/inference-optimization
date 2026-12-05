@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import torch
 
-from .reserve_rollout import _exact_correction
+from .sampling_correction import verify_weights as batch_verify
 
 
 def visible_round_counts(submitted, accepted, emitted, output_length):
@@ -55,47 +55,6 @@ class MatchedDraws:
         if weights.shape != logits.shape:
             raise ValueError("Native proposal and sampled distribution shapes differ")
         return weights
-
-
-def batch_verify(p, q, ids, stops):
-    """Verify a complete native proposal in parallel and return the emitted prefix and correction."""
-    width = ids.numel()
-    if p.shape != (width + 1, q.shape[-1]) or q.shape != (width, p.shape[-1]) or width < 1:
-        raise ValueError("Inconsistent target and proposal distribution shapes")
-    # Multinomial draws relative weights. Their FP32 entries can sum to slightly different totals.
-    zp, zq = p.sum(dim=-1, dtype=torch.float64), q.sum(dim=-1, dtype=torch.float64)
-    torch._assert_async(torch.isfinite(zp).all() & (zp > 0).all(), "Invalid target categorical distribution")
-    py = p[:-1].gather(1, ids[:, None]).squeeze(1).double() / zp[:-1]
-    qy = q.gather(1, ids[:, None]).squeeze(1).double() / zq
-    # Every submitted token was drawn from its very own q row, so q(y) is positive.
-    uniform = torch.rand(width, device=p.device, dtype=torch.float64)
-    accepted = uniform < (py / qy).clamp_max(1)
-    positions = torch.arange(width, device=p.device)
-    is_stop = torch.isin(ids, stops)
-    while True:
-        # One host decision per round, like the native prefix-length extraction.
-        # Codes 2*j and 2*j+1 denote the first rejection or the first accepted EOS.
-        boundaries = torch.where(~accepted, 2 * positions,
-                                 torch.where(is_stop, 2 * positions + 1, 2 * width))
-        first = int(boundaries.min().item())
-        j = first // 2
-        if j == width:
-            bonus = torch.multinomial(p[-1], 1)
-            return width, False, bonus, torch.cat((ids, bonus))
-        if first % 2:
-            return j + 1, True, ids[j:j + 1], ids[:j + 1]
-        residual = (p[j].double() / zp[j] - q[j].double() / zq[j]).clamp_min_(0)
-        # Only the first reached rejection needs a residual distribution. On numerical
-        # degeneracy, resolve the existing uniform using the exact FP32 integer masses.
-        if bool(residual.sum() > 0):
-            correction = torch.multinomial(residual, 1)
-        else:
-            token = _exact_correction(p[j], q[j], int(ids[j]), uniform[j], None)
-            if token is None:
-                accepted[j] = True
-                continue
-            correction = ids.new_tensor([token])
-        return j, False, correction, torch.cat((ids[:j], correction))
 
 
 @contextmanager

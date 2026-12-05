@@ -234,7 +234,7 @@ def run_peagle(args, stream):
 def run(args):
     import torch
     from .acquire_released import load_catalog
-    from . import native_deepspec_response, released_accounting, released_development, reserve_response, reserve_rollout, reserve_b
+    from . import native_deepspec_response, released_accounting, released_development, reserve_response, reserve_rollout, reserve_b, sampling_correction
     if torch.cuda.device_count() != 1 or "H100" not in torch.cuda.get_device_name(0) or not torch.cuda.is_bf16_supported():
         raise RuntimeError("The native benchmark requires one allocated BF16 H100")
     allocated = os.environ.get("SLURM_GPUS_ON_NODE")
@@ -260,11 +260,14 @@ def run(args):
     if args.method != "peagle" and runtime["transformers"] != "5.10.2":
         raise ValueError("Use the pinned DeepSpec Transformers runtime")
     paths = [Path(m.__file__) for m in (native_deepspec_response, released_accounting, released_development,
-                                         reserve_response, reserve_rollout, reserve_b)]
+                                         reserve_response, reserve_rollout, reserve_b, sampling_correction)]
     paths += [Path(__file__), Path(__file__).with_name("released_peagle_scheduler.py")]
     prompts = prompts_for(str(model))
     identity = dict(method=args.method, law=args.law, target_revision=TARGET, model_path=str(model),
-                    snapshot_sha256=weights["snapshot_sha256"], candidate_sha256=weights["candidate_sha256"],
+                    snapshot_sha256=weights["snapshot_sha256"], candidate_sha256=weights["candidate_sha256"], checkpoint=weights["candidate"],
+                    checkpoint_selection="lowest native objective on the fixed 128-turn validation panel",
+                    serial_block_probability_check="unmeasured; parallel BF16 target conditionals can differ from serial Qwen",
+                    comparison_scope="paired implementation speed; backend and verifier are recorded",
                     export_receipt_sha256=sha_file(args.export / RECEIPT), export_path=str(args.export),
                     target_temperature=args.temperature, sampling_temperature=0. if args.law == "greedy" else args.temperature,
                     top_k="disabled", top_p=1., min_p=0., penalties="none", seed=42, eos=eos,
