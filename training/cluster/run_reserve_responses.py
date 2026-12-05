@@ -67,6 +67,11 @@ def check_artifacts(folder, identity):
 
 def publish(root, release, arm, law, pilot_source):
     case = registered_case(root, release, arm, law)
+    folder = root / "measurements/reserve-responses" / release.name / arm / law
+    return publish_case(root, release, arm, law, pilot_source, case, folder)
+
+
+def publish_case(root, release, arm, law, pilot_source, case, folder):
     step, expected_sha = identify_weights(case, arm, pilot_source)
     snapshot_path = root / "teacher-snapshot.json"
     acquisition_path = root / "teacher-acquisition.json"
@@ -77,7 +82,6 @@ def publish(root, release, arm, law, pilot_source):
             or acquisition["snapshot"] != snapshot["path"] or not snapshot["verified_sha256"]
             or acquisition["verified_files"] != len(snapshot["verified_sha256"])):
         raise ValueError("Teacher acquisition and verified snapshot assets disagree")
-    folder = root / "measurements/reserve-responses" / release.name / arm / law
     identity = {"scope": case.scope, "arm": arm, "law": law, "source_commit": release.name,
                 "producer_commit": pilot_source, "producer_receipt_sha256": sha_file(case.receipt),
                 "target_revision": TARGET, "snapshot_sha256": sha_file(snapshot_path),
