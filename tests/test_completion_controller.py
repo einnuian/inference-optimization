@@ -203,6 +203,45 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(sum(x[0]=="sbatch" for x in calls),2)
         self.assertEqual(sum(x[0]=="scontrol" for x in calls),1)
 
+    def test_four_slot_renewal_checks_predecessor_and_preserves_worker_records(self):
+        old, _ = self.pool_fixture()
+        previous = self.root / "four-workers.json"
+        previous.write_text(json.dumps(old))
+        previous_sha = c.digest(previous)
+        jobs = dict(short="105", burst="106", short2="151", burst2="108")
+        policy = dict(old, previous_policy_sha256=previous_sha, gpu_pool=jobs, gpu_minimum_minutes=60)
+        plan = c.expand_pool(self.plan, policy)
+        with c.d.ledger(self.root, self.policy["base_sha256"]) as (state, persist):
+            state["completion_controller_sha256"] = previous_sha
+            records = state["submissions"]
+            records[c.controller_prefix(old, previous_sha) + "-1"] = {
+                "job_id": "202", "argv": [str(previous), previous_sha, "1"]}
+            records["short2-1"] = {"job_id": "151", "argv": [], "name": "s2"}
+            before = dict(records)
+            persist()
+        submissions = []
+        def scheduler(*cmd):
+            if cmd[0] == "squeue":
+                if "%i|%P" in cmd:
+                    return "105|short\n106|burst\n151|short\n108|burst"
+                return ""
+            self.assertEqual(cmd[0], "sbatch")
+            self.assertIn(str(c.BATCH), cmd)
+            submissions.append(cmd)
+            return str(300 + len(submissions))
+        with patch.object(c.d, "command", scheduler):
+            for slot in ("short2", "burst2"):
+                changed = dict(policy, gpu_pool={**jobs, slot: "999"})
+                with self.assertRaisesRegex(ValueError, f"{slot} worker changed"):
+                    c.adopt(self.root, self.path, changed, self.sha, c.expand_pool(self.plan, changed))
+            self.assertEqual(submissions, [])
+            for _ in range(2):
+                c.adopt(self.root, self.path, policy, self.sha, plan)
+        saved = json.loads((self.q/".continuation/ledger.json").read_bytes())
+        self.assertEqual(saved["completion_controller_sha256"], self.sha)
+        self.assertEqual({key: saved["submissions"][key] for key in before}, before)
+        self.assertEqual(len(submissions), 2)
+
     def test_expansion_rejects_wrong_owner_duplicate_and_changed_worker_before_submission(self):
         policy,plan=self.pool_fixture()
         with self.assertRaises(ValueError):
@@ -229,11 +268,11 @@ class CompletionTests(unittest.TestCase):
         state=json.loads((self.q/".continuation/ledger.json").read_bytes())
         self.assertEqual(state["completion_controller_sha256"],policy["previous_policy_sha256"])
 
-    def test_four_runnable_units_renew_two_short_two_burst_at_twelve_hours(self):
+    def test_four_runnable_units_renew_two_short_two_burst_at_one_hour(self):
         policy,plan=self.pool_fixture()
         with c.d.ledger(self.root,self.policy["base_sha256"]) as (state,persist):
             for i in range(5):
-                (self.q/f"u{i}.ready.json").write_text(json.dumps({"id":f"u{i}","lane":"gpu"}))
+                (self.q/f"u{i}.ready.json").write_text(json.dumps({"id":f"u{i}","lane":"gpu","min_remaining_seconds":21600}))
             self.assertEqual(c.d.demand(self.q)[0]["gpu"],2)
             self.assertEqual(c.d.demand(self.q,4)[0]["gpu"],4)
             def scheduler(*cmd):
@@ -241,9 +280,9 @@ class CompletionTests(unittest.TestCase):
                 return "8" + str(len(state["submissions"]))
             with patch.object(c.d,"command",scheduler),patch.object(c.d,"allocation_states",
                         return_value={job:"terminal" for job in policy["gpu_pool"].values()}):
-                c.d.advance(self.root,plan,self.sha,state,persist,completion_guard=lambda *a:None,gpu_minimum_minutes=720)
+                c.d.advance(self.root,plan,self.sha,state,persist,completion_guard=lambda *a:None,gpu_minimum_minutes=60,fixed_gpu_minimum=True)
             for slot,key in (("short","short-2"),("short","short2-1"),("burst","burst-2"),("burst","burst2-1")):
                 argv=state["submissions"][key]["argv"]
-                self.assertIn("--time-min=720",argv)
+                self.assertIn("--time-min=60",argv)
                 self.assertIn("--partition="+slot,argv)
                 self.assertIn("--qos="+("h012" if slot=="short" else "burst"),argv)

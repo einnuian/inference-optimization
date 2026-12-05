@@ -30,11 +30,11 @@ def policy_sources():
 
 def expand_pool(base, policy):
     jobs = policy["gpu_pool"]
-    if (not d.gates.valid_sha(policy["previous_policy_sha256"]) or policy["gpu_minimum_minutes"] != 720
+    if (not d.gates.valid_sha(policy["previous_policy_sha256"]) or policy["gpu_minimum_minutes"] not in (60, 720)
             or set(jobs) != {"short", "burst", "short2", "burst2"}
             or any(not isinstance(job, str) or not re.fullmatch("[0-9]+", job) for job in jobs.values())
             or len(set(jobs.values())) != 4):
-        raise ValueError("Register the prior policy, four distinct GPU jobs and a 12-hour minimum")
+        raise ValueError("Register the prior policy, four distinct GPU jobs and a one-hour or 12-hour minimum")
     slots = {slot["name"]: dict(slot) for slot in base["slots"]}
     if set(slots) != {"short", "burst", "cpu"}:
         raise ValueError("The base plan must contain short, burst and CPU slots")
@@ -99,14 +99,24 @@ def check_expansion(state, policy, base):
     if state.get("completion_controller_sha256") != policy["previous_policy_sha256"] or state.get("completion_status"):
         raise ValueError("Only the active registered predecessor may transfer this queue")
     jobs = policy["gpu_pool"]
+    previous_sha = policy["previous_policy_sha256"]
+    predecessor = state["submissions"].get(f"{KEY}-{previous_sha[:12]}-1")
+    previous_pool = None
+    if predecessor:
+        # The registered predecessor supplies the original IDs of slots with no replacements.
+        previous_path = Path(predecessor["argv"][-3])
+        if digest(previous_path) != previous_sha:
+            raise ValueError("The registered predecessor policy changed before handoff")
+        previous_pool = d.gates.read(previous_path)["gpu_pool"]
     for slot in base["slots"]:
         if slot["lane"] != "gpu":
             continue
         name = slot["name"]
         keys = d.registered_slot_keys(state, name)
-        if name in ("short2", "burst2") and keys:
+        if name in ("short2", "burst2") and keys and previous_pool is None:
             raise ValueError("The additional worker slot already has an independent registration")
-        current = state["submissions"][keys[-1]].get("job_id") if keys else slot["original"]
+        original = previous_pool[name] if previous_pool is not None else slot["original"]
+        current = state["submissions"][keys[-1]].get("job_id") if keys else original
         if current != jobs[name]:
             raise ValueError(f"The registered {name} worker changed before handoff")
     live = dict(line.split("|", 1) for line in d.command("squeue", "--me", "-h", "-o", "%i|%P").splitlines())
@@ -316,7 +326,7 @@ def tick(root,path,policy,sha,base,ordinal,job):
             return "waiting"
         delay=make_guard(root,health,persist)
         settings=d.advance(root,base,policy["base_sha256"],state,persist,completion_guard=delay,
-                           gpu_minimum_minutes=policy["gpu_minimum_minutes"])
+                           gpu_minimum_minutes=policy["gpu_minimum_minutes"], fixed_gpu_minimum="gpu_pool" in policy)
         if settings=="drained":
             summary=terminal_summary(root,base)
             return finish(root,state,summary["state"],summary,persist)

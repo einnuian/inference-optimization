@@ -174,7 +174,7 @@ def registered_slot_keys(state, name):
     return [prefix + str(i) for i in ordinals]
 
 
-def advance(root, plan, sha, state, persist, *, completion_guard=None, gpu_minimum_minutes=60):
+def advance(root, plan, sha, state, persist, *, completion_guard=None, gpu_minimum_minutes=60, fixed_gpu_minimum=False):
     if (root/"STOP").exists():
         return "stopped"
     terminal = plan["terminal_units"]
@@ -226,6 +226,9 @@ def advance(root, plan, sha, state, persist, *, completion_guard=None, gpu_minim
         # sbatch accepts integral minutes. Leave setup time before the worker's admission check.
         floor=gpu_minimum_minutes if completion_guard is not None and lane=="gpu" else 10
         minutes=max(floor,(minimum[lane]+gates.BOOTSTRAP_MARGIN+59)//60)
+        if fixed_gpu_minimum and lane == "gpu":
+            # The worker checks the actual allocation before claiming each task.
+            minutes = gpu_minimum_minutes
         cmd.append(f"--time-min={minutes}")
         cmd.append(str(root/"control"/script))
         submit_once(state,persist,key,f"hpq-{sha[:12]}-{key}",cmd)
