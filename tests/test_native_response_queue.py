@@ -2,12 +2,33 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from training.candidate_retention import sha_file
 from training.cluster.run_native_responses import checked_measurement
 
 
 class NativeResponseQueueTests(unittest.TestCase):
+    def test_new_inference_release_preserves_the_original_training_identity(self):
+        from training.cluster.run_completed_responses import checked_case
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source-releases" / ("b" * 40)
+            run = root / "study-local-round1/experiment2-s42"
+            run.mkdir(parents=True)
+            (root / "data").mkdir()
+            inputs = root / "data/local-round1-training-inputs.json"
+            inputs.write_text('{}')
+            plan = run / "execution-plan.json"
+            plan.write_text(json.dumps(dict(inputs_sha256=sha_file(inputs), source_commit="a" * 40, arm="b-a8")))
+            (run / "training-complete.json").write_text(json.dumps(dict(plan_sha256=sha_file(plan))))
+            with patch("training.cluster.run_completed_responses.training.input_data"):
+                case = checked_case(root, source, "a" * 40, "stochastic")
+                self.assertEqual(case.panel, source / "training/released_dev32.json")
+                self.assertEqual(case.checkpoint, run / "checkpoint.pt")
+                with self.assertRaisesRegex(ValueError, "checkpoint producer"):
+                    checked_case(root, source, "b" * 40, "stochastic")
+
     def fixture(self, folder):
         identity = dict(method="dspark", law="greedy", target_revision="a" * 40,
                         candidate_sha256="b" * 64, export_receipt_sha256="c" * 64,
