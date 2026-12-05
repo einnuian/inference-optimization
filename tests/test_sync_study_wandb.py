@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from training import sync_wandb as sync
 
@@ -59,6 +59,24 @@ class ProgressTest(unittest.TestCase):
              patch.object(sync,"remote_state",return_value=(remote,{1:{"train/update":1},2:history[2]})):
             result = sync.sync_run(wandb,Path("."),"experiment2","test")
         self.assertEqual(result["history_points"],2)
+
+    def test_delayed_readback_appends_each_update_once(self):
+        config = {"sync_inputs_sha256":"abc"}
+        history = {1:{"train/update":1,"train/kl":2.}}
+        summary = {"progress/training_status":"running","progress/durable_updates":1,"inference/status":"pending"}
+        confirmed = SimpleNamespace(config=config,summary={**summary,"progress/history_points":1})
+        wandb = MagicMock()
+        active = wandb.init.return_value.__enter__.return_value
+        reads = [(None,{}), (None,{}), (confirmed,{1:history[1]})]
+        with patch.object(sync, "snapshot", return_value=("id",config,history,summary)), \
+             patch.object(sync,"upload_settings"), patch.object(sync.time,"sleep") as sleep, \
+             patch.object(sync,"remote_state",side_effect=reads) as server:
+            result = sync.sync_run(wandb,Path("."),"experiment2","test")
+        self.assertEqual(result["history_points"],1)
+        self.assertEqual(server.call_count,3)
+        sleep.assert_called_once_with(2)
+        wandb.init.assert_called_once()
+        active.log.assert_called_once_with(history[1])
 
     def test_server_summary_and_reserve_only_elapsed_fallback(self):
         remote = SimpleNamespace(_attrs={"summaryMetrics":'{"progress/durable_updates":5}'}, summary={})

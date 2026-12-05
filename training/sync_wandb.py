@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 from baselines.trial_wandb import upload_settings
 
@@ -312,11 +313,28 @@ def sync_run(wandb, root, method, timestamp):
                 for step in new_steps:
                     active.log(history[step])
                 active.summary.update({**summary,"progress/as_of_utc":timestamp})
-        remote, confirmed = remote_state(wandb, run_id)
-        if (remote is None or changes(dict(remote.config),config) or changes(server_summary(remote),summary)
-                or not (logged.keys() | history.keys()) <= confirmed.keys()
-                or any(changes(confirmed[s],history[s]) for s in new_steps)):
-            raise RuntimeError(f"W&B readback has not confirmed {method}; retry this pass")
+        for delay in (0, 2, 5, 10):
+            if delay:
+                time.sleep(delay)
+            try:
+                remote, confirmed = remote_state(wandb, run_id)
+            except Exception as exc:
+                issue = f"read API ({type(exc).__name__})"
+                continue
+            if remote is None:
+                issue = "run visibility"
+            elif changes(dict(remote.config), config):
+                issue = "configuration"
+            elif changes(server_summary(remote), summary):
+                issue = "summary"
+            elif not (logged.keys() | history.keys()) <= confirmed.keys():
+                issue = "history coverage"
+            elif any(changes(confirmed[s], history[s]) for s in new_steps):
+                issue = "history scalars"
+            else:
+                break
+        else:
+            raise RuntimeError(f"W&B readback for {method} remains unconfirmed after four reads ({issue})")
     return {"run_id":run_id, "url":f"https://wandb.ai/{ENTITY}/{PROJECT}/runs/{run_id}",
             "durable_updates":summary["progress/durable_updates"], "training_status":summary["progress/training_status"],
             "inference_status":summary["inference/status"], "history_points":summary["progress/history_points"]}
