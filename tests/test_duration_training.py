@@ -38,10 +38,13 @@ class DurationTests(unittest.TestCase):
 
     def test_only_reviewed_trainer_versions_compare(self):
         import training.train_reserve
-        self.assertEqual(hashlib.sha256(Path(training.train_reserve.__file__).read_bytes()).hexdigest(),ALIGNED_TRAINER)
+        current=hashlib.sha256(Path(training.train_reserve.__file__).read_bytes()).hexdigest()
         baseline={"warmup_steps":7,"joint_steps":7,"source_sha256":{"train_reserve.py":ORIGINAL_TRAINER,"other.py":"same"}}
         extra={**baseline,"warmup_steps":14,"joint_cursor_start_step":7,"source_sha256":{**baseline["source_sha256"],"train_reserve.py":ALIGNED_TRAINER}}
         self.assertEqual(common_trainer_sources(baseline),common_trainer_sources(extra))
+        # Historical duration evidence remains restricted to its two reviewed trainers.
+        with self.assertRaises(ValueError):
+            common_trainer_sources({**extra,"source_sha256":{**extra["source_sha256"],"train_reserve.py":current}})
         with self.assertRaises(ValueError):
             common_trainer_sources({**extra,"joint_cursor_start_step":14})
         with self.assertRaises(ValueError):

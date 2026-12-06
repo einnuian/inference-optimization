@@ -27,6 +27,7 @@ from .training_measurements import StepClock
 from .candidate_retention import CandidateRetention, sync_dir, write_json
 from .screened_inputs import checked_manifest
 from .study_candidates import StudyCandidates
+from .reserve_continuation import inspect_parent, training_cursor
 
 
 def data_cursor(step, micro, accumulation, warmup_steps, joint_cursor_start_step):
@@ -96,6 +97,7 @@ def arguments():
     parser.add_argument("--refresh-anchors", type=int, default=1)
     parser.add_argument("--warmup-steps", type=int, required=True)
     parser.add_argument("--joint-steps", type=int, required=True)
+    parser.add_argument("--joint-loss", choices=["reached", "all_proposed"], default="reached")
     parser.add_argument("--joint-cursor-start-step",type=int,help="Register the first data step used by the joint phase")
     parser.add_argument("--accumulation", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
@@ -107,6 +109,8 @@ def arguments():
     parser.add_argument("--retain-selected-only", action="store_true")
     parser.add_argument("--row-milestone",type=int,action="append",default=[])
     parser.add_argument("--profile-step", type=int, action="append", default=[])
+    parser.add_argument("--checkpoint-step", type=int, action="append", default=[],
+                        help="Local update at which to retain weights and run validation")
     parser.add_argument("--max-new-tokens", type=int, default=32)
     parser.add_argument("--decode", choices=["greedy", "stochastic", "alternating"], default="alternating")
     parser.add_argument("--temperature", type=float, default=1.)
@@ -116,7 +120,23 @@ def arguments():
     parser.add_argument("--full-head", action="store_true")
     parser.add_argument("--global-context", action="store_true")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--fork-from", type=Path, help="Completed parent model and optimizer checkpoint")
+    parser.add_argument("--fork-sha256", help="Expected SHA-256 of the immutable parent checkpoint")
+    parser.add_argument("--fork-source-change", action="append", default=[],
+                        help="Reviewed source filename changed or added since the parent; repeat for each")
     args = parser.parse_args()
+    if bool(args.fork_from) != bool(args.fork_sha256):
+        parser.error("Pass --fork-from and --fork-sha256 together")
+    if args.fork_source_change and args.fork_from is None:
+        parser.error("--fork-source-change requires --fork-from")
+    if args.fork_from and (args.purpose != "study" or args.warmup_steps != 0
+                           or args.joint_cursor_start_step is not None):
+        parser.error("A checkpoint fork requires a study with zero warmup and an inherited joint data cursor")
+    if (args.checkpoint_step != sorted(set(args.checkpoint_step))
+            or any(not 1 <= n <= args.warmup_steps + args.joint_steps for n in args.checkpoint_step)):
+        parser.error("Pass unique increasing --checkpoint-step values within the local training schedule")
+    if args.checkpoint_step and args.validation_rows is None:
+        parser.error("Explicit candidate checkpoints require --validation-rows")
     if args.joint_cursor_start_step is not None and (args.purpose!="study" or not 0 <= args.joint_cursor_start_step <= args.warmup_steps):
         parser.error("The explicit joint cursor must index a completed study warmup step")
     if args.row_milestone != sorted(set(args.row_milestone)) or any(x < 1 for x in args.row_milestone):
@@ -163,7 +183,7 @@ def validate(model, teacher, rows, args, eos_ids, device, stop):
             with torch.autocast(device.type, dtype=torch.bfloat16):
                 sample = train_cycle(model, teacher, prompt, generator=torch.Generator(device=device).manual_seed(seed),
                                      eos=eos_ids, mode=mode, phase="joint", temperature=args.temperature,
-                                     max_new_tokens=output_cap(prompt, args.max_new_tokens))
+                                     max_new_tokens=output_cap(prompt, args.max_new_tokens), joint_loss="reached")
             total_kl += float(sample.loss) * sample.loss_rows
             score_rows += sample.loss_rows
             rounds += len(sample.reached)
@@ -172,7 +192,7 @@ def validate(model, teacher, rows, args, eos_ids, device, stop):
         model.train()
     return {"joint_reached_kl": total_kl / score_rows, "loss_rows": score_rows,
             "committed_tokens_per_round": emitted / rounds, "rounds": rounds,
-            "turns": len(selected)}
+            "turns": len(selected), "loss_coverage": "reached"}
 
 
 def train(args, stop):
@@ -198,7 +218,8 @@ def train(args, stop):
     cfg = ReserveConfig(states=args.states, mode=args.mode, full_head=args.full_head,
                         global_context=args.global_context)
     signature = {k: v for k, v in vars(args).items()
-                 if k not in {"teacher_snapshot", "rows", "validation_rows", "run_dir", "resume", "save_every", "stop_after_steps", "profile_step"}}
+                 if k not in {"teacher_snapshot", "rows", "validation_rows", "run_dir", "resume", "save_every", "stop_after_steps", "profile_step",
+                              "fork_from", "fork_sha256", "fork_source_change"}}
     signature.update(config=asdict(cfg), rows_sha256=rows.sha256, teacher_revision=snapshot["revision"],
                      validation_sha256=validation.sha256 if validation else None)
     sources = (Path(__file__), Path(__file__).with_name("reserve_b.py"),
@@ -206,7 +227,8 @@ def train(args, stop):
                Path(__file__).with_name("training_measurements.py"),
                Path(__file__).with_name("candidate_retention.py"), Path(__file__).with_name("screened_inputs.py"),
                Path(__file__).with_name("training_eligibility.py"),
-               Path(__file__).with_name("refresh_warmup.py"), Path(__file__).with_name("study_candidates.py"))
+               Path(__file__).with_name("refresh_warmup.py"), Path(__file__).with_name("study_candidates.py"),
+               Path(__file__).with_name("reserve_continuation.py"))
     from . import regenerated_rows
     signature.update(source_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                     for p in (*sources, Path(regenerated_rows.__file__))},
@@ -217,6 +239,12 @@ def train(args, stop):
         signature["screened_export"] = study_screen
         signature["training_eligibility"] = eligible.receipt
         signature["rollout_validation_eligibility"] = "all screened selection turns including one-token answers"
+    parent = None
+    if args.fork_from:
+        parent, provenance = inspect_parent(args.fork_from, args.fork_sha256, signature,
+                                            args.fork_source_change, args.run_dir)
+        signature["continuation"] = provenance
+    parent_steps = signature.get("continuation", {}).get("parent_global_steps", 0)
     retention = CandidateRetention(args.run_dir, args.retain_selected_only)
     checkpoint = args.run_dir / "checkpoint.pt"
     metrics = args.run_dir / "metrics.jsonl"
@@ -226,7 +254,8 @@ def train(args, stop):
         if not manifest.exists() or manifest.read_text() != encoded_signature:
             raise ValueError("Resume requires an identical recorded training signature")
     else:
-        if any(p.exists() for p in (metrics, manifest, checkpoint)):
+        if any(p.exists() for p in (metrics, manifest, checkpoint, args.run_dir / "initialization.pt",
+                                    args.run_dir / "study-candidates.json", args.run_dir / "study-candidates")):
             raise ValueError("An existing run directory requires --resume")
         temp = manifest.with_suffix(".tmp")
         temp.write_text(encoded_signature)
@@ -240,7 +269,7 @@ def train(args, stop):
     if eos_ids is None:
         eos_ids = target.config.eos_token_id
     eos_ids = [eos_ids] if isinstance(eos_ids, int) else (eos_ids or [])
-    if args.purpose == "study":
+    if args.purpose == "study" and not args.fork_from:
         initialization = args.run_dir / "initialization.pt"
         if not initialization.exists():
             # B initializes its trainable parameters on CPU. This small RNG snapshot
@@ -268,6 +297,16 @@ def train(args, stop):
         if args.purpose == "study":
             study_data = record["study_candidates"]
         del record
+    elif args.fork_from:
+        model.load_state_dict(parent["model"])
+        opt.load_state_dict(parent["optimizer"])
+        initialization = args.run_dir / "initialization.pt"
+        if not initialization.exists():
+            atomic_checkpoint(initialization, {"kind": "checkpoint_fork_initialization", "step": 0,
+                                              "global_step": parent_steps, "signature": signature,
+                                              "config": asdict(cfg), "parent": signature["continuation"],
+                                              "model": model.state_dict()})
+    del parent
     study = StudyCandidates(args.run_dir, signature, study_data) if args.purpose == "study" else None
     if args.resume:
         # Remove diagnostic records newer than the durable optimizer state after a crash.
@@ -290,10 +329,12 @@ def train(args, stop):
         study.publish(completed, total_steps)
     print(json.dumps({"event": "ready", "parameters": sum(p.numel() for p in model.parameters()),
                       "train_rows": len(rows.training_indices), "completed": completed,
+                      "global_completed_steps": parent_steps + completed, "joint_loss": args.joint_loss,
                       "target_revision": snapshot["revision"], "source_sha256": rows.sha256}), flush=True)
     def save(step, pending=None):
         atomic_checkpoint(checkpoint, {"format": 1, "signature": signature, "model": model.state_dict(),
                                       "optimizer": opt.state_dict(), "completed_steps": step, "best_validation": best,
+                                      "global_completed_steps": parent_steps + step,
                                       "pending_validation": pending,
                                       "study_candidates": study.data if study is not None else None})
         if study is not None:
@@ -334,6 +375,9 @@ def train(args, stop):
         if not finish_record(pending, True):
             return 75
         save(completed)
+    elif args.fork_from and not args.resume:
+        # Establish the transferred model and optimizer as this run's durable step zero.
+        save(0)
     run_until = min(total_steps, args.stop_after_steps or total_steps)
     for step in range(completed, run_until):
         if stop[0]:
@@ -356,7 +400,8 @@ def train(args, stop):
                 save(step)
                 print(json.dumps({"event": "interrupted", "completed_steps": step}), flush=True)
                 return 75
-            cursor = data_cursor(step,micro,args.accumulation,args.warmup_steps,args.joint_cursor_start_step)
+            cursor = (training_cursor(signature, step, micro) if args.fork_from else
+                      data_cursor(step,micro,args.accumulation,args.warmup_steps,args.joint_cursor_start_step))
             if phase == "warmup" and args.warmup_input == "teacher_forced":
                 row = rows.row_for(cursor)
                 refreshed = distill_turn(model, teacher, row, seed=args.seed, cursor=cursor,
@@ -381,7 +426,7 @@ def train(args, stop):
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 cycle = train_cycle(model, teacher, prompt, generator=rng, eos=eos_ids, mode=decode,
                                     phase=phase, max_new_tokens=output_cap(prompt, args.max_new_tokens),
-                                    temperature=args.temperature)
+                                    temperature=args.temperature, joint_loss=args.joint_loss)
             weighted = cycle.loss * cycle.loss_rows
             if not torch.isfinite(weighted):
                 raise FloatingPointError(f"Nonfinite loss at step {step + 1}, row {row_id}")
@@ -412,6 +457,11 @@ def train(args, stop):
                 study.capture(step+1,study.data["supervised_rows"] + row_count,model,atomic_checkpoint)
             study.advance(step,row_count,crossed)
         record = {"step": step + 1, "phase": phase, "kl": numerator / row_count, "loss_rows": row_count,
+                  "global_step": parent_steps + step + 1,
+                  "loss_coverage": ("teacher_forced" if args.warmup_input == "teacher_forced" else "all_proposed")
+                                   if phase == "warmup" else args.joint_loss,
+                  "data_cursor_start": (training_cursor(signature, step, 0) if args.fork_from else
+                                        data_cursor(step,0,args.accumulation,args.warmup_steps,args.joint_cursor_start_step)),
                   "traces": traces, "grad_norm": float(norm), "elapsed_seconds": timing["training_step_wall_seconds"],
                   "training_work": dict(work), "gpu_training_timing": [timing],
                   "peak_device_bytes": torch.cuda.max_memory_allocated()}
@@ -422,12 +472,16 @@ def train(args, stop):
         # checkpoint requires this update to be replayed after a crash.
         with (args.run_dir / "optimizer-work.jsonl").open("a") as audit:
             print(json.dumps({"step": step + 1, "launch_id": launch_id, "phase": phase,
+                              "global_step": parent_steps + step + 1,
+                              "loss_coverage": record["loss_coverage"], "data_cursor_start": record["data_cursor_start"],
                               "training_work": dict(work), "gpu_training_timing": [timing]}),
                   file=audit, flush=True)
         old_epoch = step * args.accumulation // len(rows.training_indices)
         new_epoch = (step + 1) * args.accumulation // len(rows.training_indices)
-        candidate_due = new_epoch > old_epoch or step + 1 in {args.warmup_steps, total_steps}
-        if study is not None and step == args.warmup_steps:
+        candidate_due = step + 1 == total_steps or step + 1 in args.checkpoint_step
+        if not args.fork_from:
+            candidate_due |= new_epoch > old_epoch or step + 1 == args.warmup_steps
+        if study is not None and step == args.warmup_steps and not args.fork_from:
             candidate_due = True
         if not finish_record(record, validation is not None and candidate_due):
             return 75

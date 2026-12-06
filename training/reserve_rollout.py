@@ -92,8 +92,13 @@ class Cycle:
 
 def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
                 phase="joint", max_new_tokens=32, temperature=1., target_logits_fn=None,
-                score_loss=True, after_prefill=None):
-    """Average forward KL on reached rows; warmup uses every actual branch row of F.
+                score_loss=True, after_prefill=None, joint_loss="reached"):
+    """Average forward KL over reached or all actual proposed rows.
+
+    Joint ``all_proposed`` includes rows after rejection, with target labels
+    conditioned on the actual proposed prefix. The next round still advances
+    through the accepted tokens and target correction. The bonus row is excluded.
+    Warmup always scores every actual branch row of F.
 
     target_logits_fn(prefix_ids, logits) optionally implements deployment processors.
     Each invocation sees only the actual antecedent of the corresponding target row.
@@ -101,6 +106,8 @@ def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
     """
     if phase not in {"warmup", "joint"} or max_new_tokens <= 0 or temperature <= 0:
         raise ValueError("Invalid training phase, output cap or soft-target temperature")
+    if joint_loss not in {"reached", "all_proposed"}:
+        raise ValueError("Joint loss must be reached or all_proposed")
     anchor, position = teacher.begin(prompt)
     work = Counter(anchors=1, turn_exposures=1, input_tokens=len(prompt), teacher_backbone_calls=int(len(prompt) > 1),
                    teacher_token_rows=len(prompt) - 1, prefill_token_rows=len(prompt) - 1)
@@ -125,7 +132,7 @@ def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
                     p_logits = torch.stack([target_logits_fn(prefix + branch_ids[:i], row)
                                             for i, row in enumerate(p_logits)])
                 outcome = verify(ids, q_logits, p_logits, mode, eos, remaining, generator)
-                scored = len(ids) if phase == "warmup" else outcome.reached
+                scored = len(ids) if phase == "warmup" or joint_loss == "all_proposed" else outcome.reached
                 if score_loss:
                     logp = p_logits[:scored].float().log_softmax(-1)
                     p = logp.exp()
