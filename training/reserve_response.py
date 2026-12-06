@@ -28,11 +28,13 @@ def _target_law(logits, mode, temperature):
     return logits / temperature if mode == "stochastic" and temperature != 1.0 else logits
 
 
-def _result(output, eos, start, prefilled, first_token_at, end, rounds):
+def _result(output, eos, start, prefilled, first_token_at, end, rounds, *, initial_target_tokens=0,
+            first_token_mode="speculative"):
     return {"completion_ids": output, "stop_reason": "eos" if output[-1] in eos else "cap",
             "committed_tokens": len(output), "prefill_seconds": prefilled - start,
             "decode_seconds": end - prefilled, "request_seconds": end - start,
-            "ttft_seconds": first_token_at - start, "rounds": rounds}
+            "ttft_seconds": first_token_at - start, "rounds": rounds,
+            "initial_target_tokens": initial_target_tokens, "first_token_mode": first_token_mode}
 
 
 @torch.inference_mode()
@@ -58,23 +60,37 @@ def qwen_response(target, prompt, *, cap, mode, temperature, eos, generator):
         result = target(input_ids=ids.new_tensor([[token]]), past_key_values=result.past_key_values,
                         use_cache=True, logits_to_keep=1, return_dict=True)
     del result
-    return _result(output, eos, start, prefilled, first_token_at, _clock(device), [])
+    return _result(output, eos, start, prefilled, first_token_at, _clock(device), [],
+                   initial_target_tokens=1, first_token_mode="direct")
 
 
 @torch.inference_mode()
-def reserve_response(model, teacher, prompt, *, cap, mode, temperature, eos, generator, profile=False):
+def reserve_response(model, teacher, prompt, *, cap, mode, temperature, eos, generator, profile=False,
+                     first_token_mode="speculative"):
     """Refresh the draft bank every fourth verification and retain only committed target KV."""
     _validate(prompt, cap, mode, temperature)
+    if first_token_mode not in {"speculative", "direct"}:
+        raise ValueError("First-token mode must be speculative or direct")
     device = teacher.device
     rounds, output = [], []
     first_token_at = None
+    initial_target_tokens = 0
     history = None
     step = 0
     start = _clock(device)
     try:
-        anchor, position = teacher.begin(prompt)
-        prefilled = _clock(device)
-        while True:
+        if first_token_mode == "direct":
+            logits, position = teacher.begin_full_prompt(prompt)
+            prefilled = _clock(device)
+            anchor = draw(_target_law(logits, mode, temperature), mode, generator)
+            first_token_at = _clock(device)
+            output.append(anchor)
+            initial_target_tokens = 1
+            del logits
+        else:
+            anchor, position = teacher.begin(prompt)
+            prefilled = _clock(device)
+        while len(output) < cap and (not output or output[-1] not in eos):
             tick = _clock(device) if profile else None
             remaining = cap - len(output)
             bank, positions = model(teacher, anchor, position, step, history)
@@ -112,4 +128,5 @@ def reserve_response(model, teacher, prompt, *, cap, mode, temperature, eos, gen
                 break
     finally:
         teacher.finish()
-    return _result(output, eos, start, prefilled, first_token_at, _clock(device), rounds)
+    return _result(output, eos, start, prefilled, first_token_at, _clock(device), rounds,
+                   initial_target_tokens=initial_target_tokens, first_token_mode=first_token_mode)
