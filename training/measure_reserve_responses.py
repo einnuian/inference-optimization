@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import socket
+from statistics import mean, median
 
 import torch
 
@@ -80,18 +81,27 @@ def seed_for(seed, repeat, key, mode):
 
 def summary_totals(records, gpu_count):
     groups = defaultdict(Counter)
+    ttfts = defaultdict(list)
     for record in records:
-        group = groups[record["mode"], record["arm"]]
+        key = record["mode"], record["arm"]
+        group = groups[key]
+        if "ttft_seconds" in record:
+            ttfts[key].append(record["ttft_seconds"])
         group["requests"] += 1
         for key in ("committed_tokens", "prefill_seconds", "decode_seconds", "request_seconds"):
             group[key] += record[key]
     result = {}
     for (mode, arm), counts in groups.items():
         tokens, seconds = counts["committed_tokens"], counts["request_seconds"]
+        first_tokens = sorted(ttfts[mode, arm])
         result.setdefault(mode, {})[arm] = {
             **counts, "tokens_per_request_second": tokens / seconds,
             "tokens_per_decode_second": tokens / counts["decode_seconds"], "gpu_seconds": seconds * gpu_count,
-            "gpu_seconds_per_1000_tokens": 1000 * gpu_count * seconds / tokens}
+            "gpu_seconds_per_1000_tokens": 1000 * gpu_count * seconds / tokens,
+            "ttft_requests": len(first_tokens),
+            "ttft_mean_seconds": mean(first_tokens) if first_tokens else None,
+            "ttft_median_seconds": median(first_tokens) if first_tokens else None,
+            "ttft_p95_seconds": first_tokens[math.ceil(.95 * len(first_tokens)) - 1] if first_tokens else None}
     return result
 
 
@@ -142,6 +152,10 @@ def run(args):
         "inference_verifier": "training.sampling_correction.verify_logits",
         "proposal_temperature": 1.0, "seed": args.seed, "repeats": args.repeats,
         "eos": sorted(eos), "max_new_tokens": args.max_new_tokens, "context_limit": context,
+        "ttft_definition": "Synchronized elapsed time from generation start to the first host-visible output token; "
+                           "includes prompt processing and initial verification; excludes loading, tokenization and transport",
+        "ttft_percentile": "Nearest rank: sorted sample at ceil(0.95 * request count), one-based",
+        "ttft_timing": "One first-output synchronization per request, shared with phase timing during profiling",
         "phase_profile": args.profile_rounds, "benchmark_source_sha256": {
             Path(p).name: sha_file(Path(p)) for p in (
                 __file__, reserve_response.__file__, reserve_logit_drift.__file__, sampling_correction.__file__)}}
@@ -186,7 +200,7 @@ def run(args):
                                 for metric in ("proposed", "reached", "accepted", "bonuses", "corrections", "committed"):
                                     counts[metric] += row[metric]
                         metrics.append({k: result[k] for k in ("mode", "arm", "committed_tokens", "prefill_seconds",
-                                                               "decode_seconds", "request_seconds")})
+                                                               "decode_seconds", "request_seconds", "ttft_seconds")})
                     if repeat == 0 and index < 2:
                         # Sample both the prompt endpoint and a committed serial-Qwen prefix.
                         completion = pair["qwen"]

@@ -28,10 +28,11 @@ def _target_law(logits, mode, temperature):
     return logits / temperature if mode == "stochastic" and temperature != 1.0 else logits
 
 
-def _result(output, eos, start, prefilled, end, rounds):
+def _result(output, eos, start, prefilled, first_token_at, end, rounds):
     return {"completion_ids": output, "stop_reason": "eos" if output[-1] in eos else "cap",
             "committed_tokens": len(output), "prefill_seconds": prefilled - start,
-            "decode_seconds": end - prefilled, "request_seconds": end - start, "rounds": rounds}
+            "decode_seconds": end - prefilled, "request_seconds": end - start,
+            "ttft_seconds": first_token_at - start, "rounds": rounds}
 
 
 @torch.inference_mode()
@@ -40,6 +41,7 @@ def qwen_response(target, prompt, *, cap, mode, temperature, eos, generator):
     _validate(prompt, cap, mode, temperature)
     device = target.get_input_embeddings().weight.device
     output = []
+    first_token_at = None
     start = _clock(device)
     ids = torch.tensor([prompt], device=device, dtype=torch.long)
     result = target(input_ids=ids, use_cache=True, logits_to_keep=1, return_dict=True)
@@ -47,13 +49,16 @@ def qwen_response(target, prompt, *, cap, mode, temperature, eos, generator):
     while True:
         logits = _target_law(result.logits[0, -1], mode, temperature)
         token = draw(logits, mode, generator)
+        if first_token_at is None:
+            # Record when the first token is available to the host generation loop.
+            first_token_at = _clock(device)
         output.append(token)
         if token in eos or len(output) == cap:
             break
         result = target(input_ids=ids.new_tensor([[token]]), past_key_values=result.past_key_values,
                         use_cache=True, logits_to_keep=1, return_dict=True)
     del result
-    return _result(output, eos, start, prefilled, _clock(device), [])
+    return _result(output, eos, start, prefilled, first_token_at, _clock(device), [])
 
 
 @torch.inference_mode()
@@ -62,6 +67,7 @@ def reserve_response(model, teacher, prompt, *, cap, mode, temperature, eos, gen
     _validate(prompt, cap, mode, temperature)
     device = teacher.device
     rounds, output = [], []
+    first_token_at = None
     history = None
     step = 0
     start = _clock(device)
@@ -77,7 +83,11 @@ def reserve_response(model, teacher, prompt, *, cap, mode, temperature, eos, gen
             drafted = _clock(device) if profile else None
             p_logits = _target_law(teacher.verify(anchor, ids), mode, temperature)
             result = verify_logits(ids, q_logits, p_logits, mode, eos, remaining, generator)
-            verified = _clock(device) if profile else None
+            # The first verified block is the first output available from this path.
+            # Reuse this synchronization for phase profiling when requested.
+            verified = _clock(device) if profile or first_token_at is None else None
+            if first_token_at is None:
+                first_token_at = verified
             record = {"cycle": len(rounds) // 4, "round": step + 1, "bank_rows": len(bank),
                       "proposed": len(ids), "reached": result.reached, "accepted": result.accepted,
                       "corrections": int(result.rejected),
@@ -102,4 +112,4 @@ def reserve_response(model, teacher, prompt, *, cap, mode, temperature, eos, gen
                 break
     finally:
         teacher.finish()
-    return _result(output, eos, start, prefilled, _clock(device), rounds)
+    return _result(output, eos, start, prefilled, first_token_at, _clock(device), rounds)
