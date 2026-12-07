@@ -1,0 +1,71 @@
+{
+  "protocol_version": 1,
+  "trainer": "training.train_reserve",
+  "inputs": "Use the pinned Qwen3-8B snapshot, frozen local-round1 training split and group-disjoint validation-selection split. Give each run its own output directory.",
+  "common_args": {
+    "purpose": "study",
+    "seed": 42,
+    "mode": "recurrent",
+    "states": 16,
+    "prefix_residual_width": 128,
+    "accumulation": 64,
+    "warmup_input": "teacher_forced",
+    "refresh_anchors": 8,
+    "warmup_steps": 0,
+    "joint_steps": 64,
+    "joint_loss": "all_proposed",
+    "decode": "alternating",
+    "temperature": 1,
+    "max_new_tokens": 32,
+    "weight_decay": 0.01,
+    "clip": 1,
+    "validation_prompts": 128,
+    "validation_clean_anchors": 1,
+    "save_every": 8
+  },
+  "bounded_exposure": "Each run schedules 64 optimizer updates on 4,096 turn exposures. The runs use different supervision sources and score different numbers of token positions.",
+  "head_recovery": {
+    "purpose": "Measure how the new residual uses the immediately preceding proposal token when all existing drafter weights stay fixed.",
+    "parent_checkpoint_sha256": "65f8a9eb64fcbad82373c001b01e7e7be3668723751f65dd8a2eed1b4f5a13be",
+    "parent_global_update": 72,
+    "args": {
+      "curriculum": "legacy",
+      "head_only_steps": 64,
+      "lr": 0.00005,
+      "residual_lr": 0.0003,
+      "checkpoint_step": [
+        16,
+        32,
+        64
+      ]
+    },
+    "arms": {
+      "conditioned": {
+        "prefix_residual": "conditioned"
+      },
+      "anchor_control": {
+        "prefix_residual": "anchor_control"
+      }
+    },
+    "input_control": "The conditioned residual reads the true preceding token in clean training and the sampled preceding token during drafting. The control residual reads the round anchor at each slot. Both arms retain the original lexical recurrence and use identical initial weights, training turns and cuts.",
+    "loss": "Each arm trains only the zero-output-initialized residual on the mean teacher-forward KL over clean slots 2 through 7 that precede or include EOS. The first slot retains its original scores. The head-only stage covers all 64 local updates.",
+    "transfer": "Supply the complete parent model and AdamW checkpoint and repeat fork-source-change for each reviewed source hash difference. Both arms inherit the same next absolute turn cursor and retain the original AdamW moments for all shared parameters."
+  },
+  "fresh_mixed_a": {
+    "purpose": "Measure how the complete corrected drafter learns from scratch. Evaluate its clean predictions, its use of retained states and its recovery after a proposal fails verification.",
+    "args": {
+      "curriculum": "mixed_a",
+      "prefix_residual": "conditioned",
+      "lr": 0.0003,
+      "checkpoint_step": [
+        32,
+        64
+      ]
+    },
+    "initialization": "The trainable drafter starts from seed 42 with fresh optimizer state and the residual output projection at zero. The frozen Qwen target supplies all labels.",
+    "batch": "Assign 32 turns to clean refresh, 16 to deliberate clean promotion and 16 to genuine four-round rollouts. The authentic cohort has eight greedy turns and eight stochastic turns. Move an ineligible promotion turn to clean refresh.",
+    "loss": "Average teacher-forward KL within each source and weight the three means by 0.50, 0.25 and 0.25, respectively. When a batch has zero promotion rows, its clean coefficient becomes 0.75. The eligible promotion cohort uses one seven- or eight-token shift per turn. The authentic cohort scores all actual proposals under their generated prefixes.",
+    "schedule": "Increase the learning rate linearly for the first 16 global updates, then hold it at 0.0003."
+  },
+  "evaluation": "Use fixed clean windows for per-slot KL, target-winner matches and repeats. For actual rollouts, report reached and accepted counts, target-winner matches and repeats by slot and decode mode. Compare the paired recovery arms on the same prefixes. Report complete-response quality and timing on the same hardware and runtime before drawing a speed conclusion."
+}
