@@ -9,6 +9,7 @@ from dataclasses import asdict
 from importlib.metadata import version
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -21,13 +22,13 @@ from .regenerated_rows import RegeneratedRows
 from .training_eligibility import EligibleTrainingTurns
 from .reserve_b import ReserveB, ReserveConfig
 from .reserve_rollout import train_cycle
-from .refresh_warmup import distill_turn
+from .refresh_warmup import distill_turn, promotion_example, promotion_loss
 from .reserve_teacher import QwenBranchTeacher
 from .training_measurements import StepClock
 from .candidate_retention import CandidateRetention, sync_dir, write_json
 from .screened_inputs import checked_manifest
 from .study_candidates import StudyCandidates
-from .reserve_continuation import inspect_parent, training_cursor
+from .reserve_continuation import inspect_parent, optimizer_parameters, restore_parent, training_cursor
 
 
 def data_cursor(step, micro, accumulation, warmup_steps, joint_cursor_start_step):
@@ -93,15 +94,17 @@ def arguments():
     parser.add_argument("--validation-rows", type=Path)
     parser.add_argument("--validation-prompts", type=int,
                         help="Fixed count from validation_selection; default uses every turn")
-    parser.add_argument("--warmup-input", choices=["proposals", "teacher_forced"], default="proposals")
-    parser.add_argument("--refresh-anchors", type=int, default=1)
+    parser.add_argument("--curriculum", choices=["legacy", "mixed_a", "mixed_b"], default="legacy")
+    parser.add_argument("--warmup-input", choices=["proposals", "teacher_forced"])
+    parser.add_argument("--refresh-anchors", type=int)
     parser.add_argument("--warmup-steps", type=int, required=True)
     parser.add_argument("--joint-steps", type=int, required=True)
-    parser.add_argument("--joint-loss", choices=["reached", "all_proposed"], default="reached")
+    parser.add_argument("--joint-loss", choices=["reached", "all_proposed"])
     parser.add_argument("--joint-cursor-start-step",type=int,help="Register the first data step used by the joint phase")
-    parser.add_argument("--accumulation", type=int, default=1)
+    parser.add_argument("--accumulation", type=int)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--lr", type=float, default=5e-5)
+    parser.add_argument("--lr", type=float)
+    parser.add_argument("--residual-lr", type=float, help="Separate AdamW learning rate for the added prefix residual")
     parser.add_argument("--weight-decay", type=float, default=.01)
     parser.add_argument("--clip", type=float, default=1.)
     parser.add_argument("--save-every", type=int, default=100)
@@ -118,6 +121,15 @@ def arguments():
                         default="recurrent")
     parser.add_argument("--states", choices=[7, 16], type=int, default=16)
     parser.add_argument("--full-head", action="store_true")
+    parser.add_argument("--prefix-residual", choices=["none", "conditioned", "anchor_control"])
+    parser.add_argument("--prefix-residual-width", type=int, default=128)
+    parser.add_argument("--head-only-steps", type=int, default=0,
+                        help="Train only the new prefix residual on clean teacher-forced windows for N local updates")
+    parser.add_argument("--promotion-weight", type=float, default=0.,
+                        help="Weight of the separately averaged clean reserve-promotion KL during full joint updates")
+    parser.add_argument("--evaluate-promotion", action="store_true",
+                        help="Measure fixed clean reserve-promotion examples alongside reached validation")
+    parser.add_argument("--validation-clean-anchors", type=int, default=1)
     parser.add_argument("--global-context", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--fork-from", type=Path, help="Completed parent model and optimizer checkpoint")
@@ -125,6 +137,36 @@ def arguments():
     parser.add_argument("--fork-source-change", action="append", default=[],
                         help="Reviewed source filename changed or added since the parent; repeat for each")
     args = parser.parse_args()
+    mixed = args.curriculum != "legacy"
+    defaults = {"warmup_input": "teacher_forced" if mixed else "proposals",
+                "refresh_anchors": 8 if mixed else 1, "joint_loss": "all_proposed" if mixed else "reached",
+                "accumulation": 64 if mixed else 1, "lr": 3e-4 if mixed else 5e-5,
+                "prefix_residual": "conditioned" if mixed else "none"}
+    for name, value in defaults.items():
+        if getattr(args, name) is None:
+            setattr(args, name, value)
+    if mixed and (args.warmup_steps or args.head_only_steps or args.promotion_weight or
+                  args.warmup_input != "teacher_forced" or args.joint_loss != "all_proposed"
+                  or args.decode != "alternating" or args.accumulation != 64):
+        parser.error("Mixed training requires 64 turns, clean teacher forcing and alternating all-proposed rollouts")
+    if mixed and args.curriculum == "mixed_b" and not args.fork_from:
+        parser.error("Mixed stage B requires the saved model and optimizer from mixed training")
+    if args.prefix_residual_width < 1 or args.full_head and args.prefix_residual != "none":
+        parser.error("Prefix residuals need positive width and the base shortlist head")
+    if args.residual_lr is not None and (mixed or not args.fork_from or args.prefix_residual == "none"
+                                        or not math.isfinite(args.residual_lr) or args.residual_lr <= 0):
+        parser.error("--residual-lr requires a positive rate and a forked conditional or control head")
+    if not 0 <= args.head_only_steps <= args.joint_steps:
+        parser.error("--head-only-steps must fit inside the local joint schedule")
+    if args.head_only_steps and (args.prefix_residual == "none" or not args.fork_from
+                                 or args.warmup_input != "teacher_forced" or args.warmup_steps):
+        parser.error("Head-only adaptation requires a prefix residual, parent fork, teacher-forced input and zero warmup")
+    if not math.isfinite(args.promotion_weight) or args.promotion_weight < 0:
+        parser.error("--promotion-weight must be finite and nonnegative")
+    if args.promotion_weight and args.mode == "always_refresh":
+        parser.error("Clean reserve promotion requires a recurrent transition")
+    if not 1 <= args.validation_clean_anchors <= 8:
+        parser.error("Choose between one and eight fixed clean validation anchors per turn")
     if bool(args.fork_from) != bool(args.fork_sha256):
         parser.error("Pass --fork-from and --fork-sha256 together")
     if args.fork_source_change and args.fork_from is None:
@@ -169,6 +211,14 @@ def validate(model, teacher, rows, args, eos_ids, device, stop):
     random.Random(args.seed).shuffle(indices)
     selected = indices if args.validation_prompts is None else indices[:args.validation_prompts]
     total_kl, score_rows, rounds, emitted = 0., 0, 0, 0
+    promotion_kl, promotion_rows, promotion_turns = 0., 0, 0
+    promotion_counts, promotion_matches = Counter(), Counter()
+    measure_promotion = (getattr(args, "promotion_weight", 0.) or getattr(args, "evaluate_promotion", False)
+                         or getattr(args, "curriculum", "legacy") != "legacy")
+    measure_slots = measure_promotion or getattr(args, "prefix_residual", "none") != "none"
+    clean_slots, rollout_slots = {}, {}
+    if measure_slots:
+        from .reserve_curriculum import fixed_clean_metrics
     model.eval()
     try:
         for i, idx in enumerate(selected):
@@ -183,16 +233,46 @@ def validate(model, teacher, rows, args, eos_ids, device, stop):
             with torch.autocast(device.type, dtype=torch.bfloat16):
                 sample = train_cycle(model, teacher, prompt, generator=torch.Generator(device=device).manual_seed(seed),
                                      eos=eos_ids, mode=mode, phase="joint", temperature=args.temperature,
-                                     max_new_tokens=output_cap(prompt, args.max_new_tokens), joint_loss="reached")
+                                     max_new_tokens=output_cap(prompt, args.max_new_tokens), joint_loss="reached",
+                                     collect_slots=bool(measure_slots))
+                if measure_slots:
+                    for slot, counters in sample.by_slot.items():
+                        rollout_slots.setdefault(mode, {}).setdefault(slot, Counter()).update(counters)
+                    example = (promotion_example(row, model.c, seed, idx, eos_ids, args.max_new_tokens, sample=False)
+                               if measure_promotion else None)
+                    clean, promoted = fixed_clean_metrics(model, teacher, row, seed=seed, cursor=idx,
+                        anchors=args.validation_clean_anchors, temperature=args.temperature, eos=eos_ids,
+                        max_new_tokens=args.max_new_tokens, promotion=example)
+                    for slot, counters in clean.items():
+                        clean_slots.setdefault(slot, Counter()).update(counters)
+                    if promoted is not None:
+                        extra, matches = promoted
+                        promotion_turns += 1
+                        promotion_kl += float(extra)
+                        promotion_rows += len(matches)
+                        for slot, match in enumerate(matches.tolist(), 1):
+                            promotion_counts[slot] += 1
+                            promotion_matches[slot] += int(match)
             total_kl += float(sample.loss) * sample.loss_rows
             score_rows += sample.loss_rows
             rounds += len(sample.reached)
             emitted += len(sample.emitted)
     finally:
         model.train()
-    return {"joint_reached_kl": total_kl / score_rows, "loss_rows": score_rows,
-            "committed_tokens_per_round": emitted / rounds, "rounds": rounds,
-            "turns": len(selected), "loss_coverage": "reached"}
+    result = {"joint_reached_kl": total_kl / score_rows, "loss_rows": score_rows,
+              "committed_tokens_per_round": emitted / rounds, "rounds": rounds,
+              "turns": len(selected), "loss_coverage": "reached"}
+    if measure_promotion:
+        result["clean_promotion"] = {"mean_kl": promotion_kl / promotion_rows if promotion_rows else None,
+                                     "eligible_turns": promotion_turns, "rows": promotion_rows,
+                                     "counts_by_slot": dict(promotion_counts),
+                                     "matches_by_slot": dict(promotion_matches)}
+    if measure_slots:
+        result["fixed_clean_by_slot"] = {slot: {**stats, "mean_kl": stats["kl_sum"] / stats["count"]}
+                                         for slot, stats in clean_slots.items()}
+        result["rollout_by_decode_and_slot"] = {
+            mode: {slot: dict(stats) for slot, stats in slots.items()} for mode, slots in rollout_slots.items()}
+    return result
 
 
 def train(args, stop):
@@ -216,7 +296,8 @@ def train(args, stop):
         eligible = EligibleTrainingTurns(rows)
         rows.training_indices = eligible.indices
     cfg = ReserveConfig(states=args.states, mode=args.mode, full_head=args.full_head,
-                        global_context=args.global_context)
+                        global_context=args.global_context, prefix_residual=args.prefix_residual,
+                        prefix_residual_width=args.prefix_residual_width)
     signature = {k: v for k, v in vars(args).items()
                  if k not in {"teacher_snapshot", "rows", "validation_rows", "run_dir", "resume", "save_every", "stop_after_steps", "profile_step",
                               "fork_from", "fork_sha256", "fork_source_change"}}
@@ -230,6 +311,12 @@ def train(args, stop):
                Path(__file__).with_name("refresh_warmup.py"), Path(__file__).with_name("study_candidates.py"),
                Path(__file__).with_name("reserve_continuation.py"))
     from . import regenerated_rows
+    mixed = args.curriculum != "legacy"
+    if mixed:
+        from .reserve_curriculum import mixed_update
+        signature["lr_schedule"] = {"linear_warmup_global_updates": 16, "constant_after_warmup": args.lr}
+    if mixed or args.prefix_residual != "none" or args.evaluate_promotion or args.promotion_weight:
+        sources += (Path(__file__).with_name("reserve_curriculum.py"),)
     signature.update(source_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                     for p in (*sources, Path(regenerated_rows.__file__))},
                      runtime={name: version(name) for name in ("torch", "transformers")},
@@ -279,7 +366,7 @@ def train(args, stop):
                                               "torch_rng_state": torch.get_rng_state(),
                                               "dtype": str(torch.get_default_dtype())})
     model = ReserveB(cfg).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(.9, .95),
+    opt = torch.optim.AdamW(optimizer_parameters(model, args.residual_lr), lr=args.lr, betas=(.9, .95),
                             weight_decay=args.weight_decay, fused=True)
     completed = 0
     best = None
@@ -298,8 +385,7 @@ def train(args, stop):
             study_data = record["study_candidates"]
         del record
     elif args.fork_from:
-        model.load_state_dict(parent["model"])
-        opt.load_state_dict(parent["optimizer"])
+        restore_parent(model, opt, parent, signature["continuation"].get("added_prefix_residual", False))
         initialization = args.run_dir / "initialization.pt"
         if not initialization.exists():
             atomic_checkpoint(initialization, {"kind": "checkpoint_fork_initialization", "step": 0,
@@ -384,14 +470,37 @@ def train(args, stop):
             save(step)
             print(json.dumps({"event": "interrupted", "completed_steps": step}), flush=True)
             return 75
-        phase = "warmup" if step < args.warmup_steps else "joint"
+        head_only = step < args.head_only_steps
+        if args.head_only_steps and step in {completed, args.head_only_steps}:
+            model.requires_grad_(not head_only)
+            model.head.prefix_residual.requires_grad_(True)
+        phase = "head_only" if head_only else ("warmup" if step < args.warmup_steps else "joint")
         opt.zero_grad(set_to_none=True)
         numerator = 0.
         row_count = 0
         traces = []
+        promotions = []
         clock = StepClock(device, step + 1 in args.profile_step)
         work = Counter()
-        for micro in range(args.accumulation):
+        microbatches = range(args.accumulation)
+        if mixed:
+            phase = args.curriculum
+            for group in opt.param_groups:
+                group["lr"] = args.lr * min((parent_steps + step + 1) / 16, 1.)
+            first_cursor = training_cursor(signature, step, 0) if args.fork_from else step * args.accumulation
+            result = mixed_update(model, teacher, rows, range(first_cursor, first_cursor + args.accumulation),
+                                  stage=phase, seed=args.seed, eos=eos_ids, temperature=args.temperature,
+                                  max_new_tokens=args.max_new_tokens, stop=stop, refresh_anchors=args.refresh_anchors,
+                                  autocast_dtype=torch.bfloat16)
+            if result is None:
+                clock.cancel()
+                opt.zero_grad(set_to_none=True)
+                save(step)
+                return 75
+            objective, row_count, work, traces, terms = result
+            numerator = objective * row_count
+            microbatches = ()
+        for micro in microbatches:
             # A long accumulation window may exceed Slurm's warning time. Resume
             # its uncommitted microbatches deterministically from the last update.
             if stop[0]:
@@ -402,12 +511,12 @@ def train(args, stop):
                 return 75
             cursor = (training_cursor(signature, step, micro) if args.fork_from else
                       data_cursor(step,micro,args.accumulation,args.warmup_steps,args.joint_cursor_start_step))
-            if phase == "warmup" and args.warmup_input == "teacher_forced":
+            if phase in {"head_only", "warmup"} and args.warmup_input == "teacher_forced":
                 row = rows.row_for(cursor)
                 refreshed = distill_turn(model, teacher, row, seed=args.seed, cursor=cursor,
                                          anchors=args.refresh_anchors, temperature=args.temperature,
                                          eos=eos_ids, stop=stop, autocast_dtype=torch.bfloat16,
-                                         max_new_tokens=args.max_new_tokens)
+                                         max_new_tokens=args.max_new_tokens, head_only=head_only)
                 if refreshed is None:
                     clock.cancel()
                     opt.zero_grad(set_to_none=True)
@@ -420,6 +529,11 @@ def train(args, stop):
                 traces.append({"id": row["id"], "warmup_input": "teacher_forced", "anchors": sampled,
                                "work": dict(observed)})
                 continue
+            if args.promotion_weight and phase == "joint":
+                example = promotion_example(rows.row_for(cursor), model.c, args.seed, cursor,
+                                            eos_ids, args.max_new_tokens)
+                if example is not None:
+                    promotions.append(example)
             prompt, row_id, preceding = rows.anchor(cursor)
             decode = args.decode if args.decode != "alternating" else ("greedy" if cursor % 2 == 0 else "stochastic")
             rng = torch.Generator(device=device).manual_seed(args.seed + cursor)
@@ -438,11 +552,40 @@ def train(args, stop):
             traces.append({"id": row_id, "preceding_assistant_tokens": preceding, "decode": decode,
                            "widths": cycle.widths, "accepted": cycle.accepted, "reached": cycle.reached,
                            "queries": cycle.queries, "emitted": len(cycle.emitted), "work": cycle.work})
-        for parameter in model.parameters():
-            if parameter.grad is not None:
-                parameter.grad.div_(row_count)
+        if row_count == 0:
+            raise ValueError("The effective batch has no supervised prediction rows")
+        if not mixed:
+            for parameter in model.parameters():
+                if parameter.grad is not None:
+                    parameter.grad.div_(row_count)
+        promotion_rows = sum(example[3] for example in promotions)
+        promotion_kl = 0.
+        promotion_jumps = Counter()
+        promotion_positions = Counter()
+        for example in promotions:
+            if stop[0]:
+                clock.cancel()
+                opt.zero_grad(set_to_none=True)
+                save(step)
+                return 75
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                extra, _ = promotion_loss(model, teacher, example, args.temperature)
+            (extra * (args.promotion_weight / promotion_rows)).backward()
+            promotion_kl += float(extra.detach())
+            _, _, jump, width = example
+            promotion_jumps[jump] += 1
+            if model.c.mode != "matched_fresh":
+                promotion_positions.update(range(jump + 1, min(model.c.states, jump + width) + 1))
+            work.update(turn_exposures_promotion=1, teacher_backbone_calls=1, teacher_token_rows=len(example[0]),
+                        anchors=2, state_queries=2 * model.c.states, refresh_rounds=1, update_rounds=1,
+                        teacher_logit_rows=width, clean_promotion_rows=width, supervised_prediction_rows=width,
+                        base_draft_logit_rows=0 if model.c.full_head else width,
+                        shortlist_correction_rows=0 if model.c.full_head else width,
+                        full_correction_vocab_rows=width if model.c.full_head else 0,
+                        prefix_residual_vocab_rows=max(width - 1, 0) if model.c.prefix_residual != "none" else 0)
         norm = torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip, error_if_nonfinite=True)
-        crossed = study.crossing(row_count) if study is not None else []
+        scored_rows = row_count + promotion_rows
+        crossed = study.crossing(scored_rows) if study is not None else []
         pre_update_io = 0.
         if crossed:
             torch.cuda.synchronize(device)
@@ -454,17 +597,27 @@ def train(args, stop):
         timing["training_step_wall_seconds"] -= pre_update_io
         if study is not None:
             if crossed:
-                study.capture(step+1,study.data["supervised_rows"] + row_count,model,atomic_checkpoint)
-            study.advance(step,row_count,crossed)
+                study.capture(step+1,study.data["supervised_rows"] + scored_rows,model,atomic_checkpoint)
+            study.advance(step,scored_rows,crossed)
         record = {"step": step + 1, "phase": phase, "kl": numerator / row_count, "loss_rows": row_count,
                   "global_step": parent_steps + step + 1,
                   "loss_coverage": ("teacher_forced" if args.warmup_input == "teacher_forced" else "all_proposed")
-                                   if phase == "warmup" else args.joint_loss,
+                                   if phase in {"head_only", "warmup"} else args.joint_loss,
                   "data_cursor_start": (training_cursor(signature, step, 0) if args.fork_from else
                                         data_cursor(step,0,args.accumulation,args.warmup_steps,args.joint_cursor_start_step)),
                   "traces": traces, "grad_norm": float(norm), "elapsed_seconds": timing["training_step_wall_seconds"],
                   "training_work": dict(work), "gpu_training_timing": [timing],
                   "peak_device_bytes": torch.cuda.max_memory_allocated()}
+        if args.promotion_weight:
+            record["promotion"] = {"primary_rows": row_count, "rows": promotion_rows,
+                                   "mean_kl": promotion_kl / promotion_rows if promotion_rows else None,
+                                   "weight": args.promotion_weight, "jump_counts": dict(promotion_jumps),
+                                   "old_slots_one_based": dict(promotion_positions)}
+            record["training_objective"] = record["kl"] + (args.promotion_weight * promotion_kl / promotion_rows
+                                                           if promotion_rows else 0.)
+        if mixed:
+            record.update(loss_coverage=phase, mixed_objective=objective, objective_terms=terms,
+                          learning_rate=opt.param_groups[0]["lr"])
         if study is not None:
             record.update(supervised_rows=study.data["supervised_rows"], crossed_row_milestones=crossed,
                           pre_update_candidate_io_seconds=pre_update_io)
