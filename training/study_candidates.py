@@ -6,6 +6,18 @@ from pathlib import Path
 from .candidate_retention import sha_file, sync_dir, write_json
 
 
+def required_selection_steps(signature):
+    """Return the joint checkpoints required by this study's local training schedule."""
+    warmup = signature["warmup_steps"]
+    final = warmup + signature["joint_steps"]
+    steps = {step for step in signature.get("checkpoint_step", ()) if step > warmup}
+    if final > warmup:
+        steps.add(final)
+        if signature.get("curriculum", "legacy") == "legacy" and "continuation" not in signature:
+            steps.add(warmup + 1)
+    return steps
+
+
 class StudyCandidates:
     def __init__(self, run, signature, saved=None):
         self.run = Path(run)

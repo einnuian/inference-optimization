@@ -183,28 +183,39 @@ class AdaptationTests(unittest.TestCase):
                                 "EligibleTrainingTurns": lambda r: SimpleNamespace(indices=range(64), receipt={}),
                                 "checked_manifest": lambda *a: {"rung": "local"}}.items():
                 st.enter_context(patch.object(trainer, name, value))
-            for i, stage in enumerate(("mixed_a", "mixed_b"), 1):
+            for stage, local_steps, global_step in (("mixed_a", 3, 3), ("mixed_b", 1, 4)):
                 run = root / stage
                 run.mkdir()
                 argv = ["train", "--purpose", "study", "--curriculum", stage, "--teacher-snapshot", str(snapshot),
                         "--rows", "train", "--validation-rows", "heldout", "--validation-prompts", "1",
-                        "--run-dir", str(run), "--warmup-steps", "0", "--joint-steps", "1",
+                        "--run-dir", str(run), "--warmup-steps", "0", "--joint-steps", str(local_steps),
                         "--refresh-anchors", "2", "--max-new-tokens", "3"]
-                if i == 2:
+                if stage == "mixed_a":
+                    with patch("sys.argv", argv + ["--stop-after-steps", "2"]):
+                        self.assertEqual(trainer.train(trainer.arguments(), [False]), 0)
+                    preflight = torch.load(run / "checkpoint.pt", weights_only=True)
+                    self.assertEqual(preflight["completed_steps"], 2)
+                    self.assertFalse(preflight["study_candidates"]["candidates"])
+                    self.assertFalse(json.loads((run / "study-candidates.json").read_text())["study_complete"])
+                    argv.append("--resume")
+                else:
                     old = root / "mixed_a" / "checkpoint.pt"
                     argv.extend(["--fork-from", str(old), "--fork-sha256", sha_file(old)])
                 with patch("sys.argv", argv):
                     args = trainer.arguments()
                 self.assertEqual(trainer.train(args, [False]), 0)
-                metrics = json.loads((run / "metrics.jsonl").read_text())
-                self.assertEqual(metrics["global_step"], i)
-                self.assertEqual(metrics["data_cursor_start"], (i - 1) * 64)
-                self.assertEqual(metrics["learning_rate"], 3e-4 * i / 16)
+                records = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
+                self.assertEqual([r["step"] for r in records], list(range(1, local_steps + 1)))
+                self.assertEqual([r["step"] for r in records if "selection" in r], [local_steps])
+                metrics = records[-1]
+                self.assertEqual(metrics["global_step"], global_step)
+                self.assertEqual(metrics["data_cursor_start"], (global_step - 1) * 64)
+                self.assertEqual(metrics["learning_rate"], 3e-4 * global_step / 16)
                 terms = metrics["objective_terms"]["sources"]
-                self.assertEqual(terms["authentic"]["turns"], 16 if i == 1 else 32)
+                self.assertEqual(terms["authentic"]["turns"], 16 if stage == "mixed_a" else 32)
                 self.assertEqual(terms["promotion"]["turns"], 16)
                 self.assertGreater(terms["promotion"]["rows"], 0)
                 self.assertIn(1, map(int, metrics["selection"]["fixed_clean_by_slot"]))
                 self.assertIn("greedy", metrics["selection"]["rollout_by_decode_and_slot"])
                 ckpt = torch.load(run / "checkpoint.pt", weights_only=True)
-                self.assertEqual("continuation" in ckpt["signature"], i == 2)
+                self.assertEqual("continuation" in ckpt["signature"], stage == "mixed_b")

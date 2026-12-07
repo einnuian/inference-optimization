@@ -27,7 +27,7 @@ from .reserve_teacher import QwenBranchTeacher
 from .training_measurements import StepClock
 from .candidate_retention import CandidateRetention, sync_dir, write_json
 from .screened_inputs import checked_manifest
-from .study_candidates import StudyCandidates
+from .study_candidates import StudyCandidates, required_selection_steps
 from .reserve_continuation import inspect_parent, optimizer_parameters, restore_parent, training_cursor
 
 
@@ -411,6 +411,9 @@ def train(args, stop):
 
     launch_id = f"{os.environ.get('SLURM_JOB_ID', 'local')}/{time.time_ns()}"
     total_steps = args.warmup_steps + args.joint_steps
+    validation_steps = set(args.checkpoint_step) | {total_steps}
+    if study is not None:
+        validation_steps.update(required_selection_steps(signature))
     if study is not None and pending is None:
         study.publish(completed, total_steps)
     print(json.dumps({"event": "ready", "parameters": sum(p.numel() for p in model.parameters()),
@@ -629,13 +632,11 @@ def train(args, stop):
                               "loss_coverage": record["loss_coverage"], "data_cursor_start": record["data_cursor_start"],
                               "training_work": dict(work), "gpu_training_timing": [timing]}),
                   file=audit, flush=True)
-        old_epoch = step * args.accumulation // len(rows.training_indices)
-        new_epoch = (step + 1) * args.accumulation // len(rows.training_indices)
-        candidate_due = step + 1 == total_steps or step + 1 in args.checkpoint_step
-        if not args.fork_from:
+        candidate_due = step + 1 in validation_steps
+        if not args.fork_from and not mixed:
+            old_epoch = step * args.accumulation // len(rows.training_indices)
+            new_epoch = (step + 1) * args.accumulation // len(rows.training_indices)
             candidate_due |= new_epoch > old_epoch or step + 1 == args.warmup_steps
-        if study is not None and step == args.warmup_steps and not args.fork_from:
-            candidate_due = True
         if not finish_record(record, validation is not None and candidate_due):
             return 75
         if (step + 1) % args.save_every == 0 or candidate_due or crossed or step + 1 == run_until or stop[0]:
