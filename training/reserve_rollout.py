@@ -88,12 +88,18 @@ class Cycle:
     queries: list
     loss_rows: int
     work: dict = field(default_factory=dict)
+    by_slot: dict = field(default_factory=dict)
 
 
 def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
                 phase="joint", max_new_tokens=32, temperature=1., target_logits_fn=None,
-                score_loss=True, after_prefill=None):
-    """Average forward KL on reached rows; warmup uses every actual branch row of F.
+                score_loss=True, after_prefill=None, joint_loss="reached", collect_slots=False):
+    """Average forward KL over reached or all actual proposed rows.
+
+    Joint ``all_proposed`` includes rows after rejection, with target labels
+    conditioned on the actual proposed prefix. The next round still advances
+    through the accepted tokens and target correction. The bonus row is excluded.
+    Warmup always scores every actual branch row of F.
 
     target_logits_fn(prefix_ids, logits) optionally implements deployment processors.
     Each invocation sees only the actual antecedent of the corresponding target row.
@@ -101,6 +107,8 @@ def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
     """
     if phase not in {"warmup", "joint"} or max_new_tokens <= 0 or temperature <= 0:
         raise ValueError("Invalid training phase, output cap or soft-target temperature")
+    if joint_loss not in {"reached", "all_proposed"}:
+        raise ValueError("Joint loss must be reached or all_proposed")
     anchor, position = teacher.begin(prompt)
     work = Counter(anchors=1, turn_exposures=1, input_tokens=len(prompt), teacher_backbone_calls=int(len(prompt) > 1),
                    teacher_token_rows=len(prompt) - 1, prefill_token_rows=len(prompt) - 1)
@@ -109,6 +117,7 @@ def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
     prefix = [int(i) for i in prompt]
     eos = frozenset(eos)
     history, total, count = None, None, 0
+    by_slot = {}
     try:
         if after_prefill is not None:
             after_prefill()
@@ -116,7 +125,8 @@ def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
             remaining = max_new_tokens - len(emitted)
             bank, positions = model(teacher, anchor, position, step, history)
             width = min(model.c.active, remaining)
-            ids, q_logits = model.head.propose(bank[:width], anchor, mode, generator, eos)
+            head_options = {"embed_tokens": teacher.embed} if model.c.prefix_residual != "none" else {}
+            ids, q_logits = model.head.propose(bank[:width], anchor, mode, generator, eos, **head_options)
             with torch.no_grad():
                 raw = teacher.verify(anchor, ids)
                 p_logits = raw / temperature
@@ -125,7 +135,18 @@ def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
                     p_logits = torch.stack([target_logits_fn(prefix + branch_ids[:i], row)
                                             for i, row in enumerate(p_logits)])
                 outcome = verify(ids, q_logits, p_logits, mode, eos, remaining, generator)
-                scored = len(ids) if phase == "warmup" else outcome.reached
+                if collect_slots:
+                    previous = anchor
+                    proposals = ids[:outcome.reached].tolist()
+                    targets = p_logits[:outcome.reached].argmax(-1).tolist()
+                    for j, (candidate, target) in enumerate(zip(proposals, targets)):
+                        bucket = by_slot.setdefault(j + 1, Counter())
+                        bucket.update(reached=1, accepted=int(j < outcome.accepted),
+                                      target_argmax_matches=int(candidate == target),
+                                      proposal_repeats=int(candidate == previous),
+                                      target_argmax_repeats=int(target == previous))
+                        previous = candidate
+                scored = len(ids) if phase == "warmup" or joint_loss == "all_proposed" else outcome.reached
                 if score_loss:
                     logp = p_logits[:scored].float().log_softmax(-1)
                     p = logp.exp()
@@ -154,4 +175,5 @@ def train_cycle(model, teacher, prompt, *, generator, eos=(), mode="greedy",
     finally:
         teacher.finish()
     work["supervised_prediction_rows"] = count
-    return Cycle(total / count if score_loss else None, emitted, accepted, reached, widths, queries, count, dict(work))
+    return Cycle(total / count if score_loss else None, emitted, accepted, reached, widths, queries,
+                 count, dict(work), by_slot)

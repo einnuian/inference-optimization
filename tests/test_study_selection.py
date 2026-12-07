@@ -57,6 +57,33 @@ class StudySelectionTests(unittest.TestCase):
         self.store.publish(3,3)
         return registry(self.run)[1]
 
+    def test_registry_requires_each_protocols_registered_joint_steps(self):
+        cases = (
+            ("original", {"warmup_steps": 36, "joint_steps": 36}, (37, 72)),
+            ("fresh", {"curriculum": "mixed_a", "warmup_steps": 0, "joint_steps": 64,
+                       "checkpoint_step": [32, 64]}, (32, 64)),
+            ("recovery", {"curriculum": "legacy", "continuation": {"parent_global_steps": 72},
+                          "warmup_steps": 0, "joint_steps": 64, "checkpoint_step": [16, 32, 64]}, (16, 32, 64)),
+        )
+        for name, schedule, steps in cases:
+            with self.subTest(name=name):
+                run = self.run / name
+                run.mkdir()
+                signature = {**self.sig, **schedule}
+                write_json(run / "run-signature.json", signature)
+                store = StudyCandidates(run, signature)
+                for step in steps:
+                    store.capture(step, step * 10, self.weights, atomic_checkpoint)
+                total = steps[-1]
+                store.publish(total, total)
+                self.assertEqual(list(registry(run)[1]), [f"step-{step}" for step in steps])
+                for step in steps:
+                    saved = store.data["candidates"].pop(str(step))
+                    store.publish(total, total)
+                    with self.assertRaisesRegex(ValueError, rf"Missing required selection checkpoints: \[{step}\]"):
+                        registry(run)
+                    store.data["candidates"][str(step)] = saved
+
     def test_pre_post_weights_shared_by_thresholds_and_durable_replay(self):
         self.update(0,3)
         durable = copy.deepcopy(self.store.data)

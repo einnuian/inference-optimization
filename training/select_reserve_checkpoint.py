@@ -8,6 +8,7 @@ from pathlib import Path
 import random
 
 from .candidate_retention import sha_file, write_json
+from .study_candidates import required_selection_steps
 
 
 LAWS = ("greedy","stochastic")
@@ -37,9 +38,9 @@ def registry(run):
                 not 0 < step <= saved["total_steps"]):
             raise ValueError("A registered study candidate differs from its recorded weight identity")
         eligible[f"step-{step}"] = candidate
-    if (f"step-{signature['warmup_steps']+1}" not in eligible or
-            f"step-{saved['total_steps']}" not in eligible):
-        raise ValueError("The earliest and final joint candidates must both be present")
+    missing = required_selection_steps(signature) - {candidate["step"] for candidate in eligible.values()}
+    if missing:
+        raise ValueError(f"Missing required selection checkpoints: {sorted(missing)}")
     return signature, eligible
 
 

@@ -38,6 +38,11 @@ class MeasurementTests(unittest.TestCase):
         cfg = NS(active=7, mode="recurrent", full_head=False)
         outcome = Outcome([1, 2], 1, 2, True, False)
         cnt = reserve_round(cfg, 1, 6, 7, 16, 2, 16, outcome)
+        self.assertEqual(cnt["prefix_residual_vocab_rows"], 0)
+        cfg.prefix_residual = "conditioned"
+        corrected = reserve_round(cfg, 1, 6, 7, 16, 2, 16, outcome)
+        self.assertEqual((corrected["prefix_residual_vocab_rows"], corrected["base_draft_logit_rows"],
+                          corrected["full_correction_vocab_rows"]), (5, 7, 0))
         self.assertEqual((cnt["accepted_proposals"], cnt["unexamined_proposals"], cnt["corrections"],
                           cnt["bonuses"], cnt["teacher_token_rows"]), (1, 4, 1, 0, 7))
         self.assertEqual((cnt["previous_states_aligned"], cnt["previous_reserve_states_entering_active"]), (14, 2))

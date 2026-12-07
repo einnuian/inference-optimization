@@ -29,6 +29,8 @@ class ReserveConfig:
     mode: str = "recurrent"  # matched_fresh, stop_reserve_grad, always_refresh
     global_context: bool = False
     full_head: bool = False
+    prefix_residual: str = "none"  # conditioned, anchor_control
+    prefix_residual_width: int = 128
 
     def __post_init__(self):
         if not 1 <= self.active <= self.states <= self.position_table:
@@ -37,6 +39,10 @@ class ReserveConfig:
             raise ValueError("Incompatible attention or lexical-head dimensions")
         if self.mode not in {"recurrent", "matched_fresh", "stop_reserve_grad", "always_refresh"}:
             raise ValueError("Unknown control mode")
+        if self.prefix_residual not in {"none", "conditioned", "anchor_control"}:
+            raise ValueError("Unknown prefix residual mode")
+        if self.prefix_residual_width < 1:
+            raise ValueError("Prefix residual width must be positive")
 
 
 @dataclass
@@ -112,6 +118,35 @@ def stable_shortlist(values, count):
     return take.nonzero(as_tuple=False)[:, 1].reshape(len(values), count)
 
 
+class PrefixResidual(nn.Module):
+    """Condition later lexical states on frozen target token embeddings.
+
+    The zero output projection preserves a transferred head at initialization.
+    Target embeddings arrive through a callback and stay outside the drafter.
+    """
+
+    def __init__(self, c):
+        super().__init__()
+        self.row = linear(c.rank, c.prefix_residual_width)
+        self.token = linear(c.target_width, c.prefix_residual_width)
+        self.recurrent = linear(c.prefix_residual_width, c.prefix_residual_width)
+        self.output = linear(c.prefix_residual_width, c.rank)
+        nn.init.zeros_(self.output.weight)
+
+    @staticmethod
+    def normalize(value):
+        normalized = value.float() * torch.rsqrt(value.float().square().mean(-1, keepdim=True) + 1e-6)
+        return normalized.to(value.dtype)
+
+    def forward(self, row, embedding, state):
+        embedding = embedding.detach().to(device=row.device, dtype=row.dtype)
+        if embedding.shape != (self.token.in_features,):
+            raise ValueError("The prefix residual requires one target token embedding")
+        state = (self.row(self.normalize(row)) + self.token(self.normalize(embedding))
+                 + self.recurrent(state)).tanh()
+        return state, self.output(state)
+
+
 class PrefixHead(nn.Module):
     def __init__(self, c):
         super().__init__()
@@ -122,21 +157,26 @@ class PrefixHead(nn.Module):
         self.recurrent = linear(c.summary, c.summary)
         self.previous = linear(c.summary, c.summary)
         self.full = linear(c.summary, c.rank) if c.full_head else None
+        self.prefix_residual = PrefixResidual(c) if c.prefix_residual != "none" else None
 
-    def propose(self, rows, anchor_id, mode, generator, eos):
-        return self._condition(rows, anchor_id, mode, generator, eos, None)
+    def propose(self, rows, anchor_id, mode, generator, eos, *, embed_tokens=None):
+        return self._condition(rows, anchor_id, mode, generator, eos, None, embed_tokens)
 
-    def forced_logits(self, rows, anchor_id, tokens):
+    def forced_logits(self, rows, anchor_id, tokens, *, embed_tokens=None):
         if len(tokens) != len(rows) or not len(tokens):
             raise ValueError("Each draft row requires one reference token")
-        return self._condition(rows, anchor_id, None, None, (), tokens)[1]
+        return self._condition(rows, anchor_id, None, None, (), tokens, embed_tokens)[1]
 
-    def _condition(self, rows, anchor_id, mode, generator, eos, tokens):
+    def _condition(self, rows, anchor_id, mode, generator, eos, tokens, embed_tokens=None):
+        if self.prefix_residual is not None and embed_tokens is None:
+            raise ValueError("A prefix residual requires the frozen target embedding callback")
         z = self.project(rows)
         if self.full is None:
             base = F.linear(z, self.table.weight)
             candidates = stable_shortlist(base.detach(), self.c.shortlist)
         h = rows.new_zeros(self.c.summary)
+        prefix_state = (rows.new_zeros(self.c.prefix_residual_width)
+                        if self.prefix_residual is not None and len(z) > 1 else None)
         previous_id = anchor_id
         ids, logits = [], []
         for j in range(len(z)):
@@ -148,6 +188,10 @@ class PrefixHead(nn.Module):
                 selected = candidates[j]
                 delta = self.table(selected)[:, -self.c.summary:] @ (h * z[j, :self.c.summary].tanh())
                 corrected = base[j].float().scatter_add(0, selected, delta.float())
+            if self.prefix_residual is not None and j > 0:
+                predecessor = previous_id if self.c.prefix_residual == "conditioned" else anchor_id
+                prefix_state, residual = self.prefix_residual(z[j], embed_tokens(predecessor), prefix_state)
+                corrected = corrected + F.linear(residual, self.table.weight).float()
             logits.append(corrected)
             with torch.no_grad():
                 previous_id = draw(corrected, mode, generator) if tokens is None else tokens[j]

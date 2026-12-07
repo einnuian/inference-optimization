@@ -57,6 +57,20 @@ class QwenBranchTeacher:
             self.last_clean = features[:, -1].contiguous()
         return int(ids[-1]), self.anchor_position
 
+    def begin_full_prompt(self, prompt):
+        """Cache the full prompt and return its next-token logits and next anchor position."""
+        ids = torch.as_tensor(prompt, dtype=torch.long, device=self.device)
+        if ids.ndim != 1 or not len(ids):
+            raise ValueError("The target requires one unpadded, nonempty prompt")
+        self.cache = self.last_clean = self.branch_features = None
+        self.pending = False
+        self.anchor_position = len(ids)
+        states, features = self._forward(ids, prefill=True)
+        self.last_clean = features[:, -1].contiguous()
+        # Match ordinary Qwen's [batch, one position, hidden] output-head input.
+        logits = self.target.get_output_embeddings()(states[-1:].unsqueeze(0))[0, -1].float()
+        return logits, self.anchor_position
+
     def native(self, layer, window):
         if self.pending:
             raise RuntimeError("Verifier KV must be cropped before drafting")
