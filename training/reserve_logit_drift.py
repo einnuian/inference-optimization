@@ -3,7 +3,7 @@
 import torch
 
 from .reserve_b import History
-from .reserve_response import _target_law, _validate
+from .reserve_response import _propose, _target_law, _validate
 from .reserve_rollout import verify
 
 
@@ -26,8 +26,8 @@ def measure_drift(model, teacher, prompt, *, cap, mode, temperature, eos, genera
             step = r % 4
             remaining = cap - len(committed)
             bank, positions = model(teacher, anchor, position, step, history)
-            proposals, draft_logits = model.head.propose(bank[:min(model.c.active, remaining)],
-                                                        anchor, mode, generator, eos)
+            proposals, draft_logits = _propose(model, teacher, bank[:min(model.c.active, remaining)],
+                                               anchor, mode, generator, eos)
             raw = teacher.verify(anchor, proposals)
             verifier_law = _target_law(raw, mode, temperature)
             for j, logits in enumerate(raw):

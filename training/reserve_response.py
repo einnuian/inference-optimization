@@ -1,13 +1,79 @@
 """Generate complete responses with one committed target cache per request."""
 from __future__ import annotations
 
+from copy import deepcopy
 import math
 from time import perf_counter
 
 import torch
+from torch.nn import functional as F
 
 from .reserve_b import History, draw
+from .reserve_teacher import QwenBranchTeacher
 from .sampling_correction import verify_logits
+
+
+class FP32OutputProjection(torch.nn.Module):
+    """Reproject stored Qwen weights and backbone states in FP32, in vocabulary chunks."""
+
+    chunk_size = 4096
+
+    def __init__(self, native_head):
+        super().__init__()
+        self.register_buffer("weight", native_head.weight.detach().float(), persistent=False)
+        bias = native_head.bias
+        self.register_buffer("bias", None if bias is None else bias.detach().float(), persistent=False)
+
+    def forward(self, hidden):
+        if hidden.is_cuda and torch.backends.cuda.matmul.allow_tf32:
+            raise RuntimeError("FP32 output projection requires TF32-disabled CUDA matrix multiplication")
+        with torch.autocast(device_type=hidden.device.type, enabled=False):
+            states = hidden.float()
+            logits = []
+            for start in range(0, self.weight.shape[0], self.chunk_size):
+                end = start + self.chunk_size
+                bias = self.bias[start:end] if self.bias is not None else None
+                logits.append(F.linear(states, self.weight[start:end], bias))
+            return torch.cat(logits, dim=-1)
+
+
+class ResponseTeacher(QwenBranchTeacher):
+    """Use the serial reference head for direct prefill and a selected head for verification."""
+
+    def __init__(self, reference, verifier, config):
+        super().__init__(reference, config)
+        self.verifier = verifier
+
+    def verify(self, anchor, proposals):
+        # Each request owns its teacher/cache. Both target views share the same backbone.
+        reference = self.target
+        self.target = self.verifier
+        try:
+            return super().verify(anchor, proposals)
+        finally:
+            self.target = reference
+
+
+def configure_target_heads(target, config, *, reference_head="native", verifier_head="native"):
+    """Build the benchmark's ordinary target and teacher without changing native model weights."""
+    if reference_head not in {"native", "fp32"} or verifier_head not in {"native", "fp32"}:
+        raise ValueError("Target heads must be native or fp32")
+    if reference_head == verifier_head == "native":
+        return target, QwenBranchTeacher(target, config)
+
+    native_head = target.get_output_embeddings()
+    projected_head = FP32OutputProjection(native_head)
+    # Qwen's normal forward (including logits_to_keep) runs in both views. Only the
+    # top-level output module changes. Share every original child, including the backbone.
+    shared = {id(child): child for child in target.children()}
+    shared[id(native_head)] = projected_head
+    projected = deepcopy(target, shared)
+    if projected.model is not target.model or projected.get_output_embeddings() is not projected_head:
+        raise ValueError("Expected Qwen with a shared backbone and a separate top-level output head")
+    reference = target if reference_head == "native" else projected
+    verifier = target if verifier_head == "native" else projected
+    teacher = QwenBranchTeacher(reference, config) if reference is verifier else ResponseTeacher(reference, verifier, config)
+    return reference, teacher
 
 
 def _validate(prompt, cap, mode, temperature):
@@ -26,6 +92,12 @@ def _clock(device):
 def _target_law(logits, mode, temperature):
     logits = logits.float()
     return logits / temperature if mode == "stochastic" and temperature != 1.0 else logits
+
+
+def _propose(model, teacher, rows, anchor, mode, generator, eos):
+    if getattr(model.c, "prefix_residual", "none") == "none":
+        return model.head.propose(rows, anchor, mode, generator, eos)
+    return model.head.propose(rows, anchor, mode, generator, eos, embed_tokens=teacher.embed)
 
 
 def _result(output, eos, start, prefilled, first_token_at, end, rounds, *, initial_target_tokens=0,
@@ -95,7 +167,7 @@ def reserve_response(model, teacher, prompt, *, cap, mode, temperature, eos, gen
             remaining = cap - len(output)
             bank, positions = model(teacher, anchor, position, step, history)
             width = min(model.c.active, remaining)
-            ids, q_logits = model.head.propose(bank[:width], anchor, mode, generator, eos)
+            ids, q_logits = _propose(model, teacher, bank[:width], anchor, mode, generator, eos)
             drafted = _clock(device) if profile else None
             p_logits = _target_law(teacher.verify(anchor, ids), mode, temperature)
             result = verify_logits(ids, q_logits, p_logits, mode, eos, remaining, generator)

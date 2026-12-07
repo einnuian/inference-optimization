@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import ast
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 import hashlib
 from importlib.metadata import version
 import json
@@ -22,8 +23,7 @@ from .candidate_retention import sha_file, write_json
 from .qualify_released import mismatch
 from .released_development import PANEL, device_uuid, read_panel
 from .reserve_b import ReserveB, ReserveConfig
-from .reserve_response import qwen_response, reserve_response as generate_reserve
-from .reserve_teacher import QwenBranchTeacher
+from .reserve_response import configure_target_heads, qwen_response, reserve_response as generate_reserve
 
 
 def load_panel(path, tokenizer, cap, context):
@@ -162,7 +162,34 @@ def summary_totals(records, gpu_count):
     return result
 
 
+@contextmanager
+def target_projection_math(reference_head, verifier_head):
+    """Select full FP32 matrix multiplication for both arms of an opt-in benchmark process."""
+    requested = "fp32" in (reference_head, verifier_head)
+    previous = torch.get_float32_matmul_precision()
+    previous_tf32 = torch.backends.cuda.matmul.allow_tf32
+    override = os.environ.get("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE")
+    try:
+        if requested:
+            torch.set_float32_matmul_precision("highest")
+            if override == "1" or torch.backends.cuda.matmul.allow_tf32:
+                raise RuntimeError("The FP32 head requires CUDA matmul with TF32 disabled; check the process override")
+        yield {"scope": "both arms in this benchmark process", "previous_precision": previous,
+               "effective_precision": torch.get_float32_matmul_precision(), "previous_allow_tf32": previous_tf32,
+               "effective_allow_tf32": torch.backends.cuda.matmul.allow_tf32, "cublas_tf32_override": override}
+    finally:
+        if requested:
+            torch.set_float32_matmul_precision(previous)
+
+
 def run(args):
+    reference_head = getattr(args, "reference_head", "native")
+    verifier_head = getattr(args, "verifier_head", "native")
+    with target_projection_math(reference_head, verifier_head) as math_settings:
+        return _run(args, reference_head, verifier_head, math_settings)
+
+
+def _run(args, reference_head, verifier_head, math_settings):
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     if torch.cuda.device_count() != 1 or not torch.cuda.is_bf16_supported():
@@ -185,10 +212,11 @@ def run(args):
     temperature = args.temperature if args.temperature is not None else checkpoint["training_temperature"]
     if not math.isfinite(temperature) or temperature <= 0:
         raise ValueError("Pass a finite positive sampling temperature")
-    target = AutoModelForCausalLM.from_pretrained(str(snapshot_path), local_files_only=True,
+    native_target = AutoModelForCausalLM.from_pretrained(str(snapshot_path), local_files_only=True,
                 trust_remote_code=False, torch_dtype=torch.bfloat16, attn_implementation="sdpa").to(device)
-    target.eval().requires_grad_(False)
-    teacher = QwenBranchTeacher(target, model.c)
+    native_target.eval().requires_grad_(False)
+    target, teacher = configure_target_heads(native_target, model.c, reference_head=reference_head,
+                                             verifier_head=verifier_head)
     tokenizer = AutoTokenizer.from_pretrained(str(snapshot_path), local_files_only=True, trust_remote_code=False)
     eos = target.generation_config.eos_token_id
     if eos is None:
@@ -207,6 +235,14 @@ def run(args):
         "panel_sha256": sha_file(args.panel), "panel_size": len(prompts), "warmup_ids": [p[0] for p in warmup],
         "template": "Qwen tokenizer, add_generation_prompt=True, enable_thinking=False", "batch_size": 1,
         "target_dtype": "bfloat16", "draft_dtype": "bfloat16", "attention": "sdpa",
+        "target_output_heads": {
+            "ordinary_serial": reference_head, "reserve_verifier": verifier_head,
+            "reserve_direct_first": reference_head if first_token_mode == "direct" else None,
+            "comparison_reference": "ordinary serial Qwen with the selected reference output head",
+            "matmul": math_settings,
+            "native": "stored BF16 weights and native Qwen projection",
+            "fp32": "stored weights converted once to FP32 before timing; FP32 projection in vocabulary chunks of 4096 with TF32 disabled",
+        },
         "decode": args.decode, "temperature": temperature, "sampling": "unfiltered target softmax",
         "stochastic_laws": {"qwen": "serial cached Qwen logits", "reserve": "parallel verifier logits"},
         "numerical_comparison": "BF16 kernel shapes can change target conditionals on the same prefix",
@@ -303,12 +339,14 @@ def run(args):
     drift_path = args.out / "conditional-drift.json"
     write_json(drift_path, {"target_revision": revision, "checkpoint_sha256": identity["checkpoint_sha256"],
                "temperature": temperature, "first_token_policy": "speculative",
+               "target_output_heads": {"ordinary_serial": reference_head, "reserve_verifier": verifier_head},
                "scope": "Legacy speculative-first diagnostic; direct-first response parity uses the paired response check",
                "probes": probes})
     totals = summary_totals(metrics, identity["gpu_count"])
     speedup = {mode: pair["reserve"]["tokens_per_request_second"] / pair["qwen"]["tokens_per_request_second"]
                for mode, pair in totals.items() if not mismatches}
-    write_json(args.out / "summary.json", {"totals": totals, "request_throughput_ratio_reserve_over_qwen": speedup,
+    write_json(args.out / "summary.json", {"totals": totals, "target_output_heads": identity["target_output_heads"],
+               "request_throughput_ratio_reserve_over_qwen": speedup,
                "greedy_pairs": args.repeats * len(prompts) if "greedy" in args.decode else 0,
                "greedy_mismatches": mismatches, "round_totals_by_mode": round_counts,
                "conditional_drift_sha256": sha_file(drift_path), "responses_sha256": sha_file(args.out / "responses.jsonl")})
@@ -324,6 +362,10 @@ def main():
                         help="Authenticate checkpoint-era source and allow the reviewed inference-compatible adapter and training-only changes")
     parser.add_argument("--first-token-mode", choices=("speculative", "direct"), default="speculative",
                         help="Direct releases Qwen's full-prompt first token before drafting; speculative preserves the historical path")
+    parser.add_argument("--reference-head", choices=("native", "fp32"), default="native",
+                        help="Output projection for ordinary serial Qwen and direct-first selection")
+    parser.add_argument("--verifier-head", choices=("native", "fp32"), default="native",
+                        help="Output projection for all target verification rows, including the bonus")
     parser.add_argument("--panel", type=Path, default=PANEL, help="JSON with a rows array or JSONL with id and messages")
     parser.add_argument("--out", required=True, type=Path, help="New output directory")
     parser.add_argument("--decode", nargs="+", choices=("greedy", "stochastic"), default=["greedy", "stochastic"])
