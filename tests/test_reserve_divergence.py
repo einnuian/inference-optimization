@@ -9,10 +9,11 @@ import unittest
 import torch
 
 from test_reserve_b import small
-from test_reserve_responses import CachedTarget
+from test_reserve_responses import CachedTarget, PlannedDraft
 from training.diagnose_reserve_divergence import (
     CaptureTeacher, cache_difference, emitted_kind, from_same_cache,
-    load_original_response, project_fp32, replay_qwen_evidence, select_pair, top_two, same_rounds)
+    load_original_response, project_fp32, recorded_first_token_options, replay_qwen_evidence,
+    select_pair, top_two, same_rounds)
 from training.reserve_b import ReserveB
 from training.reserve_response import qwen_response, reserve_response
 from training import sampling_correction
@@ -103,6 +104,35 @@ class DivergenceTests(unittest.TestCase):
         self.assertEqual(emitted_kind(rows, 2)["token_origin"], "correction")
         self.assertEqual(emitted_kind(rows, 5)["token_origin"], "bonus")
         self.assertEqual(emitted_kind(rows, 5)["verifier_row"], 2)
+
+    def test_direct_first_replay_locates_the_first_correction_after_prefill(self):
+        self.target.head.weight.data.zero_()
+        identity = {"first_token_policy": {"qwen": "direct", "reserve": "direct"}}
+        record = {"first_token_mode": "direct", "initial_target_tokens": 1}
+        teacher = CaptureTeacher(self.target, self.config, len(self.prompt), output_index=1)
+        observed = reserve_response(PlannedDraft([[1, 2, 3]]), teacher, self.prompt,
+                                    **recorded_first_token_options(identity, record), **options(cap=2))
+        self.assertEqual(observed["completion_ids"], [0, 0])
+        self.assertEqual(observed["initial_target_tokens"], 1)
+        point = teacher.captured
+        located = emitted_kind(observed["rounds"], 1, initial_target_tokens=observed["initial_target_tokens"])
+        self.assertEqual((located["output_offset"], located["verifier_row"], located["token_origin"]),
+                         (1, 0, "correction"))
+        self.assertEqual(point["output_offset"], located["output_offset"])
+        self.assertEqual(point["before"].layers[0].keys.shape[-2], len(self.prompt))
+        self.assertEqual(point["anchor"], observed["completion_ids"][0])
+        with self.assertRaisesRegex(ValueError, "direct first token"):
+            emitted_kind(observed["rounds"], 0, initial_target_tokens=1)
+
+    def test_recorded_policy_preserves_legacy_calls_and_rejects_inconsistent_metadata(self):
+        self.assertEqual(recorded_first_token_options({}, {}), {})
+        record = {"first_token_mode": "speculative", "initial_target_tokens": 0}
+        identity = {"first_token_policy": {"reserve": "speculative"}}
+        self.assertEqual(recorded_first_token_options(identity, record), {"first_token_mode": "speculative"})
+        with self.assertRaisesRegex(ValueError, "Inconsistent"):
+            recorded_first_token_options(identity, dict(record, first_token_mode="direct"))
+        with self.assertRaisesRegex(ValueError, "Initial target count"):
+            recorded_first_token_options(identity, dict(record, initial_target_tokens=1))
 
     def test_original_response_loader_requires_recorded_source_hashes(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -197,8 +197,24 @@ def same_rounds(left, right):
         all(a[k] == b[k] for k in fields) for a, b in zip(left, right))
 
 
-def emitted_kind(rounds, index):
-    offset = 0
+def recorded_first_token_options(identity, response):
+    policy = identity.get("first_token_policy", {}).get("reserve")
+    mode = response.get("first_token_mode", policy)
+    if mode is None and policy is None and response.get("initial_target_tokens", 0) == 0:
+        # Releases that predate direct prefill always draft the first token and
+        # their reserve_response function has no first_token_mode argument.
+        return {}
+    if mode not in {"direct", "speculative"} or (policy is not None and policy != mode):
+        raise ValueError("Inconsistent recorded first-token policy")
+    if response.get("initial_target_tokens") != int(mode == "direct"):
+        raise ValueError("Initial target count disagrees with the recorded first-token policy")
+    return {"first_token_mode": mode}
+
+
+def emitted_kind(rounds, index, *, initial_target_tokens=0):
+    if index < initial_target_tokens:
+        raise ValueError("The direct first token precedes verifier rounds")
+    offset = initial_target_tokens
     for round_index, row in enumerate(rounds):
         if index < offset + row["committed"]:
             within = index - offset
@@ -246,6 +262,11 @@ def run(args):
         raise RuntimeError("Expose one BF16-capable CUDA GPU")
     original = load_original_response(args.original_source, identity)
     key, recorded_at, pair = select_pair(args.responses, args.prompt_id, args.repeat)
+    first_options = recorded_first_token_options(identity, pair["reserve"])
+    initial_tokens = pair["reserve"].get("initial_target_tokens", 0)
+    heads = identity.get("target_output_heads", {})
+    if any(heads.get(key, "native") != "native" for key in ("ordinary_serial", "reserve_verifier")):
+        raise ValueError("This diagnostic requires native reference and verifier output heads")
     prompt = pair["qwen"]["prompt_ids"]
     device = torch.device("cuda", 0)
     draft, checkpoint_identity = load_drafter(checkpoint, snapshot["revision"], runtime, device)
@@ -258,10 +279,15 @@ def run(args):
         return dict(cap=identity["max_new_tokens"], mode="greedy", temperature=identity["temperature"],
                     eos=frozenset(identity["eos"]), generator=torch.Generator(device=device).manual_seed(seed))
 
+    def replay_reserve(teacher):
+        return original.reserve_response(draft, teacher, prompt, **first_options, **options())
+
     qwen = original.qwen_response(target, prompt, **options())
-    reserve = original.reserve_response(draft, QwenBranchTeacher(target, draft.c), prompt, **options())
+    reserve = replay_reserve(QwenBranchTeacher(target, draft.c))
     actual_at = mismatch(qwen["completion_ids"], reserve["completion_ids"])
     report = {"prompt_id": key, "repeat": args.repeat, "seed": seed,
+              "first_token_mode": first_options.get("first_token_mode", "speculative"),
+              "initial_target_tokens": initial_tokens,
               "recorded_divergence_zero_based": recorded_at, "replay_divergence_zero_based": actual_at,
               "gpu_model": torch.cuda.get_device_name(device), "original_gpu_model": identity["gpu_model"],
               "same_gpu_model": torch.cuda.get_device_name(device) == identity["gpu_model"],
@@ -282,8 +308,13 @@ def run(args):
         report["status"] = "no_token_mismatch_to_trace"
         write_json(args.out, report)
         return report
+    if actual_at < initial_tokens:
+        report.update(status="direct_prefill_divergence", shared_prefix_ids=prompt,
+                      ordinary_token=qwen["completion_ids"][actual_at], reserve_token=reserve["completion_ids"][actual_at])
+        write_json(args.out, report)
+        return report
     capture = CaptureTeacher(target, draft.c, len(prompt), actual_at)
-    traced = original.reserve_response(draft, capture, prompt, **options())
+    traced = replay_reserve(capture)
     report["traced_reserve_reproduces_replay"] = traced["completion_ids"] == reserve["completion_ids"]
     report["traced_reserve_rounds_reproduce_replay"] = same_rounds(traced["rounds"], reserve["rounds"])
     if (not report["traced_reserve_reproduces_replay"]
@@ -292,7 +323,7 @@ def run(args):
         write_json(args.out, report)
         return report
     point = capture.captured
-    round_record = emitted_kind(traced["rounds"], actual_at)
+    round_record = emitted_kind(traced["rounds"], actual_at, initial_target_tokens=initial_tokens)
     if round_record["output_offset"] != point["output_offset"]:
         raise RuntimeError("Captured cache and mismatching output belong to different rounds")
     j = actual_at - point["output_offset"]
@@ -302,6 +333,8 @@ def run(args):
                   proposal_ids=point["proposals"], ordinary_token=qwen["completion_ids"][actual_at],
                   reserve_token=reserve["completion_ids"][actual_at])
     tokens = [point["anchor"]] + point["proposals"]
+    if prefix[point["anchor_position"]:] != tokens[:j + 1]:
+        raise RuntimeError("Captured verifier inputs differ from the common emitted prefix")
     block = from_same_cache(target, tokens, point["before"], serial=False)
     serial = from_same_cache(target, tokens, point["before"], serial=True)
     ordinary = replay_qwen_evidence(target, original.qwen_response, prompt, options(), actual_at,
@@ -343,6 +376,15 @@ def run(args):
         "ordinary_cache_serial_reproduces_ordinary": logit_difference(ordinary_serial["native"][j], ordinary["native"]),
         "serial_with_reserve_cache_vs_ordinary": logit_difference(serial["native"][j], ordinary["native"]),
         "same_cache_hidden_max_abs_difference": float((block["hidden"][j].float() - serial["hidden"][j].float()).abs().max())}
+    # Keep the cache, query width and conditioning prefix fixed while changing all future inputs.
+    future = tokens[j + 1:]
+    if future:
+        changed = tokens[:j + 1] + [(token + 1) % target.config.vocab_size for token in future]
+        perturbed = from_same_cache(target, changed, point["before"], serial=False)
+        report["future_token_control"] = {
+            "input_ids": changed, "changed_tokens": len(future), "verifier_row": j,
+            "logits": logit_difference(block["native"][j], perturbed["native"][j]),
+            "hidden_max_abs_difference": float((block["hidden"][j].float() - perturbed["hidden"][j].float()).abs().max())}
     report["fp32_head_definition"] = "Identical hidden states and rounded stored weights, FP32 vocabulary chunks of 4096, TF32 disabled."
     write_json(args.out, report)
     return report
