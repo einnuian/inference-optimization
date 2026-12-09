@@ -6,6 +6,7 @@ import copy
 import importlib.util
 from importlib.metadata import version
 import json
+import math
 import os
 from pathlib import Path
 
@@ -83,6 +84,34 @@ def top_two(logits):
 def logit_difference(left, right):
     return {"argmax_equal": int(left.argmax()) == int(right.argmax()),
             "max_abs_difference": float((left.float() - right.float()).abs().max())}
+
+
+def record_future_token_control(report, target, tokens, row, before, block):
+    """Check the selected row while keeping its prefix, cache and block width fixed."""
+    future = tokens[row + 1:]
+    control = {"changed_tokens": len(future), "verifier_row": row}
+    report["future_token_control"] = control
+    if not future:
+        control["status"] = "untested_no_future_tokens"
+        return
+
+    changed = tokens[:row + 1] + [(token + 1) % target.config.vocab_size for token in future]
+    perturbed = from_same_cache(target, changed, before, serial=False)
+    logits = logit_difference(block["native"][row], perturbed["native"][row])
+    hidden_delta = float((block["hidden"][row].float() - perturbed["hidden"][row].float()).abs().max())
+    logit_delta = logits["max_abs_difference"]
+    if not math.isfinite(logit_delta) or not math.isfinite(hidden_delta):
+        status = "nonfinite_future_token_control"
+    elif logit_delta != 0 or hidden_delta != 0 or not logits["argmax_equal"]:
+        status = "potential_future_token_dependency"
+    else:
+        status = "passed"
+    # JSON null identifies a nonfinite measurement in the saved evidence.
+    logits["max_abs_difference"] = logit_delta if math.isfinite(logit_delta) else None
+    control.update(status=status, input_ids=changed, logits=logits,
+                   hidden_max_abs_difference=hidden_delta if math.isfinite(hidden_delta) else None)
+    if status != "passed":
+        report["status"] = status
 
 
 @torch.inference_mode()
@@ -395,15 +424,7 @@ def run(args):
         "ordinary_cache_serial_reproduces_ordinary": logit_difference(ordinary_serial["native"][j], ordinary["native"]),
         "serial_with_reserve_cache_vs_ordinary": logit_difference(serial["native"][j], ordinary["native"]),
         "same_cache_hidden_max_abs_difference": float((block["hidden"][j].float() - serial["hidden"][j].float()).abs().max())}
-    # Keep the cache, query width and conditioning prefix fixed while changing all future inputs.
-    future = tokens[j + 1:]
-    if future:
-        changed = tokens[:j + 1] + [(token + 1) % target.config.vocab_size for token in future]
-        perturbed = from_same_cache(target, changed, point["before"], serial=False)
-        report["future_token_control"] = {
-            "input_ids": changed, "changed_tokens": len(future), "verifier_row": j,
-            "logits": logit_difference(block["native"][j], perturbed["native"][j]),
-            "hidden_max_abs_difference": float((block["hidden"][j].float() - perturbed["hidden"][j].float()).abs().max())}
+    record_future_token_control(report, target, tokens, j, point["before"], block)
     report["fp32_head_definition"] = "Identical hidden states and rounded stored weights, FP32 vocabulary chunks of 4096, TF32 disabled."
     write_json(args.out, report)
     return report

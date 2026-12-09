@@ -67,6 +67,46 @@ class DivergenceTests(unittest.TestCase):
         fresh = from_same_cache(self.target, self.prompt, None, serial=False, last_only=True)
         self.assertEqual(fresh["native"].shape, (1, self.config.vocab))
 
+    def test_future_token_control_checks_only_the_selected_row(self):
+        tokens = [1, 2, 3]
+        cache = self.target(input_ids=torch.tensor([self.prompt]), use_cache=True,
+                            logits_to_keep=1, return_dict=True).past_key_values
+        block = from_same_cache(self.target, tokens, cache, serial=False)
+        report = {"status": "traced", "comparisons": {"same_cache_block_vs_serial": {"argmax_equal": False}}}
+        diagnostic.record_future_token_control(report, self.target, tokens, 1, cache, block)
+        self.assertEqual(report["status"], "traced")
+        self.assertEqual(report["future_token_control"], {
+            "status": "passed", "verifier_row": 1, "input_ids": [1, 2, 4], "changed_tokens": 1,
+            "hidden_max_abs_difference": 0., "logits": {"argmax_equal": True, "max_abs_difference": 0.}})
+        with patch.object(diagnostic, "from_same_cache") as replay:
+            diagnostic.record_future_token_control(report, self.target, tokens, 2, cache, block)
+        replay.assert_not_called()
+        self.assertEqual(report["status"], "traced")
+        self.assertEqual(report["future_token_control"], {
+            "status": "untested_no_future_tokens", "changed_tokens": 0, "verifier_row": 2})
+
+    def test_changed_or_nonfinite_control_row_blocks_training_even_if_the_winner_is_unchanged(self):
+        block = {"native": torch.tensor([[0., 2.], [0., 4.]]), "hidden": torch.zeros(2, 2)}
+        for field, value, status, winner_equal in (
+            ("hidden", 0.25, "potential_future_token_dependency", True),
+            ("native", 1., "potential_future_token_dependency", True),
+            ("native", 3., "potential_future_token_dependency", False),
+            ("native", float("inf"), "nonfinite_future_token_control", False),
+            ("hidden", float("nan"), "nonfinite_future_token_control", True),
+        ):
+            with self.subTest(field=field, value=value):
+                perturbed = {name: states.clone() for name, states in block.items()}
+                perturbed[field][0, 0] = value
+                report = {"status": "traced"}
+                with patch.object(diagnostic, "from_same_cache", return_value=perturbed) as replay:
+                    diagnostic.record_future_token_control(report, self.target, [1, 2], 0, None, block)
+                replay.assert_called_once_with(self.target, [1, 3], None, serial=False)
+                self.assertEqual(report["status"], status)
+                control = report["future_token_control"]
+                self.assertEqual(control["status"], status)
+                self.assertEqual(control["logits"]["argmax_equal"], winner_equal)
+                self.assertEqual(json.loads(json.dumps(report, allow_nan=False)), report)
+
     def test_fp32_projection_keeps_stored_weights_and_reports_margin(self):
         states = torch.randn(2, self.config.target_width)
         expected = self.target.head(states)
@@ -160,6 +200,16 @@ class DivergenceTests(unittest.TestCase):
 
         replay = Mock(side_effect=saved_response)
         original = SimpleNamespace(qwen_response=Mock(return_value=qwen), reserve_response=replay)
+        report = self.run_cpu_replay(qwen, reserve, original)
+        self.assertEqual(report["status"], "instrumented_replay_changed")
+        self.assertTrue(report["reserve_rounds_reproduce_record"])
+        self.assertFalse(report["traced_reserve_rounds_reproduce_replay"])
+        self.assertEqual([call.kwargs["first_token_mode"] for call in replay.call_args_list], ["direct", "direct"])
+        self.assertTrue(all(not call.kwargs.get("profile", False) for call in replay.call_args_list))
+        self.assertIs(type(replay.call_args_list[0].args[1]), diagnostic.QwenBranchTeacher)
+        self.assertIs(type(replay.call_args_list[1].args[1]), CaptureTeacher)
+
+    def run_cpu_replay(self, qwen, reserve, original):
         loader = Mock()
         loader.from_pretrained.return_value = self.target
         cpu = torch.device("cpu")
@@ -181,14 +231,30 @@ class DivergenceTests(unittest.TestCase):
             for method, value in (("device_count", 1), ("is_bf16_supported", True), ("get_device_name", "test")):
                 mocks.enter_context(patch.object(torch.cuda, method, return_value=value))
             mocks.enter_context(patch.object(torch, "device", return_value=cpu))
-            report = diagnostic.run(args)
-        self.assertEqual(report["status"], "instrumented_replay_changed")
-        self.assertTrue(report["reserve_rounds_reproduce_record"])
-        self.assertFalse(report["traced_reserve_rounds_reproduce_replay"])
-        self.assertEqual([call.kwargs["first_token_mode"] for call in replay.call_args_list], ["direct", "direct"])
-        self.assertTrue(all(not call.kwargs.get("profile", False) for call in replay.call_args_list))
-        self.assertIs(type(replay.call_args_list[0].args[1]), diagnostic.QwenBranchTeacher)
-        self.assertIs(type(replay.call_args_list[1].args[1]), CaptureTeacher)
+            diagnostic.run(args)
+            return json.loads(args.out.read_text())
+
+    def test_runner_gates_future_token_dependence_independently_of_serial_block_drift(self):
+        self.target.head.weight.data.zero_()
+        def scripted_response(model, teacher, prompt, **kwargs):
+            return reserve_response(PlannedDraft([[1]]), teacher, prompt, **kwargs)
+        original = SimpleNamespace(qwen_response=qwen_response, reserve_response=scripted_response)
+        common = dict(id="prompt", repeat=0, mode="greedy", seed=42, prompt_ids=self.prompt)
+        for use_future in (False, True):
+            # Both block heads select token 1. Only the second head reads a later hidden row.
+            def block_head(module, args, output):
+                if output.ndim == 2 and len(output) > 1:
+                    output[0, 1] = 10. + args[0][-1, 0] if use_future else 10.
+            with self.subTest(use_future=use_future), self.target.head.register_forward_hook(block_head):
+                qwen = qwen_response(self.target, self.prompt, **options(cap=2))
+                teacher = diagnostic.QwenBranchTeacher(self.target, self.config)
+                reserve = scripted_response(None, teacher, self.prompt, first_token_mode="direct", **options(cap=2))
+                report = self.run_cpu_replay(dict(common, arm="qwen", **qwen), dict(common, arm="reserve", **reserve), original)
+                self.assertFalse(report["comparisons"]["same_cache_block_vs_serial"]["argmax_equal"])
+                control = report["future_token_control"]
+                self.assertTrue(control["logits"]["argmax_equal"])
+                self.assertEqual(control["status"], "potential_future_token_dependency" if use_future else "passed")
+                self.assertEqual(report["status"], "potential_future_token_dependency" if use_future else "traced")
 
     @patch("training.diagnose_reserve_divergence.device_uuid", return_value="device-b")
     @patch.dict("os.environ", {"TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": "0"})
