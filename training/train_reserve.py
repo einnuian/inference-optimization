@@ -275,14 +275,28 @@ def validate(model, teacher, rows, args, eos_ids, device, stop):
     return result
 
 
+def require_training_device():
+    """Validate the allocated GPU before loading the target or creating weights."""
+    expected = os.environ.get("HPML_EXPECTED_GPU", "H100")
+    allowed = {"H100", "NVIDIA RTX A6000", "NVIDIA L40", "NVIDIA L40S"}
+    if expected not in allowed:
+        raise RuntimeError(f"Unsupported training GPU selection: {expected}")
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        raise RuntimeError("Training requires a CUDA device with BF16 support")
+    if torch.cuda.device_count() != 1:
+        raise RuntimeError("Training requires exactly one allocated GPU")
+    device = torch.device("cuda", 0)
+    actual = torch.cuda.get_device_name(device)
+    matches = "H100" in actual if expected == "H100" else actual == expected
+    if not matches:
+        raise RuntimeError(f"Training requires {expected}; allocated device is {actual}")
+    return device
+
+
 def train(args, stop):
     from transformers import AutoModelForCausalLM
 
-    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
-        raise RuntimeError("B training requires a CUDA device with BF16 support")
-    device = torch.device("cuda", 0)
-    if "H100" not in torch.cuda.get_device_name(device):
-        raise RuntimeError("This training protocol requires an allocated H100")
+    device = require_training_device()
     snapshot = json.loads(args.teacher_snapshot.read_text())
     if snapshot["model_id"] != "Qwen/Qwen3-8B" or Path(snapshot["path"]).name != snapshot["revision"]:
         raise ValueError("Unexpected frozen target")
