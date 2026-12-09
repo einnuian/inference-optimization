@@ -6,14 +6,16 @@ import copy
 import importlib.util
 from importlib.metadata import version
 import json
+import os
 from pathlib import Path
 
 import torch
 from torch.nn import functional as F
 
 from .candidate_retention import sha_file, write_json
-from .measure_reserve_responses import load_drafter
+from .measure_reserve_responses import load_drafter, target_projection_math
 from .qualify_released import mismatch
+from .released_development import device_uuid
 from .reserve_teacher import QwenBranchTeacher
 from . import sampling_correction
 
@@ -87,17 +89,13 @@ def logit_difference(left, right):
 def project_fp32(target, states, chunk=4096):
     """Project the same hidden states with FP32 weights and TF32 disabled, in vocabulary chunks."""
     head = target.get_output_embeddings()
-    old_tf32 = torch.backends.cuda.matmul.allow_tf32
-    try:
-        torch.backends.cuda.matmul.allow_tf32 = False
+    with target_projection_math("fp32", "fp32"):
         x = states.float()
         rows = []
         for start in range(0, head.weight.shape[0], chunk):
             bias = None if head.bias is None else head.bias[start:start + chunk].float()
             rows.append(F.linear(x, head.weight[start:start + chunk].float(), bias))
         return torch.cat(rows, dim=-1)
-    finally:
-        torch.backends.cuda.matmul.allow_tf32 = old_tf32
 
 
 @torch.inference_mode()
@@ -211,6 +209,26 @@ def recorded_first_token_options(identity, response):
     return {"first_token_mode": mode}
 
 
+def replay_environment(identity):
+    recorded = identity.get("target_output_heads", {}).get("matmul")
+    current = {"effective_precision": torch.get_float32_matmul_precision(),
+               "effective_allow_tf32": torch.backends.cuda.matmul.allow_tf32,
+               "cublas_tf32_override": os.environ.get("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE")}
+    if recorded is not None:
+        for key, value in current.items():
+            if key not in recorded:
+                raise ValueError(f"Recorded matmul metadata is missing {key}")
+            if recorded[key] != value:
+                raise ValueError(f"Replay {key} is {value!r}; recorded value is {recorded[key]!r}")
+    if current["cublas_tf32_override"] == "1":
+        raise ValueError("The FP32 counterfactual requires the cuBLAS TF32 override disabled")
+    actual_uuid = device_uuid()
+    original_uuid = identity.get("gpu_uuid")
+    return {"gpu_uuid": actual_uuid, "original_gpu_uuid": original_uuid,
+            "same_gpu_uuid": actual_uuid == original_uuid if original_uuid is not None else None,
+            "recorded_matmul": recorded, "replay_matmul": current}
+
+
 def emitted_kind(rounds, index, *, initial_target_tokens=0):
     if index < initial_target_tokens:
         raise ValueError("The direct first token precedes verifier rounds")
@@ -260,6 +278,7 @@ def run(args):
         raise ValueError("This diagnostic supports the recorded BF16 SDPA path")
     if torch.cuda.device_count() != 1 or not torch.cuda.is_bf16_supported():
         raise RuntimeError("Expose one BF16-capable CUDA GPU")
+    environment = replay_environment(identity)
     original = load_original_response(args.original_source, identity)
     key, recorded_at, pair = select_pair(args.responses, args.prompt_id, args.repeat)
     first_options = recorded_first_token_options(identity, pair["reserve"])
@@ -285,7 +304,7 @@ def run(args):
     qwen = original.qwen_response(target, prompt, **options())
     reserve = replay_reserve(QwenBranchTeacher(target, draft.c))
     actual_at = mismatch(qwen["completion_ids"], reserve["completion_ids"])
-    report = {"prompt_id": key, "repeat": args.repeat, "seed": seed,
+    report = {"prompt_id": key, "repeat": args.repeat, "seed": seed, **environment,
               "first_token_mode": first_options.get("first_token_mode", "speculative"),
               "initial_target_tokens": initial_tokens,
               "recorded_divergence_zero_based": recorded_at, "replay_divergence_zero_based": actual_at,

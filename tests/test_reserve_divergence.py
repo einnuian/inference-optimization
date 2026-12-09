@@ -1,18 +1,22 @@
 """Check divergence selection and cache-isolated counterfactual replay on a tiny causal target."""
 import copy
+from contextlib import ExitStack
 import importlib.util
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 import torch
 
 from test_reserve_b import small
 from test_reserve_responses import CachedTarget, PlannedDraft
+from training import diagnose_reserve_divergence as diagnostic
 from training.diagnose_reserve_divergence import (
     CaptureTeacher, cache_difference, emitted_kind, from_same_cache,
-    load_original_response, project_fp32, recorded_first_token_options, replay_qwen_evidence,
+    load_original_response, project_fp32, recorded_first_token_options, replay_environment, replay_qwen_evidence,
     select_pair, top_two, same_rounds)
 from training.reserve_b import ReserveB
 from training.reserve_response import qwen_response, reserve_response
@@ -67,6 +71,13 @@ class DivergenceTests(unittest.TestCase):
         states = torch.randn(2, self.config.target_width)
         expected = self.target.head(states)
         torch.testing.assert_close(project_fp32(self.target, states, chunk=7), expected)
+        previous = torch.get_float32_matmul_precision()
+        try:
+            torch.set_float32_matmul_precision("medium")
+            project_fp32(self.target, states, chunk=7)
+            self.assertEqual(torch.get_float32_matmul_precision(), "medium")
+        finally:
+            torch.set_float32_matmul_precision(previous)
         self.assertEqual(top_two(torch.tensor([1., 3., 2.])),
                          {"argmax_id": 1, "top_ids": [1, 2], "top_logits": [3., 2.], "top_tie_count": 1, "top_margin": 1.})
 
@@ -133,6 +144,75 @@ class DivergenceTests(unittest.TestCase):
             recorded_first_token_options(identity, dict(record, first_token_mode="direct"))
         with self.assertRaisesRegex(ValueError, "Initial target count"):
             recorded_first_token_options(identity, dict(record, initial_target_tokens=1))
+
+    def test_runner_passes_recorded_mode_to_both_replays_and_stops_on_changed_capture(self):
+        # Exercise the run-level argument routing and failure gate using recorded response stand-ins.
+        common = dict(id="prompt", repeat=0, mode="greedy", seed=42, prompt_ids=self.prompt)
+        qwen = dict(common, arm="qwen", completion_ids=[0, 0])
+        row = dict(round=1, accepted=0, reached=1, proposed=1, committed=1, corrections=1, bonuses=0)
+        reserve = dict(common, arm="reserve", completion_ids=[0, 1], rounds=[row],
+                       first_token_mode="direct", initial_target_tokens=1)
+        def saved_response(draft, teacher, prompt, **kwargs):
+            if isinstance(teacher, CaptureTeacher):
+                teacher.captured = {"fixture": True}
+                return dict(reserve, rounds=[dict(row, accepted=1)])
+            return reserve
+
+        replay = Mock(side_effect=saved_response)
+        original = SimpleNamespace(qwen_response=Mock(return_value=qwen), reserve_response=replay)
+        loader = Mock()
+        loader.from_pretrained.return_value = self.target
+        cpu = torch.device("cpu")
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as mocks:
+            path = Path(folder)
+            args = SimpleNamespace(responses=path/"responses.jsonl", run=path/"run.json", original_source=path,
+                                   teacher_snapshot=path/"teacher.json", prompt_id=None, repeat=0, out=path/"out.json")
+            args.responses.write_text(json.dumps(qwen) + "\n" + json.dumps(reserve))
+            args.teacher_snapshot.write_text(json.dumps({"revision": "v", "path": folder}))
+            args.run.write_text(json.dumps(dict(runtime={"torch": "test", "transformers": "test"}, target_revision="v",
+                target_snapshot_sha256="fixture", checkpoint=folder, checkpoint_sha256="fixture", target_dtype="bfloat16",
+                attention="sdpa", gpu_model="test", first_token_policy={"reserve": "direct"}, phase_profile=True,
+                max_new_tokens=2, temperature=1.0, eos=[])))
+            mocks.enter_context(patch.dict("sys.modules", {"transformers": SimpleNamespace(AutoModelForCausalLM=loader)}))
+            for function, value in (("sha_file", "fixture"), ("version", "test"), ("replay_environment", {}),
+                                    ("load_original_response", original),
+                                    ("load_drafter", (ReserveB(self.config), {"update": 1}))):
+                mocks.enter_context(patch.object(diagnostic, function, return_value=value))
+            for method, value in (("device_count", 1), ("is_bf16_supported", True), ("get_device_name", "test")):
+                mocks.enter_context(patch.object(torch.cuda, method, return_value=value))
+            mocks.enter_context(patch.object(torch, "device", return_value=cpu))
+            report = diagnostic.run(args)
+        self.assertEqual(report["status"], "instrumented_replay_changed")
+        self.assertTrue(report["reserve_rounds_reproduce_record"])
+        self.assertFalse(report["traced_reserve_rounds_reproduce_replay"])
+        self.assertEqual([call.kwargs["first_token_mode"] for call in replay.call_args_list], ["direct", "direct"])
+        self.assertTrue(all(not call.kwargs.get("profile", False) for call in replay.call_args_list))
+        self.assertIs(type(replay.call_args_list[0].args[1]), diagnostic.QwenBranchTeacher)
+        self.assertIs(type(replay.call_args_list[1].args[1]), CaptureTeacher)
+
+    @patch("training.diagnose_reserve_divergence.device_uuid", return_value="device-b")
+    @patch.dict("os.environ", {"TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": "0"})
+    def test_replay_validates_effective_math_and_reports_physical_device(self, _uuid):
+        legacy = replay_environment({})
+        self.assertIsNone(legacy["same_gpu_uuid"])
+        self.assertIsNone(legacy["recorded_matmul"])
+        recorded = legacy["replay_matmul"]
+        identity = {"gpu_uuid": "device-b", "target_output_heads": {"matmul": recorded}}
+        self.assertTrue(replay_environment(identity)["same_gpu_uuid"])
+        different = replay_environment(dict(identity, gpu_uuid="device-a"))
+        self.assertEqual((different["original_gpu_uuid"], different["gpu_uuid"], different["same_gpu_uuid"]),
+                         ("device-a", "device-b", False))
+        for key, changed in (("effective_precision", "different"),
+                             ("effective_allow_tf32", not recorded["effective_allow_tf32"]),
+                             ("cublas_tf32_override", None)):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                replay_environment({"target_output_heads": {"matmul": dict(recorded, **{key: changed})}})
+        with self.assertRaisesRegex(ValueError, "missing cublas_tf32_override"):
+            replay_environment({"target_output_heads": {"matmul": {k: v for k, v in recorded.items()
+                                                                  if k != "cublas_tf32_override"}}})
+        with patch.dict("os.environ", {"TORCH_ALLOW_TF32_CUBLAS_OVERRIDE": "1"}):
+            with self.assertRaisesRegex(ValueError, "FP32 counterfactual"):
+                replay_environment({})
 
     def test_original_response_loader_requires_recorded_source_hashes(self):
         with tempfile.TemporaryDirectory() as folder:
