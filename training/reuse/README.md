@@ -211,3 +211,17 @@ sbatch --gres=gpu:A6000:1 training/reuse/solve.sbatch A6000 32 "$panel" "" 8192
 The `totals.csv` file reports exact speed ratios for matching outputs. The `task-cost.csv` file compares the fraction correct and GPU time per correct answer for each pair. A positive value for `saved_per_correct_pct` means that the first method spent less time per correct answer. Check the accuracy difference in percentage points, the gains and losses and the number of identical outputs alongside that value. These comparisons describe the development panel.
 
 The paired bootstrap draws 10,000 samples. Each draw keeps both repeats together. For single requests we resample questions within the four length groups. For batches of four we resample whole batches. Each batch contains one question from each length group. The four-question check has one batch, so we omit intervals. If either method gets zero answers right in any draw, the cost interval stays empty. The table reports how many draws had a defined comparison.
+
+## Comparing two and four layers
+
+The depth experiment starts two additional mixer layers at the identity. We initialize the entire two-layer model from seed 42. For each new mixer, we draw its weights from a separate random stream and set the two output projections to zero. The attention and feed-forward residuals therefore start at zero. The first optimizer update changes the output projections. The remaining weights in each added layer can then receive gradients.
+
+With the confidence head, the parameter count goes from 68,258,945 to 95,526,017. The number of predicted positions stays at seven. The two models share the same initial parameters wherever the shapes agree. The test compares the predicted states, predecessor corrections and confidence logits at full size on synthetic inputs in FP32 and mixed BF16. The extra parameters also change the norm used for gradient clipping. We record that norm at every update.
+
+The training recipe comes from the original 128 selection windows at update 2,304. Rank the models by the total number of consecutive matches. Break ties using the number of windows with two or more matches, then the number with any match. An exact tie follows the order in `capacity.PRIMARY` and then `revisit.RULES`. The replay includes the original objective and both matched overlap fits. A second comparison can also include all three repeated runs. The 256 additional windows stay outside the ranking.
+
+For the depth experiment, supply the original feature panel and a single replay of the eligible final weights. The run records the selected two-layer weight digest and initializes all four layers from scratch. Submit from the same release to resume an interrupted run.
+
+```bash
+sbatch --job-name=hpml-depth-fit training/reuse/overlap.sbatch --capacity "$panel" "$selection_replay"
+```

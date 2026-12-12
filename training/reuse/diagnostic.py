@@ -144,7 +144,18 @@ def read_compact(path, *, receipt=None):
                 raise ValueError("Optimizer state and training receipt disagree")
         elif payload["best"]["step"] != progress["validated"]:
             raise ValueError("Expected fixed-update model weights")
-    if (spec["model"] != asdict(Config()) or spec["data"] != DATA_SHA or
+    depth = spec.get("capacity")
+    if depth is not None:
+        from .capacity import OPTIONS, deepen, winner
+        parent = winner(depth)
+        if ((spec["mode"], spec["anchors"], spec.get("revisit", {}).get("rule")) != OPTIONS[parent]
+                or spec["seed"] != 42 or spec["steps"] != 2304 or spec["limit"] != 2304
+                or spec["gpu"] != "A6000|l40|l40s" or spec["sampler"] != "matched"
+                or spec["selection"] != FEATURES or spec["batch"] != 8 or spec["chunk"] != 64
+                or "intervention" in spec):
+            raise ValueError("Unrecognized matched depth test")
+    expected = asdict(Config()) if depth is None else asdict(Config(layers=4))
+    if (spec["model"] != expected or spec["data"] != DATA_SHA or
             spec["teacher"] != TARGET or spec["mode"] not in {"prefix", "uniform", "overlap", "detached"}):
         raise ValueError("Incompatible compact model")
     name = spec["mode"]
@@ -165,6 +176,8 @@ def read_compact(path, *, receipt=None):
                 raise ValueError("Unknown control sampling configuration")
             name = "prefix-matched-512"
         model = Compact()
+    if depth is not None:
+        deepen(model)
     model.load_state_dict(payload["model"], strict=True)
     if "revisit" in spec:
         from .revisit import PASSES, TURNS, schedule
@@ -176,6 +189,11 @@ def read_compact(path, *, receipt=None):
                 or spec["gpu"] != "A6000|l40|l40s" or "intervention" in spec):
             raise ValueError("Unrecognized repeated-turn training configuration")
         name += "-" + rule
+    if depth is not None:
+        from .revisit import ORIGINAL
+        if ("revisit" not in spec and spec["order"] != ORIGINAL) or parent != name + "-2304":
+            raise ValueError("Changed depth control or training order")
+        name += "-deep"
     if "intervention" in spec:
         from .extra import PUBLIC_SHA, STATE_SHA
         info = spec["intervention"]

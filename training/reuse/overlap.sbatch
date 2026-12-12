@@ -15,20 +15,31 @@
 set -euo pipefail
 umask 077
 root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
-anchors=${1:?Pass 64, 128, 256 or 512}
-sampler=${2:?Pass matched or assistant}
-features=${3:?Pass the pinned validation folder}
-revisit=${4:-}
-extra=()
-if (( $# > 4 )); then exit 2; fi
-if [[ -n "$revisit" ]]; then
-    case "$anchors-$sampler-$revisit" in
-        64-matched-fixed|64-matched-redraw|64-matched-cycle) extra=(--revisit "$revisit") ;;
-        *) echo "Pass fixed, redraw or cycle with 64 matched starts" >&2; exit 2 ;;
-    esac
+if [[ ${1:-} == --capacity ]]; then
+    if (( $# != 3 )); then echo "Pass --capacity, panel folder and selection replay" >&2; exit 2; fi
+    features=$2
+    replay=$3
+    record=$(sha256sum < "$replay/complete.json")
+    label="depth-${record:0:16}"
+    args=(--mode capacity --capacity-replay "$replay")
+else
+    anchors=${1:?Pass 64, 128, 256 or 512}
+    sampler=${2:?Pass matched or assistant}
+    features=${3:?Pass the pinned validation folder}
+    revisit=${4:-}
+    extra=()
+    if (( $# > 4 )); then exit 2; fi
+    if [[ -n "$revisit" ]]; then
+        case "$anchors-$sampler-$revisit" in
+            64-matched-fixed|64-matched-redraw|64-matched-cycle) extra=(--revisit "$revisit") ;;
+            *) echo "Pass fixed, redraw or cycle with 64 matched starts" >&2; exit 2 ;;
+        esac
+    fi
+    case "$anchors" in 64|128|256|512) ;; *) exit 2 ;; esac
+    case "$sampler" in matched|assistant) ;; *) exit 2 ;; esac
+    label="overlap-$sampler-$anchors${revisit:+-$revisit}"
+    args=(--mode overlap --anchors "$anchors" --sampler "$sampler" "${extra[@]}")
 fi
-case "$anchors" in 64|128|256|512) ;; *) exit 2 ;; esac
-case "$sampler" in matched|assistant) ;; *) exit 2 ;; esac
 case "$(nvidia-smi --query-gpu=name --format=csv,noheader | sort -u)" in
     "NVIDIA RTX A6000") gpu=A6000 ;;
     "NVIDIA L40") gpu=L40 ;;
@@ -39,15 +50,17 @@ export HF_HOME="$root/../cache/huggingface" HF_HUB_OFFLINE=1 HF_HUB_DISABLE_IMPL
 export OMP_NUM_THREADS=4 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 TOKENIZERS_PARALLELISM=false
 export PYTORCH_ALLOC_CONF=expandable_segments:True HF_HUB_DISABLE_PROGRESS_BARS=1
 export REUSE_COMMIT=$(basename "$PWD")
-out="$root/research-reuse-dec12/training/$REUSE_COMMIT/overlap-$sampler-$anchors${revisit:+-$revisit}"
+out="$root/research-reuse-dec12/training/$REUSE_COMMIT/$label"
 python="$root/envs/baselines-torch291-cu126/bin/python"
 echo "Allocation $SLURM_JOB_ID on $(hostname), source $REUSE_COMMIT"
 nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv,noheader
 sha256sum --check --quiet release.sha256
 "$python" -B -m unittest discover -s tests -p 'test_overlap*.py'
-if [[ -n "$revisit" ]]; then
+if [[ $1 == --capacity ]]; then
+    PYTHONPATH=".:tests" "$python" -B -m unittest test_capacity test_revisit
+elif [[ -n "$revisit" ]]; then
     PYTHONPATH=".:tests" "$python" -B -m unittest test_revisit
 fi
 PYTHONPATH=".:tests" "$python" -B -u tests/check_overlap_reference.py --root "$root" --device cuda
 exec "$python" -B -u -m training.reuse.train --root "$root" --gpu "$gpu" --out "$out" \
-    --mode overlap --anchors "$anchors" --sampler "$sampler" --features "$features" --limit 2304 "${extra[@]}"
+    --features "$features" --limit 2304 "${args[@]}"

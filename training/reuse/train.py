@@ -136,9 +136,14 @@ def train(args, target, train, valid, identity, *, intervention=None):
     torch.manual_seed(SEED)
     overlap = args.mode in ("overlap", "detached")
     pilot = args.gpu == "cpu"
-    rollout = pilot or overlap
+    depth = getattr(args, "capacity", None)
+    rollout = pilot or overlap or depth is not None
     device = "cpu" if pilot else "cuda"
-    model = (OverlapDraft() if overlap else Compact()).to(device)
+    model = OverlapDraft() if overlap else Compact()
+    if depth is not None:
+        from .capacity import deepen
+        deepen(model)
+    model = model.to(device)
     count = sum(p.numel() for p in model.parameters())
     opt = torch.optim.AdamW(model.parameters(), lr=learning_rate(1), betas=(0.9, 0.95),
                             weight_decay=0.01, fused=not pilot)
@@ -150,6 +155,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
         order = visits.order
         milestones.update(p*TURNS//BATCH for p in range(1, PASSES+1))
     sig = dict(recipe(args.mode, args.gpu, order), limit=args.limit)
+    if depth is not None:
+        sig.update(model=asdict(model.c), capacity=depth)
     if visits:
         sig["revisit"] = visits.signature()
     if rollout:
@@ -259,6 +266,9 @@ def train(args, target, train, valid, identity, *, intervention=None):
             append(log, record)
             if step < 2 or (step+1) % 32 == 0:
                 print("UPDATE", record, flush=True)
+    if depth is not None:
+        from .capacity import check_progress
+        check_progress(depth["parent"], progress)
     chosen = candidate(folder, progress["best"])
     best = torch.load(chosen, map_location="cpu", weights_only=True)
     if best["signature"] != sig or best["best"] != progress["best"]:
@@ -299,6 +309,12 @@ def evaluate(folder, target, model, path, identity):
 
 
 def validate_recipe(args):
+    if getattr(args, "capacity", None) is not None:
+        from .capacity import OPTIONS, winner
+        if (args.gpu == "cpu" or not args.features or args.limit != STEPS or args.chunk != 64
+                or args.sampler != "matched" or
+                (args.mode,args.anchors,args.revisit) != OPTIONS[winner(args.capacity)]):
+            raise ValueError("Depth test changed the selected recipe")
     if getattr(args, "revisit", None) is not None:
         if (args.revisit not in RULES or args.mode != "overlap" or args.gpu == "cpu"
                 or args.anchors != ANCHORS or args.chunk != 64 or args.sampler != "matched"
@@ -312,7 +328,7 @@ def validate_recipe(args):
                 or args.sampler != "matched" and (args.sampler != "assistant" or args.mode != "overlap"
                                                    or args.anchors != 512)):
             raise ValueError("CPU pilots require a registered 256-step arm and a common validation panel")
-    elif args.mode == "overlap":
+    elif args.mode == "overlap" or getattr(args, "capacity", None) is not None:
         if not args.features or args.limit != STEPS:
             raise ValueError("The new GPU objective requires the frozen panel and a full schedule")
     elif args.features or args.anchors != ANCHORS or args.sampler != "matched" or args.chunk != 64:
@@ -324,7 +340,8 @@ def entry():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--gpu", choices=("A6000", "L40", "L40S", "cpu"), required=True)
-    parser.add_argument("--mode", choices=("prefix", "uniform", "overlap", "detached"), required=True)
+    parser.add_argument("--mode", choices=("prefix", "uniform", "overlap", "detached", "capacity"), required=True)
+    parser.add_argument("--capacity-replay", type=Path)
     parser.add_argument("--anchors", type=int, choices=(64, 128, 256, 512), default=64)
     parser.add_argument("--chunk", type=int, choices=(16, 32, 64), default=64)
     parser.add_argument("--sampler", choices=("matched", "assistant"), default="matched")
@@ -333,10 +350,17 @@ def entry():
     parser.add_argument("--limit", type=int, choices=(256, STEPS), required=True)
     args = parser.parse_args()
     try:
+        if args.mode == "capacity":
+            from .capacity import configure
+            configure(args)
+            print("DEPTH", args.capacity, flush=True)
+        elif args.capacity_replay is not None:
+            raise ValueError("Use the depth comparison with a selection replay")
         validate_recipe(args)
     except ValueError as error:
         parser.error(str(error))
     pilot = args.gpu == "cpu"
+    has_panel = pilot or args.mode == "overlap" or args.capacity_replay is not None
     args.out.mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGUSR1, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
@@ -344,7 +368,7 @@ def entry():
     with (args.out / "lease").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if (args.out / "evaluated.json").exists() or (
-                (pilot or args.mode == "overlap") and (args.out / "trained.json").is_file()):
+                has_panel and (args.out / "trained.json").is_file()):
             return
         if pilot:
             import platform
@@ -361,7 +385,7 @@ def entry():
             path = snapshot(args.root)
             target = target_model(path, device="cpu", disable_mmap=True) if pilot else target_model(path)
             model = train(args, target, train_rows, val_rows, identity)
-            if pilot or args.mode == "overlap":
+            if has_panel:
                 # Only the shared, fixed-order verification benchmark ranks inference speed.
                 print("TRAINED", read(args.out / "trained.json")["progress"], flush=True)
                 return
