@@ -12,6 +12,12 @@ import torch
 
 from .compact import Transition, rms
 from .fork import pack
+from .tree_shapes import (
+    BEST_TREES as BEST_TREES,
+    EXTENDED_TREES as EXTENDED_TREES,
+    MTP_TREES as MTP_TREES,
+    TREE_SHAPES as TREE_SHAPES,
+)
 from .wide import prefix_maps
 
 
@@ -83,24 +89,17 @@ def propose(head, base, anchor, mode, k=16):
 class MarkovTree:
     """Shared by the released DSpark checkpoint and the compact drafter."""
     def __init__(self, mode, rows=15):
-        if mode not in ("recursive", "parallel") or rows not in (7, 15, 31):
+        if mode not in ("recursive", "parallel", "best") or rows not in (7, 15, 31):
             raise ValueError(mode)
         self.mode, self.tree, self.rows = mode, None, rows
 
     def select(self, head, scores, anchor):
-        grid = propose(head, scores, anchor, self.mode)
+        mode = "recursive" if self.mode == "best" else self.mode
+        grid = propose(head, scores, anchor, mode)
         self.grid = grid
-        self.tree = grid.tree(self.rows)
+        if self.mode == "best":
+            from .best import search_tree
+            self.tree = search_tree(grid.scores, self.rows)
+        else:
+            self.tree = grid.tree(self.rows)
         return self.tree.tokens(grid.candidates)
-
-MTP_TREES = {"graph-tree-recursive-7-segments": ("recursive", 7),
-             "graph-tree-recursive-15-segments": ("recursive", 15),
-             "graph-tree-parallel-15-segments": ("parallel", 15)}
-
-# The input depth is the number of draft queries. Width counts the submitted
-# tree nodes and excludes the anchor in the same way as the serial controls.
-EXTENDED_TREES = {
-    f"graph-tree-d{depth}-w{width}-segments": ("recursive", width, depth)
-    for depth in (7, 11, 15) for width in (15, 31)
-}
-TREE_SHAPES = {**{k: (*value, 7) for k, value in MTP_TREES.items()}, **EXTENDED_TREES}

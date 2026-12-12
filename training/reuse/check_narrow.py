@@ -9,7 +9,7 @@ import torch
 from .artifacts import resolve, snapshot, source, target_model
 from .decode import generate
 from .graphdraft import prepare
-from .joint import check_projections, vocabulary_groups
+from .joint import check_adapters, check_projections, search_groups, vocabulary_groups
 from .narrow import training_ids
 from .pilot import load_model, replay
 from .rivals import load_rival
@@ -27,15 +27,19 @@ class CPUVerifier(TreeQwen):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
-    root = parser.parse_args().root
+    parser.add_argument("--search", action="store_true")
+    args = parser.parse_args()
+    root = args.root
     source(root)
     torch.manual_seed(42)
     net = target_model(snapshot(root), device="cpu", disable_mmap=True)
     qwen = CPUVerifier(net, capacity=96, fixed=False)
-    qwen.vocabulary_order = training_ids(root)
+    if not args.search:
+        qwen.vocabulary_order = training_ids(root)
     prompt = torch.tensor([[17, 10, 17, 28, 19, 10, 19, 28]])
     answer, _ = generate(qwen, prompt, None, 14, set())
-    for key, policies in vocabulary_groups():
+    group = search_groups if args.search else vocabulary_groups
+    for key, policies in group():
         if key not in ("dspark", "dspine"):
             continue
         if key == "dspine":
@@ -45,10 +49,12 @@ def main():
             weights = load_model(path, key, "cpu", disable_mmap=True)
         graphs = prepare(weights, key, policies, qwen, capture=False)
         methods = {(key, p): (qwen, g) for p, g in graphs.items()}
-        checks = check_projections(methods, [("a", prompt.repeat(1, 3)), ("b", prompt)])
+        check = check_adapters if args.search else check_projections
+        checks = check(methods, [("a", prompt.repeat(1, 3)), ("b", prompt)])
         print("AUDITS", key, len(checks), flush=True)
+        traces = {}
         for p, draft in graphs.items():
-            if "vocab-" not in p:
+            if ("tree-best" if args.search else "vocab-") not in p:
                 continue
             if hasattr(draft, "generate_tree"):
                 ids, events = draft.generate_tree(qwen, prompt, len(answer), set(), audit=True)
@@ -56,7 +62,13 @@ def main():
             else:
                 ids, events = generate(qwen, prompt, draft, len(answer), set(), audit=True)
                 replay(events, ids, set(), len(answer))
-            result = draft.short.audit()
+            if args.search:
+                name = p.replace("-flex-shared", "-shared")
+                if traces.setdefault(name, events) != events:
+                    raise ValueError("Cache copy strategy changed the committed path")
+                result = {"tokens": len(ids)}
+            else:
+                result = draft.short.audit()
             print("SCORE", key, p, len(events), result, ids == answer, flush=True)
             if ids != answer:
                 raise ValueError("Committed prefix differs from greedy Qwen")

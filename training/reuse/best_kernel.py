@@ -47,7 +47,7 @@ def _search(logp, lanes, depth, mask, parents,
 def from_logp(logp, rows=15):
     if (not logp.is_cuda or not logp.is_contiguous() or logp.dtype != torch.float32
             or logp.ndim != 4 or logp.shape[2:] != (16, 16) or logp.size(0) < 1
-            or logp.size(1) not in (7, 15) or rows not in (7, 15, 31)):
+            or logp.size(1) not in (7, 11, 15) or rows not in (7, 15, 31)):
         raise ValueError("Expected a contiguous CUDA FP32 transition grid")
     n, d = logp.shape[:2]
     lane, depth, parent = torch.empty((3, n, rows), device=logp.device, dtype=torch.long).unbind(0)

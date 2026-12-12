@@ -57,8 +57,8 @@ def audit_tree(events, ids, eos, cap):
         raise AssertionError("Visible response differs from tree audit")
 
 
-def segments(rows):
-    """Represent any one-deviation acceptance by at most two contiguous ranges."""
+def contiguous_pair(rows):
+    """Return the two ranges for a simple path. A second gap requires a gather."""
     if not rows or rows[0] != 0:
         raise ValueError("Missing anchor")
     end = len(rows)
@@ -66,9 +66,19 @@ def segments(rows):
     if first == end:
         return first, first, 0
     source = rows[first]
-    if source < first or any(j != source+i for i, j in enumerate(rows[first:])):
-        raise ValueError("Expected at most one gap in the accepted path")
+    if source < first or any(b <= a for a, b in zip(rows[first:], rows[first+1:])):
+        raise ValueError("Expected increasing indices on a path")
+    if rows[-1] != source+end-first-1:
+        return None
     return first, source, end-first
+
+
+def segments(rows):
+    """The restricted path order guarantees at most one gap."""
+    pieces = contiguous_pair(rows)
+    if pieces is None:
+        raise ValueError("Expected at most one gap in the accepted path")
+    return pieces
 
 
 def copy_segments(storage, start, pieces):
@@ -203,10 +213,11 @@ class Proposal:
         b = self.base
         raw = transition_scores(stash, b.norm, cand, ids, b.head, b.tg, b.tsv, b.bias)
         scores = (raw-raw.amax(-1, keepdim=True))/stash[1][1:, None, None].clamp_min(1e-6)
-        rows = 31 if self.mode in ("tree-best31", "tree-branch31-segments") else 15
-        if self.mode in ("tree-best", "tree-best31"):
-            from .best_kernel import search
-            self.tree = search(scores[None], rows=rows)
+        mode = self.mode.removesuffix("-flex")
+        rows = 31 if mode in ("tree-best31", "tree-branch31-segments") else 15
+        if mode in ("tree-best", "tree-best31"):
+            from .best import search_tree
+            self.tree = search_tree(scores[None], rows)
         else:
             self.tree = pack(scores[None], rows=rows, **MODES[self.mode])
         if self.mode == "tree-repair":
@@ -217,6 +228,7 @@ class Proposal:
 
 MODES = {"tree-unit": {}, "tree-half": {"temperature": .5},
          "tree-double": {"alternatives": 2}, "tree-seven": {"keep": 7},
+         "tree-best-flex": {}, "tree-best31-flex": {},
          "tree-best31": {}, "tree-branch31-segments": {"alternatives": 2, "path_order": True},
          "tree-best": {}, "tree-packed": {"alternatives": 2, "path_order": True},
          "tree-repair": {}, "tree-unit-segments": {"path_order": True},
@@ -265,8 +277,11 @@ class TreeDraft(RivalDraft):
             rounds.append([k, hits, n, 0] + ([guesses, top, parents] if audit else []))
             if ids[-1] in eos or start+n+1 == end:
                 break
-            if ordered:
-                pieces = segments(chosen)
+            pieces = segments(chosen) if ordered else None
+            if self.policy.endswith("-flex-shared"):
+                # Search can take any number of turns. Only the realized path matters.
+                pieces = contiguous_pair(chosen)
+            if pieces is not None:
                 tokens[:, start+1:start+1+n] = accepted_view(best, pieces)
                 copy_segments(target.storage, start, pieces)
                 cursor.size += n

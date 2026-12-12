@@ -92,6 +92,10 @@ def require_ordered_verifier(args):
         if (not args.recipe_runs or not args.recipe_panel or not args.final_replay or not args.mtp
                 or args.compact or args.equal_weight or args.matched_extra):
             raise ValueError("Supply the paired training runs, reference panel and replay for --mtp")
+    if getattr(args, "search_sweep", False):
+        if not args.joint or args.depth_sweep or args.node_sweep or args.vocabulary or args.mtp:
+            raise ValueError("Use a separate interleaved search comparison")
+        args.segments = True
     if getattr(args, "vocabulary", False):
         if args.mtp or args.node_sweep or args.depth_sweep or not args.joint:
             raise ValueError("Use a separate paired vocabulary comparison")
@@ -139,11 +143,12 @@ def benchmark(args):
     identity["uniform_silu"] = args.uniform_silu
     if args.check_order and not args.ordered:
         raise ValueError("Use the chronological verifier for the order check")
+    long_tree = args.node_sweep or args.depth_sweep or args.search_sweep
     if args.ordered:
         from .order_check import test_attention
         identity["attention"] = "chronological"
         identity["attention_checks"] = test_attention(shared=args.segments)
-        if args.node_sweep or args.depth_sweep:
+        if long_tree:
             identity["attention_32"] = test_attention(shared=True, rows=32)
         print("Attention", identity["attention_checks"], flush=True)
     path = snapshot(args.root)
@@ -195,6 +200,10 @@ def benchmark(args):
         if args.depth_sweep:
             from .joint import depth_groups
             groups = depth_groups()
+        if args.search_sweep:
+            from .joint import search_groups
+            groups = search_groups()
+            identity["search_study"] = True
         if args.vocabulary:
             import time
             from .joint import vocabulary_groups
@@ -256,7 +265,7 @@ def benchmark(args):
         controlled.capture_tree()
         if args.segments:
             controlled.capture_tree(shared=True)
-            if args.node_sweep or args.depth_sweep:
+            if long_tree:
                 controlled.capture_tree(k=31, shared=True)
             if args.mtp:
                 controlled.capture_tree(k=7, shared=True)
@@ -275,7 +284,7 @@ def benchmark(args):
         diagnosis["branches"] = [routed_model_check(controlled, x) for _, x in warm]
         if args.segments:
             diagnosis["shared"] = [routed_model_check(controlled, x, shared=True) for _, x in warm]
-            if args.node_sweep or args.depth_sweep:
+            if long_tree:
                 diagnosis["long"] = [routed_model_check(controlled, x, shared=True, rows=32) for _, x in warm]
             if args.node_sweep:
                 from .best import audit
@@ -400,6 +409,7 @@ def main():
     ap.add_argument("--mtp", action="store_true")
     ap.add_argument("--node-sweep", action="store_true")
     ap.add_argument("--depth-sweep", action="store_true")
+    ap.add_argument("--search-sweep", action="store_true")
     ap.add_argument("--vocabulary", action="store_true")
     ap.add_argument("--segments", action="store_true")
     ap.add_argument("--ordered", action="store_true")

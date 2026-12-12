@@ -6,7 +6,7 @@ import torch
 
 from .artifacts import digest
 from .graphdraft import prepare
-from .mtp_tree import EXTENDED_TREES, MTP_TREES, TREE_SHAPES
+from .mtp_tree import BEST_TREES, EXTENDED_TREES, MTP_TREES, TREE_SHAPES
 from .pilot import append, make, run_one
 
 
@@ -42,6 +42,21 @@ def depth_groups():
         ("dflash-deepspec", ("graph-7",)),
         ("xpress", ("graph-512", "graph-full")),
         ("dspine", ("graph-15", "graph-tree-double-segments", "graph-tree-branch31-segments")),
+    ]
+
+
+def search_groups():
+    """Time the fused search with both cache paths and equal-width controls."""
+    return [
+        ("target", ("hf", "graph", "serial", "block-control")),
+        ("dspark", ("graph-7", "graph-11", "graph-15", *BEST_TREES,
+                    "graph-tree-d11-w15-segments", "graph-tree-d11-w31-segments",
+                    "graph-tree-d15-w15-segments", "graph-tree-d15-w31-segments")),
+        ("dflash-author", ("graph-15",)),
+        ("xpress", ("graph-512", "graph-full")),
+        ("dspine", ("graph-15", "graph-tree-double-segments", "graph-tree-branch31-segments",
+                    "graph-tree-best-shared", "graph-tree-best31-shared",
+                    "graph-tree-best-flex-shared", "graph-tree-best31-flex-shared")),
     ]
 
 
@@ -116,7 +131,10 @@ def check_adapters(methods, warm):
             if control_ids.shape != (1, depth) or baseline.ids.shape != (1, depth):
                 raise ValueError("Chain depth differs from the registered comparison")
             same = int((control_ids == baseline.ids).sum())
-            if (mode == "recursive" and same != depth) or block.ids.size(1) != width:
+            if mode == "best":
+                from .best import audit
+                audit(draft.refiner.tree, grid.scores.float().log_softmax(-1))
+            if (mode in ("recursive", "best") and same != depth) or block.ids.size(1) != width:
                 raise ValueError(f"Changed recursive chain or verification width: {key} {policy}")
             checks.append(dict(key=key, policy=policy, warm=j, matched=same, total=depth))
     return checks

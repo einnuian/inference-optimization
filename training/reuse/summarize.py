@@ -11,6 +11,7 @@ import random
 import statistics
 
 from ..candidate_retention import sha_file
+from .tree_shapes import TREE_SHAPES
 
 
 def read(file):
@@ -37,13 +38,17 @@ def check(row, cap):
     if row["reused"] != sum(e[3] for e in events) or row["accepted"] != sum(e[1] for e in events):
         raise ValueError("Invalid totals")
     prev = None
+    key, policy = row["key"], row["policy"]
+    tree = TREE_SHAPES.get(policy) if key == "dspark" or key.startswith("compact") else None
+    if key == "dspine" and policy in ("graph-tree-best31-shared", "graph-tree-best31-flex-shared",
+                                      "graph-tree-branch31-segments"):
+        tree = ("best", 31, 15)
     for j, (k, a, d, u) in enumerate(events):
         empty = (k == 0 and row["key"] == "dspark" and not u
                  and row["policy"].endswith(("-half", "-schedule")))
-        wide = (row["key"] == "dspine" and row["policy"] in
-                ("graph-tree-best31-shared", "graph-tree-branch31-segments"))
-        valid = k == 31 and not u if wide else empty or 1 <= k <= 15
-        if not (valid and 0 <= a <= min(k, 15) and 1 <= d <= min(k, 15)+1 and d-a in (0, 1)
+        valid = k == tree[1] and not u if tree else empty or 1 <= k <= 15
+        depth = min(k, tree[2]) if tree else min(k, 15)
+        if not (valid and 0 <= a <= depth and 1 <= d <= depth+1 and d-a in (0, 1)
                 and u in (0, 1) and (a < d or j == len(events)-1)):
             raise ValueError("Invalid accepted prefix")
         if u and (prev is None or prev[3] or k != prev[0]-prev[2] or row["policy"] == "fresh"):
