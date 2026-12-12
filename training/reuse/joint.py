@@ -10,6 +10,19 @@ from .mtp_tree import MTP_TREES
 from .pilot import append, make, run_one
 
 
+def node_groups():
+    return [
+        ("target", ("hf", "graph", "serial", "block-control")),
+        ("dspark", ("graph-7", "graph-11")),
+        ("dflash-author", ("graph-15",)),
+        ("xpress", ("graph-512", "graph-full")),
+        ("dspine", ("graph-15", "graph-tree-chain-shared", "graph-tree-best-shared",
+                    "graph-tree-double-shared", "graph-tree-packed-shared",
+                    "graph-tree-double-segments", "graph-tree-best31-shared",
+                    "graph-tree-branch31-segments")),
+    ]
+
+
 def mtp_groups():
     return [
         ("target", ("hf", "graph", "serial", "block-control")),

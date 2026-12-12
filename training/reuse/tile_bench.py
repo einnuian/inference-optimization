@@ -18,11 +18,11 @@ from .static import ancestry
 
 def tiles(start, end, capacity):
     """CPU launch model of the shared kernel, one group of key and value heads."""
-    if len(end) != 16 or start != end[0] or not 0 <= start <= capacity-16 or capacity % 64:
+    if len(end) not in (8, 16, 32) or start != end[0] or not 0 <= start <= capacity-len(end) or capacity % 64:
         raise ValueError("Expected a valid tree at a tile-aligned capacity")
     full = capacity//64
     for task in range(full+8):
-        for unit in range(4):
+        for unit in range(len(end)//4):
             if task < full:
                 if task < start//64:
                     for i in range(4):

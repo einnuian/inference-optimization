@@ -88,6 +88,10 @@ def compare_methods(folder, methods):
 
 def require_ordered_verifier(args):
     """All comparisons of block widths use the tested, row-invariant operations."""
+    if getattr(args, "node_sweep", False):
+        if args.mtp or not args.joint:
+            raise ValueError("The verification width sweep needs its own interleaved run")
+        args.segments = True
     if getattr(args, "mtp", False):
         if not args.compact or not args.joint:
             raise ValueError("Compare both seven-slot drafters with interleaved timing")
@@ -127,6 +131,8 @@ def benchmark(args):
         from .order_check import test_attention
         identity["attention"] = "chronological"
         identity["attention_checks"] = test_attention(shared=args.segments)
+        if args.node_sweep:
+            identity["attention_32"] = test_attention(shared=True, rows=32)
         print("Attention", identity["attention_checks"], flush=True)
     path = snapshot(args.root)
     warm, cases = panel(path, args.count, args.cap)
@@ -164,7 +170,7 @@ def benchmark(args):
                   ("dspine", ("fresh", "graph-15", "graph-tree-chain", "graph-tree-unit",
                               "graph-tree-half", "graph-tree-double"))]
     if args.joint:
-        from .joint import joint_groups, mtp_groups, register, segment_groups, time_joint
+        from .joint import joint_groups, mtp_groups, node_groups, register, segment_groups, time_joint
         from .mtp_tree import MTP_TREES
         from .peers import catalog
         if not (args.ordered and args.uniform_norm and args.check_order):
@@ -172,6 +178,9 @@ def benchmark(args):
         groups = segment_groups() if args.segments else joint_groups()
         if args.mtp:
             groups = mtp_groups()
+        if args.node_sweep:
+            groups = node_groups()
+        identity["node_study"] = args.node_sweep
         identity["segment_study"] = args.segments
         identity["mtp_study"] = args.mtp
         identity.update(peer_sources=catalog()["sources"], interleaved=True)
@@ -215,6 +224,8 @@ def benchmark(args):
         controlled.capture_tree()
         if args.segments:
             controlled.capture_tree(shared=True)
+            if args.node_sweep:
+                controlled.capture_tree(k=31, shared=True)
             if args.mtp:
                 controlled.capture_tree(k=7, shared=True)
     widths = [*range(1, 9), 12, 16] if args.wide or args.rivals or args.trees or args.record_drafts or args.joint else range(1, 9)
@@ -232,6 +243,18 @@ def benchmark(args):
         diagnosis["branches"] = [routed_model_check(controlled, x) for _, x in warm]
         if args.segments:
             diagnosis["shared"] = [routed_model_check(controlled, x, shared=True) for _, x in warm]
+            if args.node_sweep:
+                from .best import audit
+                from .best_kernel import from_logp
+                from .profile_tree import profile
+                sample = torch.randn((12, 15, 16, 16), device="cuda")
+                sample[0] = 0
+                sample[1] = sample[1].round()
+                logp = sample.log_softmax(-1)
+                for k in (15, 31):
+                    audit(from_logp(logp, k), logp)
+                diagnosis["long"] = [routed_model_check(controlled, x, shared=True, rows=32) for _, x in warm]
+                diagnosis["profile"] = profile(controlled, warm[0][1])
             if args.mtp:
                 diagnosis["short"] = [routed_model_check(controlled, x, shared=True, rows=8) for _, x in warm]
     if args.lengths:
@@ -337,6 +360,7 @@ def main():
     study.add_argument("--record-drafts", action="store_true")
     study.add_argument("--joint", action="store_true")
     ap.add_argument("--mtp", action="store_true")
+    ap.add_argument("--node-sweep", action="store_true")
     ap.add_argument("--segments", action="store_true")
     ap.add_argument("--ordered", action="store_true")
     ap.add_argument("--check-order", action="store_true")

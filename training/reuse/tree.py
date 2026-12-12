@@ -96,7 +96,7 @@ class TreeQwen(StaticQwen):
         kv = self.bank[0][0]
         self.storage = kv.new_zeros((len(self.bank), 2, *kv.shape))
         self.bank = {i: tuple(row.unbind(0)) for i, row in enumerate(self.storage.unbind(0))}
-        self.tree_graph = self.shared_graph = self.short_graph = None
+        self.tree_graph = self.shared_graph = self.short_graph = self.long_graph = None
         self.captured_options = None
 
     def tree_step(self, ids, physical, depth, ancestors, *, shared=False):
@@ -108,10 +108,17 @@ class TreeQwen(StaticQwen):
         mask.index_copy_(1, physical, view)
         return self.step(ids, position, layout=(physical, mask), shared=shared)
 
+    def routed_graph(self, nodes):
+        if nodes == 7:
+            return self.short_graph
+        if nodes == 31:
+            return self.long_graph
+        return self.shared_graph
+
     @torch.inference_mode()
     def capture_tree(self, k=15, *, shared=False):
-        current = (self.short_graph if k == 7 else self.shared_graph) if shared else self.tree_graph
-        if (not self.all_pos.is_cuda or current is not None or k not in ((7, 15) if shared else (15,))
+        current = self.routed_graph(k) if shared else self.tree_graph
+        if (not self.all_pos.is_cuda or current is not None or k not in ((7, 15, 31) if shared else (15,))
                 or (shared and not self.ordered)
                 or self.captured_options not in (None, (self.ordered, self.uniform_norm, self.uniform_silu))):
             raise ValueError("Expected a supported tree width with consistent verifier settings")
@@ -130,6 +137,8 @@ class TreeQwen(StaticQwen):
                 out = self.tree_step(ids, physical, depth, visible, shared=shared)
             if shared and k == 7:
                 self.short_graph = (graph, ids, physical, depth, visible, out)
+            elif shared and k == 31:
+                self.long_graph = (graph, ids, physical, depth, visible, out)
             elif shared:
                 self.shared_graph = (graph, ids, physical, depth, visible, out)
             else:
@@ -140,11 +149,11 @@ class TreeQwen(StaticQwen):
     def verify_tree(self, ids, tree, cache, *, shared=False):
         start = cache.get_seq_length()
         k = ids.size(1)
-        if (start < 1 or start+k > self.capacity or not 1 < k <= 16 or ids.shape != (1, k)
+        if (start < 1 or start+k > self.capacity or not 1 < k <= 32 or ids.shape != (1, k)
                 or tree.depth.shape != (1, k-1) or tree.visible.shape != (1, k-1, k-1)):
             raise ValueError("Invalid packed block geometry")
         physical = self.all_pos[start:start+k]
-        graph_data = (self.short_graph if k == 8 else self.shared_graph) if shared else self.tree_graph
+        graph_data = self.routed_graph(k-1) if shared else self.tree_graph
         if graph_data is None:
             if shared:
                 raise ValueError("Missing shared-history graph")
@@ -190,11 +199,12 @@ class Proposal:
             cand = scores.argsort(dim=-1, descending=True, stable=True)[:, :16].sort(-1).values
         raw = transition_scores(stash, b.norm, cand, ids, b.head, b.tg, b.tsv, b.bias)
         scores = (raw-raw.amax(-1, keepdim=True))/stash[1][1:, None, None].clamp_min(1e-6)
-        if self.mode == "tree-best":
+        rows = 31 if self.mode in ("tree-best31", "tree-branch31-segments") else 15
+        if self.mode in ("tree-best", "tree-best31"):
             from .best_kernel import search
-            self.tree = search(scores[None], rows=15)
+            self.tree = search(scores[None], rows=rows)
         else:
-            self.tree = pack(scores[None], rows=15, **MODES[self.mode])
+            self.tree = pack(scores[None], rows=rows, **MODES[self.mode])
         if self.mode == "tree-repair":
             from .frontier import refine
             self.tree = refine(self.tree, scores[None])
@@ -203,6 +213,7 @@ class Proposal:
 
 MODES = {"tree-unit": {}, "tree-half": {"temperature": .5},
          "tree-double": {"alternatives": 2}, "tree-seven": {"keep": 7},
+         "tree-best31": {}, "tree-branch31-segments": {"alternatives": 2, "path_order": True},
          "tree-best": {}, "tree-packed": {"alternatives": 2, "path_order": True},
          "tree-repair": {}, "tree-unit-segments": {"path_order": True},
          "tree-double-segments": {"alternatives": 2, "path_order": True}}

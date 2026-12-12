@@ -19,7 +19,7 @@ def _partial(q, k, v, position, route, output, maximum, mass,
     d = tl.arange(0, 128)
     lane = tl.arange(0, 16)
     if shared:
-        # The common past ends on an absolute tile boundary. A 16-row
+        # The common past ends on an absolute tile boundary. A 32-row
         # proposal can then touch at most two tiles with routed keys.
         task = tile
         full = capacity//64
@@ -90,7 +90,7 @@ def _combine(position, partial, maximum, mass, out, splits: tl.constexpr, padded
 def chronological(query, key, value, position, route=None, *, shared=False):
     b, h, n, width = query.shape
     cap = key.shape[-2]
-    if (b != 1 or h != 32 or not 1 <= n <= 16 or width != 128 or cap % 64
+    if (b != 1 or h != 32 or not 1 <= n <= 32 or width != 128 or cap % 64
             or key.shape != (1, 8, cap, 128) or key.shape != value.shape
             or not key.is_contiguous() or not value.is_contiguous()
             or any(t.dtype != torch.bfloat16 for t in (query, key, value))
@@ -105,8 +105,8 @@ def chronological(query, key, value, position, route=None, *, shared=False):
     output = maximum.new_empty((n*32, splits, 128))
     y = torch.empty_like(x)
     routed = route is not None
-    if shared and (not routed or n not in (8, 16)):
-        raise ValueError("Use shared tiles with a packed 8- or 16-row tree")
+    if shared and (not routed or n not in (8, 16, 32)):
+        raise ValueError("Use shared tiles with a packed 8-, 16- or 32-row tree")
     grid = (splits+8, 8, n//4) if shared else (splits, 8, n if routed else triton.cdiv(n, 4))
     _partial[grid](x, key, value, position, route if routed else position, output, maximum, mass,
                    n, cap, routed, shared, num_warps=4, num_stages=2, enable_fp_fusion=False)

@@ -126,6 +126,10 @@ class TestHF(unittest.TestCase):
 class TestRoutes(unittest.TestCase):
     @torch.inference_mode()
     def test_siblings_and_compaction(self):
+        for width in (8, 16, 32):
+            self.check_tree(width)
+
+    def check_tree(self, width):
         from training.reuse.tree import TreeQwen
         from training.reuse.fork import pack
         torch.manual_seed(1)
@@ -137,8 +141,8 @@ class TestRoutes(unittest.TestCase):
         routed.step(prompt, torch.arange(4))
         cur.size = 4
         scores = torch.randn(1, 6, 4, 4)
-        tree = pack(scores, 15)
-        ids = torch.randint(0, 40, (1, 16))
+        tree = pack(scores, width-1, alternatives=2)
+        ids = torch.randint(0, 40, (1, width))
         y = routed.verify_tree(ids, tree, cur)
         paths = [[0]]
         for i, parent in enumerate(tree.parent[0].tolist(), 1):

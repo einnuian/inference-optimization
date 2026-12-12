@@ -22,7 +22,7 @@ def main():
                    output="*fp32", maximum="*fp32", mass="*fp32")
         for n, routed, shared in [(1, False, False), (8, False, False), (12, False, False),
                                   (16, False, False), (16, True, False), (8, True, True),
-                                  (16, True, True)]:
+                                  (16, True, True), (32, True, False), (32, True, True)]:
             check(arch, _partial, sig, dict(rows=n, capacity=1536, routed=routed, shared=shared), 4, 2)
         for steps, rows in [(7, 7), (7, 15), (15, 15), (15, 31)]:
             check(arch, _search, dict(logp="*fp32", lanes="*i64", depth="*i64",

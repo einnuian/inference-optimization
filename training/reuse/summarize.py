@@ -40,7 +40,10 @@ def check(row, cap):
     for j, (k, a, d, u) in enumerate(events):
         empty = (k == 0 and row["key"] == "dspark" and not u
                  and row["policy"].endswith(("-half", "-schedule")))
-        if not ((empty or 1 <= k <= 15) and 0 <= a <= k and 1 <= d <= k+1 and d-a in (0, 1)
+        wide = (row["key"] == "dspine" and row["policy"] in
+                ("graph-tree-best31-shared", "graph-tree-branch31-segments"))
+        valid = k == 31 and not u if wide else empty or 1 <= k <= 15
+        if not (valid and 0 <= a <= min(k, 15) and 1 <= d <= min(k, 15)+1 and d-a in (0, 1)
                 and u in (0, 1) and (a < d or j == len(events)-1)):
             raise ValueError("Invalid accepted prefix")
         if u and (prev is None or prev[3] or k != prev[0]-prev[2] or row["policy"] == "fresh"):
