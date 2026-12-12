@@ -174,7 +174,7 @@ Sixteen of the 64 recorded windows differ from greedy Qwen in at least one prede
 
 ## How much time can the extra branches take?
 
-The [first ten responses](depth-14373438.csv) and [twenty additional responses](depth-14373439.csv) cover 3,117 starting positions. Each proposal follows its own route through the same answer. The extended mask leaves the original seven positions unchanged at every start. The recursive tree scores the two strongest alternatives to the leading token at each possible point of departure. A branch follows the most likely successor after its first departure. Each row below reports total verification rounds.
+The [first ten responses](depth-14373438.csv) and [twenty additional responses](depth-14373439.csv) cover 3,117 starting positions. Each proposal follows its own route through the same answer. The recursive tree scores the two strongest alternatives to the leading token at each possible point of departure. A branch follows the most likely successor after its first departure. Each row below reports total verification rounds.
 
 | Drafter and depth | Chain | 15 nodes | 31 nodes |
 | --- | ---: | ---: | ---: |
@@ -188,6 +188,27 @@ At depth 11, a 15-node tree saved rounds on 19 prompts and tied on 11. With equa
 The [width simulation](adaptive-14373488.csv) charges 100 units for a 15-node round and 100 plus the listed overhead for a 31-node round. We compare a fixed width with three decisions based on the extra probability mass covered by the larger tree. The first uses the current grid. The second uses the previous grid. The third starts the old grid again from the token Qwen just emitted. When the corrected token is absent or fewer than six old slots remain, the third rule uses the previous estimate. Both delayed rules use 15 nodes in the first round.
 
 At an assumed 10% overhead, the corrected rule costs 1.37% more than the better fixed width for DSpine. The increase for DSpark at depth 11 is 1.87%. A calculation with access to the entire future answer could save 8.19% and 5.72%, respectively. That calculation gives a lower bound on replay cost. The simulation excludes the time needed to make the decision.
+
+### How often the first seven guesses change
+
+The [agreement counts](core-agreement.csv) answer two questions. Within each depth the recursive candidate table reproduces the dense chain at all 3,117 starts. Across depths, eleven positions reproduce the original seven guesses at 3,051 starts. Fifteen positions reproduce them at 3,060. The changes affect 21 and 20 of the 30 prompts, respectively. The attention pattern for the first seven queries stays fixed. The arithmetic can still differ when we change the number of rows.
+
+We used the [recorded advances](advances-14370998.csv) from job 14370998 to separate the two effects. Each advance counts the matching guesses plus a correction or bonus token, up to the end of the answer. We hold the fifteen-position predictions fixed and stop after seven, eleven or fifteen guesses. Each policy starts its next round at the position it reached.
+
+| First ten answers | Checks |
+| --- | ---: |
+| Original seven-position model | 224 |
+| First seven of fifteen guesses | 223 |
+| First eleven of fifteen guesses | 203 |
+| All fifteen guesses | **198** |
+
+At seven guesses the number of tokens returned changed at eight of 1,064 possible starts. The original route visited three of those starts. The [per-prompt counts](length-effect.csv) show a net saving of one check from changed predictions and 25 from letting the draft continue. A separate eleven-position forward pass on the same ten answers took 204 checks. These CPU replays use a different reference from the fixed-order GPU timing study.
+
+### Choosing a length each round
+
+The [length simulation](length-switch.csv) uses the same fifteen-position scores for all three lengths. A seven-position round costs 100 units. Each extra group of four guesses adds the amount in the first column. The rule starts at eleven. If the last round returned at least eight tokens, it uses fifteen next. If it returned at most three, the rule uses seven. Otherwise it uses eleven.
+
+With three extra units per group, the best fixed length costs 20,909 units. The rule based on the previous round costs 20,816 units, a reduction of 0.44%. At equal costs the same rule adds 2.53%. The calculation gives the decision itself zero cost. A backward search with the entire future answer available could reduce 20,909 to 19,529 units. That result gives an upper bound on the saving in this simulation.
 
 ## How often can we rule out the rest of the vocabulary?
 
