@@ -47,10 +47,11 @@ def load_rival(root, key, target, device="cuda"):
     model.rotary_emb = Qwen3RotaryEmbedding(cfg)
     state = load((path/"model.safetensors").read_bytes())
     base = {k: state.pop(k) for k in model.state_dict()}
-    if (len(base) != 57 or any(v.dtype != torch.bfloat16 for v in base.values())
+    if (set(k for k in base if not k.startswith("layers.")) != {"fc.weight", "hidden_norm.weight", "norm.weight"}
+            or len(model.layers) != 5 or any(v.dtype != torch.bfloat16 for v in base.values())
             or model.target_layer_ids != [1, 9, 17, 25, 33]
             or model.mask_token_id != 151669 or model.block_size != 16):
-        raise ValueError("Unexpected Qwen draft weights")
+        raise ValueError(f"Unexpected Qwen draft weights: {len(base)} {model.target_layer_ids} {model.mask_token_id}")
     model.load_state_dict(base, strict=True, assign=True)
     model.eval().requires_grad_(False).to(device)
     if key == "xpress":
