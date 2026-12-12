@@ -1,0 +1,30 @@
+{
+  "id": "wingchiuloong/OpenPerfectBlend-Qwen3-8B-Regen",
+  "revision": "6374900dd1eaa1d3cf36ac353e1cff8e87d712df",
+  "files": {
+    "data-00000-of-00006.parquet": {
+      "size": 975445849,
+      "sha256": "4230871ab713e2da39419262cf44c67ec2f8b8b4477d9bae9afac0a2d9d6bbb5"
+    },
+    "data-00001-of-00006.parquet": {
+      "size": 980845372,
+      "sha256": "5fb494ec575862838a8e80d38d6591491fe221f5d07c8d46babf184b47f8b4d0"
+    },
+    "data-00002-of-00006.parquet": {
+      "size": 984288779,
+      "sha256": "117b707dc5e62601c216b0e5f49dbee170ae87f27081282bc1acaf2f64d004a8"
+    },
+    "data-00003-of-00006.parquet": {
+      "size": 991212144,
+      "sha256": "8fad70c592b48fb3bd91d8979a8b1d2a70f5bed49bd24a2f3232ded1c5c0adbe"
+    },
+    "data-00004-of-00006.parquet": {
+      "size": 996026710,
+      "sha256": "f70c883d4029f5b0b71d34329fa247102341a3400050fb37405afacff38c2736"
+    },
+    "data-00005-of-00006.parquet": {
+      "size": 1003073773,
+      "sha256": "8d3cd80f183b1cc0ced527fbaad4c5b2bee38c7da3cbe8e701a2974553ee16fe"
+    }
+  }
+}
