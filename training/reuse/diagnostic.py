@@ -135,7 +135,20 @@ def read_compact(path):
         raise ValueError("Incompatible compact model")
     model = Compact()
     model.load_state_dict(payload["model"], strict=True)
-    name = spec["mode"] + "-" + str(payload["best"]["step"])
+    name = spec["mode"]
+    if "intervention" in spec:
+        from .extra import PUBLIC_SHA, STATE_SHA
+        info = spec["intervention"]
+        if info["initial"] != STATE_SHA or info["pool"] != PUBLIC_SHA or name != "prefix":
+            raise ValueError("Unrecognized training intervention")
+        name = "extra"
+    if "progress" in payload:
+        step = payload["progress"]["step"]
+        if step != spec["steps"] or step != payload["progress"]["validated"]:
+            raise ValueError("Require final validated weights for an optimizer checkpoint")
+    else:
+        step = payload["best"]["step"]
+    name += "-" + str(step)
     return name, model.bfloat16().eval().requires_grad_(False), sha_file(path)
 
 

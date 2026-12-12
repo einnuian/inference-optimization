@@ -35,6 +35,7 @@ class ExtraRows:
                 or m["tokenizer_revision"] != TARGET or m["retained"] != 55936):
             raise ValueError("Public answer receipt changed")
         self.offsets, self.groups, self.sources = [], set(), []
+        self.lengths = []
         tokens = 0
         with self.path.open("rb") as f:
             while True:
@@ -49,6 +50,7 @@ class ExtraRows:
                 self.offsets.append(offset)
                 self.groups.add(g)
                 self.sources.append(r["source"])
+                self.lengths.append(len(r["completion_ids"]))
                 tokens += len(r["completion_ids"])
         if len(self) != m["retained"] or tokens != m["completion_tokens"] or Counter(self.sources) != m["sources"]:
             raise ValueError("Public counts changed")
