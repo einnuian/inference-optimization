@@ -1,0 +1,133 @@
+"""Time all candidates interleaved on a single card under the same verifier."""
+from __future__ import annotations
+
+import random
+import torch
+
+from .artifacts import digest
+from .graphdraft import prepare
+from .mtp_tree import MTP_TREES
+from .pilot import append, make, run_one
+
+
+def node_groups():
+    return [
+        ("target", ("hf", "graph", "serial", "block-control")),
+        ("dspark", ("graph-7", "graph-11")),
+        ("dflash-author", ("graph-15",)),
+        ("xpress", ("graph-512", "graph-full")),
+        ("dspine", ("graph-15", "graph-tree-chain-shared", "graph-tree-best-shared",
+                    "graph-tree-double-shared", "graph-tree-packed-shared",
+                    "graph-tree-double-segments", "graph-tree-best31-shared",
+                    "graph-tree-branch31-segments")),
+    ]
+
+
+def mtp_groups():
+    return [
+        ("target", ("hf", "graph", "serial", "block-control")),
+        ("dspark", ("graph-7", "graph-11", *MTP_TREES)),
+        ("dflash-author", ("graph-15",)),
+        ("dflash-deepspec", ("graph-7",)),
+        ("xpress", ("graph-512", "graph-full")),
+        ("dspine", ("graph-15", "graph-tree-double-segments")),
+    ]
+
+
+def check_adapters(methods, warm):
+    """Test the dense, recursive and provisional heads on the same real prefill."""
+    checks = []
+    for (key, policy), (target, draft) in methods.items():
+        if policy not in MTP_TREES:
+            continue
+        model, control = methods[key, "graph-7"]
+        if model is not target or control.model is not draft.model:
+            raise ValueError("The chain and tree use different weights")
+        for j, (_, prompt) in enumerate(warm):
+            n = prompt.size(1)
+            pos = target.all_pos[None]
+            out = target(prompt, pos[:, :n], target.make_cache(), True, True, logits_to_keep=1)
+            tokens = torch.cat([prompt, out.logits[:, -1].argmax(-1, keepdim=True)], 1)
+            for item in [control, draft]:
+                item.begin(tokens, out, pos, n)
+            baseline, _ = control.propose(tokens, n)
+            block, _ = draft.propose(tokens, n)
+            grid = draft.refiner.grid
+            if (not torch.equal(block.ids, draft.refiner.tree.tokens(grid.candidates))
+                    or not torch.isfinite(grid.scores).all()
+                    or not (grid.candidates.diff(dim=-1) > 0).all()):
+                raise ValueError("Invalid transition table or tree packing")
+            control_ids = grid.chain()
+            mode, width = MTP_TREES[policy]
+            same = int((control_ids == baseline.ids).sum())
+            if (mode == "recursive" and same != 7) or block.ids.size(1) != width:
+                raise ValueError(f"Changed recursive chain or verification width: {key} {policy}")
+            checks.append(dict(key=key, policy=policy, warm=j, matched=same, total=7))
+    return checks
+
+
+def segment_groups():
+    return [
+        ("target", ("hf", "graph", "serial", "block-control")),
+        ("dspark", ("graph-7", "graph-11")),
+        ("dflash-author", ("graph-15",)),
+        ("dflash-deepspec", ("graph-7",)),
+        ("xpress", ("graph-512", "graph-full")),
+        ("dspine", ("graph-15", "graph-tree-chain", "graph-tree-double",
+                    "graph-tree-double-shared", "graph-tree-double-segments",
+                    "graph-tree-unit-segments", "graph-tree-repair-shared")),
+    ]
+
+
+def joint_groups():
+    return [
+        ("target", ("hf", "graph", "serial", "block-control")),
+        ("dspark", ("fresh", "graph-7", "graph-11", "graph-15", "graph-open")),
+        ("dflash-author", ("fresh", "graph-15")),
+        ("dflash-deepspec", ("fresh", "graph-7")),
+        ("xpress", ("fresh", "graph-512", "graph-full")),
+        ("dspine", ("fresh", "graph-15", "graph-tree-chain", "graph-tree-unit",
+                    "graph-tree-double")),
+    ]
+
+
+def order_for(methods, label, repeat):
+    """Paired repeats put each method at complementary offsets in the request order."""
+    names = list(methods)
+    if len(set(names)) != len(names):
+        raise ValueError("Duplicate methods")
+    random.Random(20261212+int(digest(label)[:8], 16)+repeat//2).shuffle(names)
+    return names[::-1] if repeat % 2 else names
+
+
+def register(methods, target, key, policies, model=None):
+    recorded = prepare(model, key, policies, target)
+    for p in policies:
+        if (key, p) in methods:
+            raise ValueError("Duplicate runtime")
+        draft = recorded[p] if p in recorded else make(model, key, p, target)
+        methods[key, p] = target, draft
+    print("READY", key, policies, torch.cuda.memory_allocated(), flush=True)
+
+
+def time_joint(args, methods, cases, warm, eos, timed, checks):
+    """Retain the revisions and every graph across repeats. Count prefill on each call."""
+    adapter_checks = check_adapters(methods, warm)
+    if adapter_checks:
+        print("ADAPTERS", adapter_checks, flush=True)
+    for (key, p), (target, draft) in methods.items():
+        for label, prompt in warm:
+            out = run_one(target, draft, p, prompt, min(40, args.cap), eos, True)
+            append(checks, dict(key=key, policy=p, prompt=label, **out))
+    torch.cuda.reset_peak_memory_stats()
+    for repeat in range(args.repeats):
+        panel = reversed(cases) if repeat % 2 else cases
+        for i, (label, prompt) in enumerate(panel, 1):
+            for j, (key, p) in enumerate(order_for(methods, label, repeat)):
+                target, draft = methods[key, p]
+                r = run_one(target, draft, p, prompt, args.cap, eos)
+                append(timed, dict(key=key, policy=p, prompt=label, repeat=repeat, order=j,
+                                   prompt_tokens=prompt.size(1), **r))
+            print("PAIRED", repeat, i, "of", len(cases), flush=True)
+    return dict(joint_peak_bytes=torch.cuda.max_memory_allocated(), interleaved=True,
+                adapter_checks=adapter_checks)

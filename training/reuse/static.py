@@ -42,12 +42,18 @@ def rotate(x, cos, sin):
     return x*cos + torch.cat([-b, a], -1)*sin
 
 
+def ancestry(slots, visible):
+    """A parent precedes its children. Sorting visible slots restores path order."""
+    ids = visible.index_select(1, slots)
+    return torch.where(ids, slots[None], visible.size(1)).sort(-1).values
+
+
 class StaticQwen:
     """Batch-one decoder for dense full-attention Qwen3. Calls must be serialized."""
 
     make_cache = Cursor
 
-    def __init__(self, target, capacity=1536, fixed=True):
+    def __init__(self, target, capacity=1536, fixed=True, *, ordered=False):
         c = target.config
         if (target.training or c.model_type != "qwen3" or c.attention_bias
                 or c.hidden_act != "silu" or c.num_hidden_layers != len(target.model.layers)
@@ -60,6 +66,9 @@ class StaticQwen:
         self.width = c.head_dim
         self.capacity = capacity
         self.fixed = fixed
+        self.ordered = ordered
+        self.uniform_norm = False
+        self.uniform_silu = False
         self.heads = c.num_attention_heads
         sample = target.get_input_embeddings().weight
         self.all_pos = torch.arange(capacity, dtype=torch.long, device=sample.device)
@@ -97,32 +106,62 @@ class StaticQwen:
         cache.size = n
         return SimpleNamespace(logits=out.logits, hidden_states=out.hidden_states)
 
-    def step(self, ids, positions):
+    def step(self, ids, positions, *, layout=None, observe=None, shared=False):
         target = self.original.model
         linear = self.linear
+        if self.uniform_norm:
+            from .pointwise import rms
+        else:
+            def rms(x, module):
+                return module(x)
+        if self.uniform_silu:
+            from .pointwise import activated
         x = target.embed_tokens(ids)
         n = ids.size(1)
         states = [x]
         cos, sin = (x.index_select(2, positions) for x in self.pos)
-        visible = self.all_pos[None] <= positions[:, None]
+        if layout is None:
+            slots = positions
+            visible = self.all_pos[None] <= positions[:, None]
+        else:
+            slots, visible = layout
+        if self.ordered:
+            from .ordered import chronological
+            path = None if layout is None else ancestry(slots, visible)
         for i, layer in enumerate(target.layers):
             a, m = layer.self_attn, layer.mlp
-            norm = layer.input_layernorm(x)
+            norm = rms(x, layer.input_layernorm)
             def project(proj):
                 return linear(norm, proj).view(1, n, -1, self.width)
-            q = a.q_norm(project(a.q_proj)).transpose(1, 2)
-            k = a.k_norm(project(a.k_proj)).transpose(1, 2)
+            qp, kp = project(a.q_proj), project(a.k_proj)
+            qn, kn = rms(qp, a.q_norm), rms(kp, a.k_norm)
+            q = qn.transpose(1, 2)
+            k = kn.transpose(1, 2)
             v = project(a.v_proj).transpose(1, 2)
             key, value = self.bank[i]
-            key.index_copy_(2, positions, rotate(k, cos, sin))
-            value.index_copy_(2, positions, v)
-            y = attention(rotate(q, cos, sin), key, value, visible).view(1, n, -1)
-            x = x + linear(y, a.o_proj)
-            z = layer.post_attention_layernorm(x)
-            y = m.act_fn(linear(z, m.gate_proj)) * linear(z, m.up_proj)
+            k = rotate(k, cos, sin)
+            key.index_copy_(2, slots, k)
+            value.index_copy_(2, slots, v)
+            q = rotate(q, cos, sin)
+            if observe is not None:
+                observe(i, norm=norm, query=qp, key=kp, query_norm=qn, key_norm=kn,
+                        value=v.transpose(1, 2), query_rope=q.transpose(1, 2), key_rope=k.transpose(1, 2))
+            if self.ordered:
+                y = chronological(q, key, value, positions, path, shared=shared)
+            else:
+                y = attention(q, key, value, visible)
+            hidden = y.view(1, n, -1)
+            x = x + linear(hidden, a.o_proj)
+            z = rms(x, layer.post_attention_layernorm)
+            gate, up = linear(z, m.gate_proj), linear(z, m.up_proj)
+            y = activated(gate, up) if self.uniform_silu else m.act_fn(gate) * up
+            if observe is not None:
+                observe(i, attention=hidden, residual=x, post_norm=z, gate=gate, up=up, product=y)
             x = x + linear(y, m.down_proj)
+            if observe is not None:
+                observe(i, result=x)
             states.append(x)
-        states[-1] = target.norm(x)
+        states[-1] = rms(x, target.norm)
         return SimpleNamespace(logits=linear(states[-1], self.get_output_embeddings()),
                                hidden_states=tuple(states))
 

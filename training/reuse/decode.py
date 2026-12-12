@@ -178,7 +178,7 @@ def generate(target, prefix, draft, cap, eos, *, audit=False, shape_control=0):
         else:
             block, reused = draft.propose(tokens, start)
             k = block.ids.size(1)
-            if not 1 <= k <= 15:
+            if not 0 <= k <= 15 or (k == 0 and not getattr(draft, "allow_empty", False)):
                 raise ValueError("Unexpected proposal width")
             stop = start + k + 1
             tokens[:, start+1:stop] = block.ids

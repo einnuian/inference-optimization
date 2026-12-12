@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "sources": {
+    "xpress": {
+      "github": "Supercomputing-System-AI-Lab/xPress",
+      "revision": "4718c90b5885dbdf83048c045431f47a834b4251"
+    },
+    "dspine": {
+      "github": "Tencent/DSpine",
+      "revision": "75cade7ab0307fc2daac8eda95337705226b217e"
+    }
+  },
+  "models": {
+    "xpress": {
+      "id": "UIUC-SSAIL/Qwen3-8B-XPress-b16",
+      "revision": "278146509737924005a8e15d64787a32b27bb7ad",
+      "architecture": "Qwen3XPressModel",
+      "source": "xpress",
+      "target": "Qwen/Qwen3-8B",
+      "files": {
+        "config.json": {
+          "size": 1254,
+          "git_blob_sha1": "f007de1cc866541fe7db168ecc9efe1df9dace1c",
+          "sha256": "1d380d912bde24a459ac611a877037e803fae458679b09c10590cbd91e3be877"
+        },
+        "model.safetensors": {
+          "size": 2258347496,
+          "sha256": "f273f64a25b5cbf85aba98104b6e7685ac50095c7be0311f2d4b20b11929b584"
+        }
+      }
+    },
+    "dspine": {
+      "id": "tencent/Qwen3-8B-DSpine-b16",
+      "revision": "3b1e69d0354f9281fd6d9e3ca0cbf39c8185db63",
+      "architecture": "DSpineDraftModel",
+      "source": "dspine",
+      "target": "Qwen/Qwen3-8B",
+      "files": {
+        "config.json": {
+          "size": 2127,
+          "git_blob_sha1": "d6828659ea15ca5d1c84e2c7573e49da07cddb0f",
+          "sha256": "77b77b060cdacd740e1b719c1154cf3dc5a719d070a0fd13c58469c623254286"
+        },
+        "model.safetensors": {
+          "size": 2475535344,
+          "sha256": "76414e36946fc8bf4b7875c1b0152b3a360830c9c4286872348cdd912623fd0f"
+        }
+      }
+    }
+  }
+}

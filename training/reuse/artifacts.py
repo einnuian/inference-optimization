@@ -100,7 +100,7 @@ def target_model(path, device="cuda", **kwargs):
         trust_remote_code=False, **kwargs).to(device).eval().requires_grad_(False)
 
 
-def panel(path, count, cap):
+def panel(path, count, cap, *, device="cuda"):
     from transformers import AutoTokenizer
     if sha_file(PANEL) != PANEL_SHA:
         raise ValueError("Development prompts have changed")
@@ -115,5 +115,5 @@ def panel(path, count, cap):
                                            add_generation_prompt=True, enable_thinking=False))
         if len(ids) == 0 or len(ids) + cap + 16 > 8192:
             raise ValueError(f"Unexpected length for {row['id']}")
-        return row["id"], torch.tensor([ids], dtype=torch.long, device="cuda")
+        return row["id"], torch.tensor([ids], dtype=torch.long, device=device)
     return list(map(encode, rows[-2:])), list(map(encode, dev))

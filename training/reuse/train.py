@@ -129,7 +129,7 @@ def persist(path, signature, progress, model, optimizer):
     atomic_save(path, state)
 
 
-def train(args, target, train, valid, identity):
+def train(args, target, train, valid, identity, *, intervention=None):
     torch.manual_seed(SEED)
     model = Compact().cuda()
     count = sum(p.numel() for p in model.parameters())
@@ -137,6 +137,10 @@ def train(args, target, train, valid, identity):
                             weight_decay=0.01, fused=True)
     order = selection(train, STEPS * BATCH)
     sig = dict(recipe(args.mode, args.gpu, order), limit=args.limit)
+    if intervention is not None:
+        if intervention != train.provenance or not (args.out/"last.pt").is_file():
+            raise ValueError("A matched continuation must start from the verified parent")
+        sig["intervention"] = intervention
     folder = args.out
     progress = restore_or_start(folder, model, opt, sig)
     print("TRAIN", count, progress, flush=True)

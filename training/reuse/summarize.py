@@ -38,7 +38,12 @@ def check(row, cap):
         raise ValueError("Invalid totals")
     prev = None
     for j, (k, a, d, u) in enumerate(events):
-        if not (1 <= k <= 15 and 0 <= a <= k and 1 <= d <= k+1 and d-a in (0, 1)
+        empty = (k == 0 and row["key"] == "dspark" and not u
+                 and row["policy"].endswith(("-half", "-schedule")))
+        wide = (row["key"] == "dspine" and row["policy"] in
+                ("graph-tree-best31-shared", "graph-tree-branch31-segments"))
+        valid = k == 31 and not u if wide else empty or 1 <= k <= 15
+        if not (valid and 0 <= a <= min(k, 15) and 1 <= d <= min(k, 15)+1 and d-a in (0, 1)
                 and u in (0, 1) and (a < d or j == len(events)-1)):
             raise ValueError("Invalid accepted prefix")
         if u and (prev is None or prev[3] or k != prev[0]-prev[2] or row["policy"] == "fresh"):
@@ -122,6 +127,7 @@ def statistics_for(arm):
                 reused_fraction=len(reuse)/rounds if rounds else 0.,
                 total_accepted=sum(e[1] for e in events),
                 total_proposed=sum(e[0] for e in events),
+                anchor_only=sum(e[0] == 0 for e in events),
                 median_seconds=statistics.median(r["seconds"] for r in rows))
 
 
@@ -138,7 +144,9 @@ def analyze(rows, expected, count, reps, cap, checks=()):
         item = statistics_for(arm)
         item["vs_serial"] = compare(arm, serial)
         if not name.startswith("target/"):
-            item["vs_fresh"] = compare(arm, arms[name.split("/")[0]+"/fresh"])
+            fresh = name.split("/")[0]+"/fresh"
+            if fresh in arms:
+                item["vs_fresh"] = compare(arm, arms[fresh])
             for other in ("dspark/fresh", "dflash-deepspec/fresh"):
                 if other in arms:
                     item["vs_"+other.split("/")[0]] = compare(arm, arms[other])

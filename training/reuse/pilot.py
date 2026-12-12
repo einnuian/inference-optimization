@@ -54,8 +54,11 @@ def replay(events, ids, eos, cap):
 def run_one(model, draft, policy, tokens, cap, eos, audit=False):
     torch.cuda.synchronize()
     begin = time.perf_counter()
-    ids, events = generate(model, tokens, draft, cap, eos, audit=audit,
-                           shape_control=7 if policy == "block-control" else 0)
+    if hasattr(draft, "generate_tree"):
+        ids, events = draft.generate_tree(model, tokens, cap, eos, audit=audit)
+    else:
+        ids, events = generate(model, tokens, draft, cap, eos, audit=audit,
+                               shape_control=7 if policy == "block-control" else 0)
     torch.cuda.synchronize()
     elapsed = time.perf_counter() - begin
     if len(ids) > cap or (len(ids) < cap and ids[-1] not in eos) or set(ids[:-1]) & eos:
@@ -64,7 +67,11 @@ def run_one(model, draft, policy, tokens, cap, eos, audit=False):
         if len(ids) != 1 + sum(e[2] for e in events):
             raise AssertionError("Undercounted target calls")
         if audit:
-            replay(events, ids, eos, cap)
+            if hasattr(draft, "generate_tree"):
+                from .tree import audit_tree
+                audit_tree(events, ids, eos, cap)
+            else:
+                replay(events, ids, eos, cap)
     return dict(seconds=elapsed, ids=ids, count=len(ids), events=events,
                 rounds=len(events) if draft is not None else len(ids)-1,
                 reused=sum(e[3] for e in events), accepted=sum(e[1] for e in events))
@@ -85,13 +92,24 @@ def load_model(path, key, device="cuda", **kwargs):
 
 
 def make(model, key, policy, target=None):
+    if key == "dspine" and policy.startswith("tree-"):
+        from .tree import TreeDraft
+        return TreeDraft(model, policy, target)
+    if key in {"xpress", "dspine"}:
+        from .rivals import RivalDraft
+        return RivalDraft(model, key, policy, target)
+    if key == "peagle":
+        from .peagle import PEagleDraft
+        if policy not in {"fresh", "causal-15"}:
+            raise ValueError(policy)
+        return PEagleDraft(model, 7 if policy == "fresh" else 15)
     if key == "dflash-author":
         from .wide import AuthorDraft
         return AuthorDraft(model, target)
-    if key == "dspark" and "-" in policy:
+    if key in {"dspark", "dflash-deepspec"} and "-" in policy:
         from .wide import WideDraft
-        return WideDraft(model, policy)
-    if key == "compact":
+        return WideDraft(model, policy, getattr(target, "latency", None))
+    if key in {"compact", "compact-uniform", "compact-extra"}:
         from .compact import CompactDraft
         return CompactDraft(model, target, policy)
     if key == "target":
@@ -107,10 +125,20 @@ def append(stream, value):
 
 
 def time_group(args, target, key, policies, cases, warm, eos, results, checks, model):
+    prepared = {}
+    if any(p.startswith("graph-") for p in policies):
+        from .graphdraft import prepare
+        prepared = prepare(model, key, policies, target)
+
+    def draft_for(policy):
+        if policy in prepared:
+            return prepared[policy]
+        return make(model, key, policy, target)
+
     # Counterbalance every policy inside each prompt and reverse on repeat.
     for policy in policies:
         for label, prompt in warm:
-            out = run_one(target, make(model, key, policy, target), policy, prompt, min(40, args.cap), eos, True)
+            out = run_one(target, draft_for(policy), policy, prompt, min(40, args.cap), eos, True)
             append(checks, dict(key=key, policy=policy, prompt=label, **out))
     for rep in range(args.repeats):
         for label, prompt in (cases if rep % 2 == 0 else reversed(cases)):
@@ -119,7 +147,7 @@ def time_group(args, target, key, policies, cases, warm, eos, results, checks, m
             if rep % 2:
                 order.reverse()
             for position, policy in enumerate(order):
-                row = run_one(target, make(model, key, policy, target), policy, prompt, args.cap, eos)
+                row = run_one(target, draft_for(policy), policy, prompt, args.cap, eos)
                 append(results, dict(key=key, policy=policy, prompt=label, repeat=rep,
                                      order=position, prompt_tokens=prompt.size(1), **row))
         print("TIMED", key, rep, len(cases), "prompts", flush=True)

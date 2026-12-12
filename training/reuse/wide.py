@@ -81,7 +81,14 @@ def indexed(model, base, anchor, k=64):
     head = model.markov_head
     if head.markov_head_type != "vanilla" or not 1 <= k <= base.size(-1):
         raise ValueError("Requires a vanilla first-order head and valid candidate count")
-    choices = base.topk(k, dim=-1, sorted=False).indices.sort(dim=-1).values
+    choices = base.topk(k, dim=-1, sorted=False).indices
+    return restricted(head, base, anchor, choices)
+
+
+def restricted(head, base, anchor, choices):
+    """Score each pair on the candidate grids using the unmodified base logits."""
+    choices = choices.sort(dim=-1).values
+    k = choices.size(-1)
     unary = base.gather(-1, choices)
     prev = torch.cat((anchor[:, None, None].expand(-1, 1, k), choices[:, :-1]), dim=1)
     v = head.markov_w2.weight.index_select(0, choices.reshape(-1)).view(*choices.shape, -1)
@@ -91,16 +98,20 @@ def indexed(model, base, anchor, k=64):
 
 
 class WideDraft(ParallelDraft):
-    def __init__(self, model, policy):
+    def __init__(self, model, policy, latency=None):
         mode, width, method = policy.split("-")
         super().__init__(model, "fresh", int(width))
         if mode not in ("open", "read", "tail", "stair", "last") or not CORE <= self.width <= 15:
             raise ValueError(policy)
         if mode == "last" and (self.width == CORE or method != "full"):
             raise ValueError("The final-score control needs extra slots and a full head")
-        if method not in ("full", "index") or model.markov_head is None:
+        if (method not in ("full", "index", "half", "schedule", "union")
+                or (method != "full" and model.markov_head is None)):
             raise ValueError(policy)
-        self.mode, self.method = mode, method
+        self.allow_empty = method in ("half", "schedule")
+        if method == "schedule" and (latency is None or len(latency) <= self.width):
+            raise ValueError("Profile verification costs before scheduling")
+        self.mode, self.method, self.latency = mode, method, latency
 
     def begin(self, tokens, output, positions, prefix_size):
         super().begin(tokens, output, positions, prefix_size)
@@ -127,8 +138,15 @@ class WideDraft(ParallelDraft):
             past_key_values=self.cache, use_cache=True, is_causal=False)
         self.cache.crop(start)
         base = self.model.compute_logits(y)
-        decoder = indexed if self.method == "index" else decode_head
-        ids = decoder(self.model, base, noise[:, 0])
+        if self.method == "union":
+            from .hint import predict
+            ids = predict(self.model.markov_head, base, noise[:, 0])
+        else:
+            decoder = indexed if self.method == "index" else decode_head
+            ids = decoder(self.model, base, noise[:, 0])
+        if self.allow_empty:
+            from .schedule import trim
+            ids = trim(self.model, y, noise, ids, self.method, self.latency)
         if self.mode == "last":
             # Control for the contribution of extra queries versus more head steps.
             repeat = base[:, -1:].expand(-1, self.width-CORE, -1)
@@ -139,3 +157,7 @@ class WideDraft(ParallelDraft):
 WIDE = ("fresh", "open-7-index", "read-15-full", "read-15-index", "open-15-full",
         "open-15-index", "stair-15-index", "tail-15-index", "last-15-full",
         "tail-15-full", "stair-11-full", "stair-15-full")
+
+
+LENGTHS = ("fresh", "open-7-half", "open-7-schedule", "last-15-full", "open-15-full",
+           "stair-15-full", "stair-15-schedule", "stair-15-index", "stair-15-union")

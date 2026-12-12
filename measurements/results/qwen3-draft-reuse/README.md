@@ -1,13 +1,20 @@
 # Qwen3-8B development measurements
 
-Each CSV contains the timing and verification counts for one GPU allocation. The rows preserve prompt pairing within the file. The export omits prompt text, token IDs and device identifiers.
+Each A6000 file contains timing and verification counts for one GPU allocation. The rows preserve prompt pairing within the file. The export omits prompt text, token IDs and device identifiers.
 
 | File | Experiment | Commit | Timing records | SHA-256 of the full timing file on the cluster |
 | --- | --- | --- | ---: | --- |
 | [a6000-14370654.csv](a6000-14370654.csv) | Same-card pilot | `6905069` | 240 | `30749ff7db4ce0a2a43bfd3444e8606b3423ac9bfa400cfd746cb9a2e883869a` |
 | [a6000-14370714.csv](a6000-14370714.csv) | New compact model at update 256, uniform weighting | `adcd651` | 80 | `11bbaf5738312b4e755adcbf6a1aed7976de838fca71715967392936bdbaf589` |
+| [a6000-14370945.csv](a6000-14370945.csv) | Fixed-order Qwen | `8717816` | 200 | `8d030dff11b2c8cb56a0675aba05d2fc14f7f2829f1e170906206be25ba7acdd` |
+| [a6000-14371104.csv](a6000-14371104.csv) | Draft length and attention pattern | `7104f29` | 440 | `076c65214e953397cb668647a5c0e072f7af44cd18ad24e01d5138de89a0751f` |
+| [a6000-14371301.csv](a6000-14371301.csv) | Compact model with early-token weighting at update 2,304 | `adcd651` | 80 | `a02e8f5b8de0d98eacaaa9c49e861e58e639e63ed3da77b85ad1c2df5c6f575b` |
+| [a6000-14371861.csv](a6000-14371861.csv) | First branching comparison with DSpine and xPress | `d5eaffe` | 360 | `d20c07fe6ad4d65cabe86cda14a47df4b15b26b7b6ae3c5392da48296c6915e3` |
+| [a6000-14371726.csv](a6000-14371726.csv) | Released models on all 30 prompts before the normalization fix | `0fb2255` | 1020 | `0b83317e5e7e40c9cb551dd38439e79f6e7beb3288185a64fcfa1e9935228504` |
+| [a6000-14371935.csv](a6000-14371935.csv) | Compact continuation with 1,407 matched substitutions, selected update 2,048 | `c4b6dda` | 80 | `b3c688d30dd441d27e1fdceceadc85ea361d04a879e4e1f80b5f7737c34af06f` |
+| [a6000-14372201.csv](a6000-14372201.csv) | Fixed normalization and recorded chain graphs. Exclude tree timings. | `a9f9d8b` | 420 | `a407d8e379d8b6791780df55732e9ad617e5d2f9926dbddb3b6cd79d0a5bfe6c` |
 
-## Main result
+## First reuse experiment
 
 On the shared RTX A6000, fresh DSpark delivered 112.11 tokens per second. The two-check reuse policy delivered 112.47. All 20 pairs matched each other, and both approaches matched ordinary greedy Qwen on 10 of 20 pairs. Resampling ten prompts with repeats together gives a 95% interval of 0.990 to 1.014 for the rate ratio. The sample supports a tie. The rule skipped eight drafter calls in 442 verification steps.
 
@@ -15,11 +22,11 @@ The first compact model reached 35.83 tokens per second against 30.89 for Qwen o
 
 ## Columns
 
-- `prompt` numbers the ten exposed prompts by their first appearance in the serial reference. `repeat` starts at zero. Pair on both columns.
+- `prompt` numbers the exposed prompts by their first appearance in the serial reference. The first ten cover one example per benchmark. Prompts 11 to 30 add two more per benchmark. `repeat` starts at zero. Pair on both columns.
 - `seconds` covers prompt processing through returned token IDs with GPU synchronization. Sum `output_tokens` and divide by summed seconds. The reciprocal times 1,000 gives GPU-seconds per thousand output tokens on the allocated card.
 - `verifier_steps` excludes prefill. Subtract the first token per request before computing tokens per verification. `accepted` excludes bonus and correction tokens.
 - `skipped_drafter_passes` counts reused suffixes. `reused_first_hits` counts those with at least one accepted guess. `full_seven` counts seven-position rounds where all guesses matched.
-- `native_same`, `serial_same` and `block_same` indicate exact output matches to Transformers, the run's serial reference and the eight-row dummy control. In both files the first two references coincide. An empty block field means that the allocation lacked the dummy control. `native_first_difference` uses zero-based positions and stays empty for a match.
+- `native_same`, `serial_same` and `block_same` indicate exact output matches to Transformers, the run's serial reference and the eight-row dummy control. In the first two allocations the first two references coincide. Job 14370945 uses a separate fixed-order serial reference. An empty block field means that the allocation lacked the dummy control. `native_first_difference` uses zero-based positions and stays empty for a match.
 
 See the [experiment protocol](../../../training/reuse/README.md) for the models, limitations and regeneration commands.
 
@@ -30,3 +37,120 @@ See the [experiment protocol](../../../training/reuse/README.md) for the models,
 Repeating the last score vector for the remaining steps needed 212 calls. The extra queries must beat that cheap extension. Restricting the candidate set to 64 per position increased the 198 calls to 213. The GPU comparison therefore includes the full head and a separate restricted version. The primary follow-up compares `stair-15-full` against `fresh`. Compare also with `open-15-full`, `read-15-full`, `tail-15-full`, `last-15-full` and `stair-11-full`. These choices follow the CPU evidence. A separate panel must confirm any discovery.
 
 The file identifies each prompt by public source. The variant columns count simulated calls. The final three columns give the original token count and the two numbers of retained predictions. The study assumes fixed answers. Only the GPU timing can establish whether longer rounds improve speed.
+
+## Can reuse reduce GPU time when every method gives the same answer?
+
+Job 14370945 runs Qwen with a fixed order for the operations that depend on the number of rows. Each of the six speculative methods returned the same token sequence as this serial Qwen on 20 of 20 requests. All six also agreed with the eight-row control. The serial reference agreed with Transformers on seven of ten prompts, each repeated twice. The paired speed comparison applies to the fixed-order implementation.
+
+Fresh DSpark used 464 drafter calls and 464 verification rounds. The two checks allowed reuse in 18 of 468 rounds, so the drafter ran 450 times. Reuse therefore saved 14 calls across the same answers and required four more verifications. Fresh DSpark used 8.644 GPU-seconds per 1,000 tokens. Selective reuse used 8.654. Resampling whole prompts gives a 95% interval of 0.985 to 1.014 for the throughput ratio. We found no measurable gain.
+
+## Where does the compact model first lose tokens?
+
+[The validation comparison](paired-14371435.csv) uses commit `cee8f2a`. The selection sample has 128 cuts from 119 conversation groups. An additional sample has one cut from each of 256 other groups. The CPU run fed every model the same prefix. Qwen supplied the greedy continuation after the cut. For the separate forced prediction score, Qwen and the drafter both saw the preceding tokens from the stored answer.
+
+At update 1,024 the compact model predicted the first token correctly on 148 of the 256 additional cuts. DSpark matched 231. The compact model matched both initial tokens on 65 of 254 eligible cuts. Given the stored history, the model matched Qwen’s choice at the second position on 99 of 254 cuts. The two measures use different histories. DSpark scored 201 and 220. The compact model needs a stronger prediction at each position even when we supply the preceding token. Training the two objectives for the same number of updates will let us compare the objectives.
+
+Each row gives one model and metric. `matched_prefix` counts consecutive greedy matches, with a maximum of seven. `base_prefix` uses the scores before the previous-token adjustment. `prefix_j` requires j consecutive matches. `forced_j` measures the prediction at j given the stored history. Each denominator counts eligible cuts for that metric. `rank_le_k` counts ties at the best possible rank. The last four columns give the mean difference from the reference, its 95% interval and the number of paired group resamples.
+
+## Does the one-way mask work on other prompts?
+
+[The second CPU replay](transfer-14371660.csv) uses the other 20 development prompts and 2,053 starting positions. The source revision is `9ff888c`. The seven-position DSpark model took 443 simulated rounds. With the one-way mask and 15 positions, the count fell to 399. Sixteen prompts improved, three tied and one needed two more rounds. Unrestricted extension took 465 rounds. Repeating the seventh set of scores took 421.
+
+The same mask reduced DeepSpec DFlash from 502 rounds to 475. The original 15-guess DFlash checkpoint has its own weights and training history. We compare that checkpoint separately in the GPU runs.
+
+Each row gives one policy on one fixed answer. `full_blocks` counts rounds that delivered a complete draft and the bonus token. `same_first_seven` counts starting positions at which all seven guesses match the original draft. The masked DSpark extension retained those seven guesses at 2,021 out of 2,053 starting positions. The protected variants recompute the original seven and then use them to start the extra predictions. The 11-position control truncates the 15-position result. The GPU experiment also evaluates an actual 11-position forward pass.
+
+## Do the new training examples follow greedy Qwen?
+
+[The data check](alignment-14371717.csv) compares 128 public training examples and 128 local training examples, one per group. The source revision is `0fb2255`. Each pair shares a source dataset and uses different prompts. We sampled a starting position in each answer and checked up to seven stored tokens against Qwen. Qwen saw the stored history before each prediction.
+
+The [public dataset](https://huggingface.co/datasets/wingchiuloong/OpenPerfectBlend-Qwen3-8B-Regen) lists greedy Qwen3-8B generation. Our local runs used temperature 0.7. Across eligible windows Qwen matched all seven labels on 78 of 125 public examples and 87 of 124 local examples. The difference mixes prompt choice, generation settings and inference software. We keep the 55,936 screened public examples separate from the frozen corpus. Every original validation group has a prompt match in the public source, which limits what a comparison with released weights can establish about generalization.
+
+## How does the loss affect consecutive matches?
+
+[The checkpoint comparison](paired-14371945.csv) adds three sets of weights to the [original validation replay](paired-14371435.csv). Job 14371945 used revision `c4b6dda`. The paired intervals resample conversation groups. Each model sees the same Qwen features and the same starting positions. The runs share the initialization, order of examples and sampled positions.
+
+At update 1,024 the model that gives more weight to early predictions matched the first token in 148 of 256 additional examples. Equal weighting produced 135 matches. The two models matched both initial tokens in 65 and 56 of the 254 eligible cases, respectively. The mean number of consecutive matches rose from 0.945 to 1.020. The 95% interval for the difference runs from −0.008 to 0.160 tokens.
+
+At update 1,536 the first model averaged 1.105 consecutive matches. Qwen's first token ranked below the first 16 choices in 41 of 256 examples. DSpark missed one in 256 by that criterion. Even a verifier that explored all 16 choices at the first position would need Qwen to supply a correction in those 41 cases.
+
+## What did four extra predictions buy?
+
+On the original ten prompts, the 11-position one-way mask increased DSpark throughput from 116.34 to 121.78 tokens per second. The two methods produced the same 2,146 output tokens across 20 requests. The longer proposal reduced verification calls from 464 to 426 and GPU time from 8.596 to 8.212 seconds per 1,000 tokens. The paired 95% bootstrap interval for the throughput ratio is 1.010 to 1.104. We looked at several lengths on this panel. The interval describes the selected comparison.
+
+The 11-position proposal ran faster on six prompts. MATH-500 and AIME together saved 0.52 of the 0.82 seconds gained overall. The unrestricted 15-position proposal reached 110.68 tokens per second. The 15-position one-way mask reached 126.75, with 18 of 20 responses matching the serial verifier. We excluded that rate from the comparison of identical answers.
+
+[The fixed-prefix replay](drift-14371738.csv) ran without a drafter at revision `7f94f72`. We supplied the same 1,064 prefixes at each width. Processing eight rows at a time reproduced all 1,064 serial token choices and 331 complete score vectors. Sixteen rows reproduced 1,062 choices and 263 complete score vectors. A tie changed the selected token on the news summary and GSM8K. Each CSV row reports positions starting at zero in the generated answer. When several positions differ, the remaining fields follow the same order.
+
+[The second replay](drift-14372150.csv) used revision `562a566`. A new attention kernel reads keys in the order of the answer on every branch. It passed the isolated comparison against serial attention on all 160 synthetic rows. Full Qwen still selected four different tokens at each of widths 8, 12 and 16. The test stopped the job before timing.
+
+## Can the verifier process the same prefix at different widths?
+
+[The layer check](drift-14372201.csv) uses revision `a9f9d8b`. A 32-position trace of the news example found the first change in the normalization after attention. With chronological attention, the first change moved to the normalization of the keys. Fixing the reduction for each normalization row removed both discrepancies. Changing the activation alone left the latter discrepancy in place.
+
+With the fixed reductions, widths 8, 12 and 16 reproduced the one-row states and logits at every one of 1,064 positions. The serial implementation selected a different token from ordinary Transformers at nine positions over five prompts. The order check concerns internal agreement within our verifier. The branching graph in this revision was recorded before the normalization change. We exclude its branch timings and add a separate comparison with serial decoding at every node and after cache compaction.
+
+## How many verification rounds can a branching draft save?
+
+Job 14371861 compared the original DSpine chain with a 15-node tree at the same width. The tree permits one departure from the highest-scoring choice. From that point it follows the new branch's highest-scoring continuation. On this first screen, the tree returned 136.95 tokens per second. DSpark returned 114.34. Both methods reproduced all 20 answers from the serial control in that run. The corresponding GPU times per 1,000 output tokens were 7.302 and 8.746 seconds.
+
+DSpine and xPress produced 130.61 and 135.34 tokens per second respectively. Both agreed with the serial control on 18 of 20 requests. Each of the ten prompts appears twice. This run uses the original arithmetic and predates the layer check. We need a common verifier for the direct comparisons with these methods.
+
+## What did the final compact checkpoint learn?
+
+The run with more weight on the early predictions finished 2,304 optimizer updates. It processed 18,432 turns and 8,105,875 valid training labels including overlapping windows. On the training card, greedy decoding with the selected drafter returned 46.88 tokens per second. It matched the native reference on ten of 20 requests. The run supplies a training diagnostic. A comparison of the objectives requires the same verifier, card and update count.
+
+[The final prefix-model replay](paired-14372197.csv) compares weights on 256 separate conversation groups. The mean number of consecutive matches was 1.230 at update 2,048 and 1.145 at update 2,304. The paired 95% interval for the earlier checkpoint's advantage runs from −0.008 to 0.191 tokens. The training rule selected the final checkpoint on the original 128 turns. At that checkpoint the model matched the first token in 155 cases and both initial tokens in 77 of 254 eligible cases. Released DSpark averaged 4.285 consecutive matches.
+
+## Recorded chains with the revised verifier
+
+[Job 14372201](a6000-14372201.csv) ran the ten original prompts twice. Each chain below reproduced all 2,146 tokens from the serial control. Five of the ten answers differed from ordinary Transformers. Each time includes prompt processing. The 128-token cap limits the comparison to short responses.
+
+| Method | Verification rounds | Tokens per second | GPU-seconds per 1,000 tokens |
+| --- | ---: | ---: | ---: |
+| Serial Qwen | 2,126 | 41.43 | 24.135 |
+| DFlash, original 15 positions | 600 | 107.22 | 9.327 |
+| DSpark, 7 positions | 454 | 137.73 | 7.261 |
+| DSpark, 11 positions | 416 | 145.59 | 6.869 |
+| DSpark, 15 positions | 414 | 142.98 | 6.994 |
+| DSpine, 15 positions | **408** | **151.40** | **6.605** |
+
+Adding four positions to DSpark saved 5.40% of GPU time. A paired bootstrap over the ten benchmarks gives a 95% interval of 1.12% to 11.86%. Adding four more positions saved only two more rounds across 20 requests and increased total time. DSpine led the eligible chains. The comparison uses our common verifier. A comparison with an optimized serving system requires a separate run.
+
+The earlier [30-prompt comparison](a6000-14371726.csv) used the original arithmetic. DSpine, xPress and DSpark each reproduced 54 of the 60 serial outputs. We retain that run for diagnosis. The tree graphs in job 14372201 also fail the agreement criterion because the verifier captured them before applying the normalization setting.
+
+## Branch selection and cache movement
+
+The [first ten prompts](frontier-14372308.csv) required 196 simulated rounds with the DSpine chain and 179 with a 15-node tree. On the [other twenty](frontier-14372307.csv), branching reduced the count from 374 to 345. Eleven prompts improved, eight tied and one regressed. At unchanged prefill time, the tree can spend up to 8.41% more per round before the saving disappears. These prompts already contributed to development.
+
+The restricted search permits one departure from the best choice along each path. It can take the second or third token at that departure. Independent best-first search reached the same total number of rounds on each prompt. The two policies advanced different distances at 19 of the 3,117 possible starting positions. A separate bound certifies that the restricted search retained the highest-scoring 15 prefixes at 2,913 of those positions under the draft probabilities. The target can favor a different set of tokens.
+
+Sorting the retained rows by path leaves the common prefix in place. On the [twenty-prompt replay](movements-14372372.csv), gathering every accepted row copies 1,915 rows over 325 cache updates. Under the original order, 147 rows change locations. Path order moves 126 rows across 61 updates. The [first ten](movements-14372371.csv) also include a temperature sweep. All comparisons here fix temperature at one.
+
+The [A6000 kernel test](tiles-14372314.csv) passed all 320 synthetic row checks. Sharing the common history across queries reduced the median time for one attention call from 26.21 to 15.10 microseconds at a prefix length of 512. At 48 tokens it fell from 12.85 to 12.24 microseconds. Packing a 15-node tree with two alternatives took 115.10 microseconds on a synthetic table. The full request also pays for obtaining the table, verifying the branches and updating the cache.
+
+## Training and the seven-position proposal
+
+The [public-data continuation](a6000-14371935.csv) replaces 1,407 of the final 2,856 training turns after update 1,947. We held the source, answer length and sampled offsets fixed for each substitution. The training-card comparison used the selected public-data checkpoint at 2,048 updates. It matched 80 of 128 first tokens, compared with 79 at update 2,304. The original training run selected the final checkpoint. We compare the two at 2,304 for the following validation results.
+
+The [paired replay](paired-14372236.csv) and [repeat on a common CPU worker](paired-14372413.csv) gave the same main result. Mean consecutive agreement moved from 1.145 to 1.156. The 95% interval for the change runs from −0.074 to 0.102. Both runs matched the first two tokens in 77 of 254 cases. Some earlier checkpoints showed small changes in ranks and conditional scores across CPU runs.
+
+[The within-answer comparison](exposure-14372224.csv) followed 188 training answers between updates 1,536 and 2,304. First-token agreement rose 14.89 percentage points at sampled positions and 2.66 points at unsampled positions. Sampled positions began 6.38 points lower. The difference in gains for consecutive matches was 0.133 tokens with a 95% interval from −0.043 to 0.298. These figures describe one training pass.
+
+[The readout check](readout-14372398.csv) grouped the 256 additional cases by how often the correct token appeared at the start of a sampled training window. The model matched 6 of 47 tokens seen at most 32 times and 149 of 209 more frequent tokens. Released DSpark matched 34 and 197 respectively. The frequency groups also differ in content and teacher confidence.
+
+[The compact tree comparison](compact-tree-14372411.csv) held the prediction depth at seven and reproduced every greedy proposal in the recursive control. Seven verification nodes raised mean consecutive matches from 1.145 to 1.430. Fifteen nodes raised the mean to 1.586, a gain of 0.441 tokens with a paired 95% interval of 0.348 to 0.543. Released DSpark still reached 4.285 with its original chain. The replay measures matches on fixed histories. It leaves the GPU cost of the extra work open.
+
+## What unrestricted search changes
+
+The [best-first comparison](best-14372847.csv) used revision `cdf1a52`. An independent check of the unscheduled children confirmed the highest-scoring prefixes at all 3,117 starting positions for both 15 and 31 nodes. The test uses the draft probabilities. The reference answer determines how many of those prefixes Qwen can accept.
+
+On the 20 additional development prompts, both 15-node trees needed 345 rounds. Our restricted tree moved 126 cache rows across 61 updates. Ordering the unrestricted tree to minimize the largest number of contiguous runs along any path moved 127 rows across 63 updates. The one-row difference leaves little room for a saving from cache placement alone. The restricted tree guarantees at most two runs. With unrestricted search, 2,000 of 2,053 trees met the same bound. Every accepted path that required a cache update fit within two runs.
+
+At 31 nodes, both methods took 310 rounds on these prompts. A 31-node round can take up to 11.29% longer than a 15-node round at equal prefill time. Only 1,268 of the 2,053 unrestricted trees guaranteed two runs for every path. Three accepted paths needed more. On the original ten prompts, unrestricted search needed 169 rounds and the restricted search needed 171. The GPU comparison measures the time to select, verify and commit these proposals.
+
+## Complete answers on separate questions
+
+We drew eight questions per length quartile from the [GSM8K training split](https://github.com/openai/grade-school-math/tree/3101c7d5072418e28b9008a6636bde82a006892c). Job 14372867 checked the fixed order against the earlier development prompts, both local splits and all 55,936 retained public examples. The check excludes a normalized question match or a run of 12 shared words. It replaced 14 of the initial 32 questions within their original quartiles. The final panel passed before generation. The check covers the project material we scanned. We cannot establish what the released models saw in training.
+
+The complete-answer comparison charges all generation time to the method, including failed attempts. A correct response must stop within 2,048 output tokens and give the expected number in its last box. The denominator for GPU time per correct answer counts only successful attempts. We report answer agreement separately for each engine and calculate paired speed ratios only for identical outputs.

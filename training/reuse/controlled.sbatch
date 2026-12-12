@@ -11,7 +11,15 @@
 set -euo pipefail
 umask 077
 root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
-gpu=${1:?Pass A6000, L40 or L40S}
+gpu=${1:?Pass A6000, L40, L40S or auto with a non-H100 constraint}
+if [[ $gpu == auto ]]; then
+    case "$(nvidia-smi --query-gpu=name --format=csv,noheader | sort -u)" in
+        "NVIDIA RTX A6000") gpu=A6000 ;;
+        "NVIDIA L40") gpu=L40 ;;
+        "NVIDIA L40S") gpu=L40S ;;
+        *) echo "Unexpected GPU for development" >&2; exit 2 ;;
+    esac
+fi
 case "$gpu" in A6000|L40|L40S) ;; *) exit 2;; esac
 export HF_HOME="$root/../cache/huggingface" HF_HUB_OFFLINE=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1
 export OMP_NUM_THREADS=4 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 TOKENIZERS_PARALLELISM=false

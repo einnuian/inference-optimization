@@ -1,0 +1,61 @@
+"""Best-first prefix search on one 16-by-16 conditional grid per depth.
+
+Keep 16 pending children for every selected node, including the anchor.
+The index of a pending edge encodes its parent and successor. The visibility
+bitset travels with the edge, so the search needs no second tree traversal.
+"""
+import torch
+import triton
+import triton.language as tl
+
+from .fork import Packed
+
+
+@triton.jit
+def _search(logp, lanes, depth, mask, parents,
+            steps: tl.constexpr, rows: tl.constexpr, cap: tl.constexpr):
+    batch = tl.program_id(0)
+    base = batch*steps*256
+    edge = tl.arange(0, cap)
+    lane = edge % 16
+    bits = tl.zeros((cap,), tl.int32)
+    level = tl.full((cap,), 1, tl.int32)
+    scores = tl.load(logp+base+lane, mask=edge < 16, other=-float("inf"))
+    col = tl.arange(0, 32)
+    # Assign edge numbers in order of parent creation, then by candidate
+    # index. This also settles ties between equally probable continuations.
+    for j in range(rows):
+        top = tl.argmax(scores, axis=0, tie_break_left=True)
+        chosen = edge == top
+        value = tl.max(scores, axis=0)
+        d = tl.max(tl.where(chosen, level, 0), axis=0)
+        path = tl.max(tl.where(chosen, bits, 0), axis=0) | (1 << j)
+        dest = batch*rows + j
+        tl.store(lanes+dest, top%16)
+        tl.store(depth+dest, d)
+        tl.store(parents+dest, top//16)
+        tl.store(mask+dest*rows+col, (path >> col) & 1, mask=col < rows)
+        fresh = (edge//16 == j+1) & (d < steps)
+        code = base + d*256 + (top%16)*16 + lane
+        delta = tl.load(logp+code, mask=fresh, other=-float("inf"))
+        scores = tl.where(chosen, -float("inf"), scores)
+        scores = tl.where(fresh, value+delta, scores)
+        level = tl.where(fresh, d+1, level)
+        bits = tl.where(fresh, path, bits)
+
+
+def from_logp(logp, rows=15):
+    if (not logp.is_cuda or not logp.is_contiguous() or logp.dtype != torch.float32
+            or logp.ndim != 4 or logp.shape[2:] != (16, 16) or logp.size(0) < 1
+            or logp.size(1) not in (7, 15) or rows not in (7, 15, 31)):
+        raise ValueError("Expected a contiguous CUDA FP32 transition grid")
+    n, d = logp.shape[:2]
+    lane, depth, parent = torch.empty((3, n, rows), device=logp.device, dtype=torch.long).unbind(0)
+    visible = torch.empty((n, rows, rows), device=logp.device, dtype=torch.bool)
+    _search[(n,)](logp, lane, depth, visible, parent, d, rows, triton.next_power_of_2(rows*16),
+                  num_warps=1, num_stages=1, enable_fp_fusion=False)
+    return Packed(lane, depth, visible, parent)
+
+
+def search(scores, rows=15):
+    return from_logp(scores.float().log_softmax(-1).contiguous(), rows)
