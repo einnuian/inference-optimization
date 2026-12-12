@@ -353,3 +353,38 @@ The compact drafter frequently needs a second correction in the same block. A br
 python3 -m training.reuse.on_path measurements/results/qwen3-draft-reuse
 python3 -m training.reuse.on_path measurements/results/qwen3-draft-reuse --aligned
 ```
+
+## Can the previous tree tell us when to branch?
+
+We saved DSpine scores for three answers from job 14371827. At each start the drafter scored sixteen candidates for each possible predecessor. We can change how much verification work goes to alternative continuations while preserving the highest-scoring token in each row.
+
+The first comparison checks how often a discarded branch could help. We follow Qwen to the last accepted node. We keep the subtrees starting with different guesses for the correction. In the next round we check whether the desired token belongs to the candidate set where the tree misses. We then check whether the old subtree reaches the same position. We use the correct token only to measure the opportunity after both trees are complete.
+
+With 15 nodes there were 69 transitions between rounds. The verifier discarded a subtree under the last accepted node in 51. On 42 transitions the next tree missed a token in its candidate set. The earlier subtree reached that position in 21 cases. In two cases it also contained the same preceding token at the required depth. The counts describe when the two filters can apply. Each opportunity still requires a useful prediction.
+
+### Fitting the score adjustment
+
+We train a small model on two prompts and apply it to the third. Each prompt takes a turn as the test case. Each training example starts with the transition scores already available to the drafter. The model uses the top probability, the margin over the second probability, the entropy and the position in the block. It estimates a scale for the scores and the probability that the next token belongs to the candidate list. Training includes the first missing token and stops there.
+
+The model with 21 parameters also attends to the same statistics from discarded draft paths at the corresponding position. It keeps one round of these summaries. The last draft slot has no further score row to contribute. The comparison includes the current scores alone, an indicator of whether old scores are available and a control that reverses the order of old positions. We keep Qwen's discarded hidden states outside this experiment.
+
+| How the search ranks branches | 15 nodes | 31 nodes |
+| --- | ---: | ---: |
+| Original scores | 72 | 70 |
+| Divide by 1.5 | 72 | 67 |
+| Divide by 2 | **70** | **66** |
+| Fit with current scores | 71 | 67 |
+| Add availability of earlier scores | 71 | 67 |
+| Add earlier scores in reverse position order | 71 | 68 |
+| Add earlier scores at matching positions | 72 | 68 |
+
+The [per-prompt replay](calibration-14371827.csv) shows one additional check for the aligned model at either width compared with using current scores alone. Dividing all scores by two gives competing paths more weight during search. Qwen still makes its ordinary greedy decision. The original search totals match [the earlier best-first search check](best-14372847.csv) on all three answers.
+
+The fixed divisor of two also reduced checks from 179 to 172 in the [earlier restricted search](movements-14372371.csv) with 15 nodes on ten prompts. The three answers above belong to those ten. We treat both results as exploratory. The next comparison fits the coefficients on the original ten and tests each rule on the other twenty prompts. The test uses 15 and 31 nodes for DSpine and for DSpark at depths seven, eleven and fifteen. A GPU timing run must include the model and the search.
+
+On the cluster, use the archived folder from job 14371827 for the first command. The second takes the same four input folders as the earlier adaptive-width comparison.
+
+```bash
+python3 -m training.reuse.calibration --pilot "$first_grid"
+sbatch training/reuse/calibration.sbatch "$first_grid" "$extra_grid" "$first_depth" "$extra_depth"
+```
