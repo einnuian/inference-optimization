@@ -97,8 +97,11 @@ def score(head, block, frame, teacher):
                 kl=kl.tolist())
 
 
-def frame_for(target, row, index, eos, config=Config()):
-    cut, = validation_cut(row, index)
+def frame_for(target, row, index, eos, config=Config(), *, cut=None):
+    if cut is None:
+        cut, = validation_cut(row, index)
+    if not 0 <= cut < len(row["completion_ids"]):
+        raise ValueError("Assistant cut outside the recorded answer")
     prefix, reply = row["prompt_ids"], row["completion_ids"]
     at = len(prefix) + cut - 1
     n = min(len(reply)-cut, config.slots)
