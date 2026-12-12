@@ -119,6 +119,15 @@ def benchmark(args):
         if args.trees:
             groups[-1] = ("dspine", ("fresh", "tree-chain", "tree-unit", "tree-half", "tree-double"))
         identity["peer_sources"] = catalog()["sources"]
+    if args.record_drafts:
+        from .peers import catalog
+        identity["peer_sources"] = catalog()["sources"]
+        groups = [groups[0],
+                  ("dspark", ("fresh", "stair-15-full", "graph-7", "graph-11", "graph-open", "graph-15")),
+                  ("dflash-author", ("fresh", "graph-15")),
+                  ("dflash-deepspec", ("fresh", "graph-7", "graph-15")),
+                  ("dspine", ("fresh", "graph-15", "graph-tree-chain", "graph-tree-unit",
+                              "graph-tree-half", "graph-tree-double"))]
     if args.include_local:
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
     runs = {}
@@ -137,17 +146,17 @@ def benchmark(args):
                     count=args.count, cap=args.cap, repeats=args.repeats, panel=PANEL_SHA)
     write_json(folder / "identity.json", identity)
     matrix = tiles(net)
-    if args.trees:
+    if args.trees or args.record_drafts:
         from .tree import TreeQwen
         controlled = TreeQwen(net, fixed=True)
         controlled.capture_tree()
     else:
         controlled = StaticQwen(net, fixed=True)
-    widths = [*range(1, 9), 12, 16] if args.wide or args.rivals or args.trees else range(1, 9)
+    widths = [*range(1, 9), 12, 16] if args.wide or args.rivals or args.trees or args.record_drafts else range(1, 9)
     controlled.capture(range(1, 17) if args.lengths else widths)
     graph = StaticQwen(net, fixed=False)
     graph.capture([1])
-    widths = [verify(net, controlled, x, 16 if args.wide or args.lengths or args.rivals or args.trees else 8) for _, x in warm]
+    widths = [verify(net, controlled, x, 16 if args.wide or args.lengths or args.rivals or args.trees or args.record_drafts else 8) for _, x in warm]
     diagnosis = dict(matrix=matrix, widths=widths)
     if args.lengths:
         from .schedule import profile_steps
@@ -235,6 +244,7 @@ def main():
     study.add_argument("--lengths", action="store_true")
     study.add_argument("--rivals", action="store_true")
     study.add_argument("--trees", action="store_true")
+    study.add_argument("--record-drafts", action="store_true")
     ap.add_argument("--include-local", action="store_true")
     ap.add_argument("--count", type=int, default=10, choices=[10, 20, 30])
     ap.add_argument("--cap", type=int, default=128, choices=[128, 256])

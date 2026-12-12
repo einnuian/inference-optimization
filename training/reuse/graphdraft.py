@@ -1,0 +1,183 @@
+"""Static context and CUDA replay for the frozen Qwen draft backbones.
+
+Each step writes the accepted context and the next proposal in a single KV
+projection. Surplus input rows go to scratch addresses beyond attention's
+capacity. The verifier alone chooses which positions become history.
+"""
+from __future__ import annotations
+
+import torch
+
+from .decode import Block, ParallelDraft, decode_head
+from .extension import visibility
+from .static import attention, rotate
+from .tree import MODES, Proposal, TreeDraft
+
+WINDOW = 16
+DEEP = {"dspark", "dflash-deepspec"}
+
+
+def layout(pos, cursor, count, capacity, pattern):
+    """Expose the prefix and only the current block, even after a short acceptance."""
+    width = pattern.size(0)
+    row = pos[:WINDOW]
+    mem = torch.where(row < count, cursor+row, capacity+row)
+    start = cursor+count
+    block = start+pos[:width]
+    mask = (pos[None, :capacity] < start).expand(width, -1).clone()
+    mask.index_copy_(1, block, pattern)
+    return torch.cat((mem, block)), mask
+
+
+def pattern_for(key, policy, device):
+    if key in DEEP and policy in ("graph-7", "graph-11", "graph-15", "graph-open"):
+        width = 15 if policy == "graph-open" else int(policy.split("-")[-1])
+        return visibility(width, "open" if policy == "graph-open" else "stair", device)
+    if key == "dflash-author" and policy == "graph-15":
+        return torch.ones((16, 16), dtype=torch.bool, device=device)
+    if key == "dspine" and (policy == "graph-15" or policy.removeprefix("graph-") in MODES
+                            or policy == "graph-tree-chain"):
+        return torch.ones((16, 16), dtype=torch.bool, device=device).tril()
+    raise ValueError((key, policy))
+
+
+class GraphDraft(ParallelDraft):
+    """Share the model across policies. Give each policy private mutable storage."""
+    def __init__(self, weights, key, policy, target, capacity=1536):
+        if key == "dspine":
+            model, self.refiner = weights
+            if policy.startswith("graph-tree-"):
+                self.refiner = Proposal(self.refiner, policy.removeprefix("graph-"))
+        else:
+            model = weights
+        sample = model.fc.weight
+        self.key, self.capacity = key, capacity
+        self.pattern = pattern_for(key, policy, sample.device)
+        super().__init__(model, policy, self.pattern.size(0))
+        if (model.training or any(getattr(layer, attr, None) is not None for layer in model.layers
+                                  for attr in ("attention_conv", "mlp_conv"))
+                or any(layer.self_attn.sliding_window is not None for layer in model.layers)
+                or capacity < 2*WINDOW):
+            raise ValueError("Only the released, full-attention draft layout is supported")
+        self.embed = model.embed_tokens if key in DEEP else target.get_input_embeddings()
+        if key not in DEEP:
+            self.head = target.get_output_embeddings()
+        config = model.config
+        self.dim = config.head_dim
+        self.pos = torch.arange(capacity+WINDOW, device=sample.device)
+        self.rope = tuple(p[:, None] for p in model.rotary_emb(sample, self.pos[None]))
+        shape = (1, config.num_key_value_heads, capacity+WINDOW, self.dim)
+        self.bank = [(sample.new_zeros(shape), sample.new_zeros(shape)) for _ in model.layers]
+        self.noise = self.pos.new_full((1, self.width), model.mask_token_id)
+        self.features = sample.new_zeros((1, WINDOW, sample.size(1)))
+        self.previous = self.pos.new_zeros((1,))
+        self.count = self.pos.new_zeros((1,))
+        self.graph = None
+
+    def projection(self, a, data, where, cos, sin, i):
+        k = a.k_proj(data).view(1, data.size(1), -1, self.dim)
+        v = a.v_proj(data).view_as(k).transpose(1, 2)
+        key, value = self.bank[i]
+        key.index_copy_(2, where, rotate(a.k_norm(k).transpose(1, 2), cos, sin))
+        value.index_copy_(2, where, v)
+        return key[:, :, :self.capacity], value[:, :, :self.capacity]
+
+    def prime(self, context):
+        """A context row has no dependence on any proposal, at any layer."""
+        n = context.size(1)
+        if not 0 < n < self.capacity:
+            raise ValueError("Invalid context length")
+        memory = self.model.hidden_norm(self.model.fc(context))
+        cos, sin = (p[:, :, :n] for p in self.rope)
+        for i, layer in enumerate(self.model.layers):
+            self.projection(layer.self_attn, memory, self.pos[:n], cos, sin, i)
+
+    def forward(self):
+        m, width = self.model, self.width
+        where, visible = layout(self.pos, self.previous, self.count, self.capacity, self.pattern)
+        cos, sin = (p.index_select(2, where) for p in self.rope)
+        memory = m.hidden_norm(m.fc(self.features))
+        x = self.embed(self.noise)
+        for i, layer in enumerate(m.layers):
+            a = layer.self_attn
+            z = layer.input_layernorm(x)
+            q = a.q_proj(z).view(1, width, -1, self.dim)
+            q = rotate(a.q_norm(q).transpose(1, 2), cos[:, :, -width:], sin[:, :, -width:])
+            context = torch.cat([memory, z], 1)
+            k, v = self.projection(a, context, where, cos, sin, i)
+            h = attention(q, k, v, visible).view(1, width, -1)
+            x = x + a.o_proj(h)
+            x = x + layer.mlp(layer.post_attention_layernorm(x))
+            if self.key == "dspine":
+                x, stash = self.refiner.write_layer(x, self.noise, i)
+        h = m.norm(x)
+        if self.key in DEEP:
+            return decode_head(m, m.compute_logits(h), self.noise[:, 0])
+        if self.key == "dspine":
+            return self.refiner.select(self.head(h[:, 1:])[0], stash, self.noise)
+        return m.compute_logits(h[:, 1:], self.head).argmax(-1)
+
+    @torch.inference_mode()
+    def capture(self):
+        if not self.pos.is_cuda or self.graph is not None:
+            raise RuntimeError("Expect a single CUDA graph capture")
+        worker = torch.cuda.Stream()
+        worker.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(worker):
+            self.count.fill_(WINDOW)
+            for _ in range(2):
+                self.forward()
+            worker.synchronize()
+            self.graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.graph, stream=worker):
+                self.output = self.forward()
+        torch.cuda.current_stream().wait_stream(worker)
+
+    def begin(self, tokens, output, positions, prefix_size):
+        if not 1 <= prefix_size <= self.capacity-self.width:
+            raise ValueError("Prompt length incompatible with draft capacity")
+        self.slices = []
+        self.collect(output, prefix_size)
+        self.cursor = max(0, prefix_size-WINDOW)
+        if self.cursor:
+            if self.slices[0].size(1) != prefix_size:
+                raise ValueError("Missing prefill features")
+            self.prime(self.slices[0][:, :self.cursor])
+            self.slices[0] = self.slices[0][:, self.cursor:]
+
+    def propose(self, tokens, start):
+        current, = self.slices
+        n = current.size(1)
+        if not 1 <= n <= WINDOW or start != self.cursor+n or start+self.width > self.capacity:
+            raise ValueError("Invalid graph draft context")
+        self.slices.clear()
+        self.features[:, :n].copy_(current)
+        self.previous.fill_(self.cursor)
+        self.count.fill_(n)
+        self.noise[:, 0].copy_(tokens[:, start])
+        if self.graph is None:
+            ids = self.forward()
+        else:
+            self.graph.replay()
+            ids = self.output
+        self.cursor = start
+        return Block(ids, None), False
+
+    def update(self, output, block, proposal, target_ids, n, committed):
+        self.collect(output, n)
+
+
+class GraphTree(GraphDraft):
+    generate_tree = TreeDraft.generate_tree
+
+
+def prepare(weights, key, policies, target):
+    graphs = {}
+    for p in policies:
+        if not p.startswith("graph-"):
+            continue
+        cls = GraphTree if p.startswith("graph-tree-") else GraphDraft
+        g = cls(weights, key, p, target, target.capacity)
+        g.capture()
+        graphs[p] = g
+    return graphs
