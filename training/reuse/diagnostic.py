@@ -174,10 +174,20 @@ def read_compact(path, *, receipt=None):
         name = f"{name}-{spec['sampler']}-{spec['anchors']}"
     else:
         if spec.get("anchors", 64) != 64:
+            from .revisit import ORIGINAL
+            from .train import check_prefix_counts
+            full = spec.get("gpu") == "A6000|l40|l40s" and spec.get("limit") == 2304
+            pilot = spec.get("gpu") == "cpu" and spec.get("limit") == 256
             if (name != "prefix" or spec["anchors"] != 512 or spec.get("sampler") != "matched"
-                    or spec.get("selection") != FEATURES or spec.get("limit") != 256
-                    or spec.get("gpu") != "cpu" or "intervention" in spec):
+                    or spec.get("selection") != FEATURES or not (full or pilot)
+                    or {"intervention", "capacity", "revisit", "update_by", "transfer"} & spec.keys()):
                 raise ValueError("Unknown control sampling configuration")
+            if full:
+                if (spec.get("order") != ORIGINAL or spec.get("chunk") != 64 or spec.get("seed") != 42
+                        or spec.get("steps") != 2304 or spec.get("batch") != 8):
+                    raise ValueError("Different training inputs for the full prefix comparison")
+                if "progress" in payload:
+                    check_prefix_counts(payload["progress"])
             name = "prefix-matched-512"
         model = Compact()
     if depth is not None:
