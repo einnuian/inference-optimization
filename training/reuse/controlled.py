@@ -102,9 +102,9 @@ def benchmark(args):
         ("target", ("hf", "graph", "serial", "block-control")),
         ("dspark", ("fresh", "supported", "agreement", "repair")),
         ("dflash-deepspec", ("fresh",)), ("eagle3", ("fresh",))]
-    if args.wide:
-        from .wide import WIDE
-        groups[1] = ("dspark", WIDE)
+    if args.wide or args.lengths:
+        from .wide import WIDE, LENGTHS
+        groups[1] = ("dspark", LENGTHS if args.lengths else WIDE)
         groups.insert(2, ("dflash-author", ("fresh",)))
     if args.include_local:
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
@@ -115,11 +115,19 @@ def benchmark(args):
     write_json(folder / "identity.json", identity)
     matrix = tiles(net)
     controlled = StaticQwen(net, fixed=True)
-    controlled.capture([*range(1, 9), 12, 16] if args.wide else range(1, 9))
+    widths = [*range(1, 9), 12, 16] if args.wide else range(1, 9)
+    controlled.capture(range(1, 17) if args.lengths else widths)
     graph = StaticQwen(net, fixed=False)
     graph.capture([1])
-    widths = [verify(net, controlled, x, 16 if args.wide else 8) for _, x in warm]
-    write_json(folder / "diagnosis.json", dict(matrix=matrix, widths=widths))
+    widths = [verify(net, controlled, x, 16 if args.wide or args.lengths else 8) for _, x in warm]
+    diagnosis = dict(matrix=matrix, widths=widths)
+    if args.lengths:
+        from .schedule import profile_steps
+        costs = profile_steps(controlled, warm[0][1])
+        controlled.latency = costs["seconds"]
+        diagnosis.update(capacity=costs)
+        print("Verifier seconds by width", controlled.latency, flush=True)
+    write_json(folder / "diagnosis.json", diagnosis)
     weights = {}
     with (folder / "results.jsonl").open("x") as timed, (folder / "audits.jsonl").open("x") as checks:
         for key, policies in groups:
@@ -175,7 +183,9 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--gpu", required=True, choices=["A6000", "L40S", "L40"])
     ap.add_argument("--compact", type=Path)
-    ap.add_argument("--wide", action="store_true")
+    study = ap.add_mutually_exclusive_group()
+    study.add_argument("--wide", action="store_true")
+    study.add_argument("--lengths", action="store_true")
     ap.add_argument("--include-local", action="store_true")
     ap.add_argument("--count", type=int, default=10, choices=[10, 20, 30])
     ap.add_argument("--cap", type=int, default=128, choices=[128, 256])
