@@ -60,6 +60,7 @@ class GraphDraft(ParallelDraft):
             self.refiner = MarkovTree(mode, width)
         sample = model.fc.weight
         self.key, self.capacity = key, capacity
+        self.short = None
         self.pattern = pattern_for(key, policy, sample.device)
         super().__init__(model, policy, self.pattern.size(0))
         if (model.training or any(getattr(layer, attr, None) is not None for layer in model.layers
@@ -120,6 +121,11 @@ class GraphDraft(ParallelDraft):
             if self.key == "dspine":
                 x, stash = self.refiner.write_layer(x, self.noise, i)
         h = m.norm(x)
+        if self.short is not None:
+            if self.key == "dspark":
+                tree = self.refiner if self.policy in TREE_SHAPES else None
+                return self.short.dspark(h, self.noise[:, 0], tree)
+            return self.short.dspine(h[0, 1:], stash, self.noise, self.refiner)
         if self.key in DEEP:
             base = m.compute_logits(h)
             if self.policy in TREE_SHAPES:
@@ -154,6 +160,8 @@ class GraphDraft(ParallelDraft):
         if not 1 <= prefix_size <= self.capacity-self.width:
             raise ValueError("Prompt length incompatible with draft capacity")
         self.slices = []
+        if self.short is not None:
+            self.short.reset(output.logits)
         self.collect(output, prefix_size)
         self.cursor = max(0, prefix_size-WINDOW)
         if self.cursor:
@@ -172,6 +180,8 @@ class GraphDraft(ParallelDraft):
         self.previous.fill_(self.cursor)
         self.count.fill_(n)
         self.noise[:, 0].copy_(tokens[:, start])
+        if self.short is not None:
+            self.short.prefix(tokens, start)
         if self.key == "xpress":
             self.before.copy_(tokens[:, start-1])
         if self.graph is None:
@@ -183,6 +193,8 @@ class GraphDraft(ParallelDraft):
         return Block(ids, None), False
 
     def update(self, output, block, proposal, target_ids, n, committed):
+        if self.short is not None:
+            self.short.accept(output.logits[0, :n])
         self.collect(output, n)
 
 
@@ -190,7 +202,7 @@ class GraphTree(GraphDraft):
     generate_tree = TreeDraft.generate_tree
 
 
-def prepare(weights, key, policies, target):
+def prepare(weights, key, policies, target, *, capture=True):
     graphs = {}
     for p in policies:
         if not p.startswith("graph-"):
@@ -201,7 +213,16 @@ def prepare(weights, key, policies, target):
             g = cls(weights, target, p)
         else:
             cls = GraphTree if p.startswith("graph-tree-") else GraphDraft
-            g = cls(weights, key, p, target, target.capacity)
-        g.capture()
+            if "vocab-" in p:
+                from .narrow import Readout, variants
+                control, cap, rule = variants(key)[p]
+                g = cls(weights, key, control, target, target.capacity)
+                head = g.model.lm_head if key == "dspark" else g.head
+                markov = g.model.markov_head if key == "dspark" else None
+                g.short = Readout(head.weight, target.vocabulary_order, cap, rule, markov)
+            else:
+                g = cls(weights, key, p, target, target.capacity)
+        if capture:
+            g.capture()
         graphs[p] = g
     return graphs

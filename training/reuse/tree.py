@@ -197,6 +197,10 @@ class Proposal:
             cand = b.kernels.topk_ids(scores, 16)
         else:
             cand = scores.argsort(dim=-1, descending=True, stable=True)[:, :16].sort(-1).values
+        return self.select_candidates(cand, stash, ids)
+
+    def select_candidates(self, cand, stash, ids):
+        b = self.base
         raw = transition_scores(stash, b.norm, cand, ids, b.head, b.tg, b.tsv, b.bias)
         scores = (raw-raw.amax(-1, keepdim=True))/stash[1][1:, None, None].clamp_min(1e-6)
         rows = 31 if self.mode in ("tree-best31", "tree-branch31-segments") else 15
@@ -274,6 +278,8 @@ class TreeDraft(RivalDraft):
                 target.commit(cursor, order)
                 def take(x):
                     return x.index_select(1, order)
+            if getattr(self, "short", None) is not None and self.short.mode == "verified":
+                self.short.accept(take(out.logits)[0])
             if hasattr(self, "append_raw"):
                 self.append_raw([take(out.hidden_states[j+1])[0, -self.model.c.window:] for j in self.model.c.taps], n)
             else:

@@ -101,10 +101,15 @@ class Bridge:
             # Stable ordering makes tied CPU candidates reproducible. The GPU
             # kernel breaks ties inside its own set of selected 64-token chunks.
             cand = scores.argsort(dim=-1, descending=True, stable=True)[:, :16].sort(-1).values
+        else:
+            cand = self.kernels.topk_ids(scores, 16)
+        return self.select_candidates(cand, stash, ids)
+
+    def select_candidates(self, cand, stash, ids):
+        if not cand.is_cuda:
             return select_reference(stash, self.norm, cand, ids, self.head, self.tg, self.tsv, self.bias)
         raw, rms, packed = stash
         k, n = self.kernels, ids.size(1)
-        cand = k.topk_ids(scores, 16)
         idx = k.serial_table(raw, self.norm, cand, ids, self.head, self.tg,
                              self.tsv, packed, rms, self.bias, n)
         out = ids.new_empty((1, n-1))

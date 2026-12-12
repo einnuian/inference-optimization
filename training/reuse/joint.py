@@ -45,6 +45,49 @@ def depth_groups():
     ]
 
 
+def vocabulary_groups():
+    from .narrow import variants
+    return [
+        ("target", ("hf", "graph", "serial", "block-control")),
+        ("dspark", ("graph-7", "graph-11", "graph-tree-d11-w15-segments", *variants("dspark"))),
+        ("dflash-author", ("graph-15",)),
+        ("xpress", ("graph-512", "graph-full")),
+        ("dspine", ("graph-15", "graph-tree-double-segments", *variants("dspine"))),
+    ]
+
+
+def check_projections(methods, warm):
+    """Confirm valid global token IDs and reset every private buffer before timing."""
+    from .narrow import variants
+    results = []
+    for (key, policy), (target, draft) in methods.items():
+        if "vocab-" not in policy:
+            continue
+        control, cap, rule = variants(key)[policy]
+        baseline_target, baseline = methods[key, control]
+        if baseline_target is not target or baseline.model is not draft.model:
+            raise ValueError("Projection test changed the model")
+        for j, (_, prompt) in enumerate(warm):
+            n = prompt.size(1)
+            pos = target.all_pos[None]
+            out = target(prompt, pos[:, :n], target.make_cache(), True, True, logits_to_keep=1)
+            tokens = torch.cat([prompt, out.logits[:, -1].argmax(-1, keepdim=True)], 1)
+            draft.begin(tokens, out, pos, n)
+            block, _ = draft.propose(tokens, n)
+            stats = draft.short.audit()
+            if (not torch.isin(block.ids, draft.short.last_ids).all() or stats["rows"] < cap
+                    or (rule == "fixed" and stats["rows"] != cap)):
+                raise ValueError("Draft used a token outside its readout")
+            if key == "dspark" and control in TREE_SHAPES:
+                linear = methods[key, f"graph-vocab-{rule}-{cap}"][1]
+                linear.begin(tokens, out, pos, n)
+                guesses, _ = linear.propose(tokens,n)
+                if not torch.equal(guesses.ids, draft.refiner.grid.chain()):
+                    raise ValueError("Restricted tree lost its matching chain")
+            results.append(dict(key=key, policy=policy, warm=j, **stats))
+    return results
+
+
 def check_adapters(methods, warm):
     """Test the dense, recursive and provisional heads on the same real prefill."""
     checks = []
@@ -126,6 +169,9 @@ def register(methods, target, key, policies, model=None):
 def time_joint(args, methods, cases, warm, eos, timed, checks):
     """Retain the revisions and every graph across repeats. Count prefill on each call."""
     adapter_checks = check_adapters(methods, warm)
+    projections = check_projections(methods, warm)
+    if projections:
+        print("PROJECTIONS", projections, flush=True)
     if adapter_checks:
         print("ADAPTERS", adapter_checks, flush=True)
     for (key, p), (target, draft) in methods.items():
@@ -143,4 +189,4 @@ def time_joint(args, methods, cases, warm, eos, timed, checks):
                                    prompt_tokens=prompt.size(1), **r))
             print("PAIRED", repeat, i, "of", len(cases), flush=True)
     return dict(joint_peak_bytes=torch.cuda.max_memory_allocated(), interleaved=True,
-                adapter_checks=adapter_checks)
+                adapter_checks=adapter_checks, projections=projections)

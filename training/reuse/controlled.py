@@ -88,6 +88,10 @@ def compare_methods(folder, methods):
 
 def require_ordered_verifier(args):
     """All comparisons of block widths use the tested, row-invariant operations."""
+    if getattr(args, "vocabulary", False):
+        if args.mtp or args.node_sweep or args.depth_sweep or not args.joint:
+            raise ValueError("Use a separate paired vocabulary comparison")
+        args.segments = True
     if getattr(args, "depth_sweep", False):
         if args.mtp or args.node_sweep or not args.joint:
             raise ValueError("Compare depth and width in a separate interleaved run")
@@ -135,7 +139,7 @@ def benchmark(args):
         from .order_check import test_attention
         identity["attention"] = "chronological"
         identity["attention_checks"] = test_attention(shared=args.segments)
-        if args.node_sweep:
+        if args.node_sweep or args.depth_sweep:
             identity["attention_32"] = test_attention(shared=True, rows=32)
         print("Attention", identity["attention_checks"], flush=True)
     path = snapshot(args.root)
@@ -187,6 +191,14 @@ def benchmark(args):
         if args.depth_sweep:
             from .joint import depth_groups
             groups = depth_groups()
+        if args.vocabulary:
+            import time
+            from .joint import vocabulary_groups
+            from .narrow import training_ids, ORDER_SHA
+            groups = vocabulary_groups()
+            start = time.perf_counter()
+            vocab = training_ids(args.root)
+            identity.update(vocabulary=ORDER_SHA, ranking_seconds=time.perf_counter()-start)
         identity["depth_study"] = args.depth_sweep
         identity["node_study"] = args.node_sweep
         identity["segment_study"] = args.segments
@@ -228,6 +240,8 @@ def benchmark(args):
         controlled = StaticQwen(net, fixed=True, ordered=args.ordered)
     controlled.uniform_norm = args.uniform_norm
     controlled.uniform_silu = args.uniform_silu
+    if args.vocabulary:
+        controlled.vocabulary_order = vocab
     if args.trees or args.record_drafts or args.joint:
         controlled.capture_tree()
         if args.segments:
@@ -371,6 +385,7 @@ def main():
     ap.add_argument("--mtp", action="store_true")
     ap.add_argument("--node-sweep", action="store_true")
     ap.add_argument("--depth-sweep", action="store_true")
+    ap.add_argument("--vocabulary", action="store_true")
     ap.add_argument("--segments", action="store_true")
     ap.add_argument("--ordered", action="store_true")
     ap.add_argument("--check-order", action="store_true")
