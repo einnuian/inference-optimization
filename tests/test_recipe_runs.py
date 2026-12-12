@@ -117,6 +117,8 @@ class TestRecipeRuns(unittest.TestCase):
                     common_step, runs = training_set(order, panel, replay)
                     self.assertIsNone(common_step)
                     self.assertEqual([m["progress"]["step"] for _, _, m in runs.values()], [2304,288,36])
+                    from training.reuse.recipe_runs import exposure
+                    self.assertEqual(exposure(runs)["fixed_turns"], 18432)
                 for folder in paths:
                     receipt = folder/"trained.json"
                     saved = receipt.read_text()
@@ -132,6 +134,55 @@ class TestRecipeRuns(unittest.TestCase):
                 (paths[1]/"last.pt").write_text("different")
                 with self.assertRaises(ValueError):
                     training_set(paths, panel, replay)
+
+    def test_ten_pass_transfer_has_its_own_exposure_and_four_way_replay(self):
+        from training.reuse.capacity import expected_counts
+        from training.reuse.recipe_runs import transfer_signatures, exposure
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            panel, replay = root/"panel", root/"replay"
+            panel.mkdir()
+            replay.mkdir()
+            rows = [row(i, i, panel="selection" if i < 128 else "additional") for i in range(384)]
+            ref = write(panel, rows)
+            with patch("training.reuse.recipe_runs.FEATURES", ref), \
+                    patch("training.reuse.dspark_updates.FEATURES", ref):
+                specs = transfer_signatures()
+                for item in rows:
+                    item["models"] = dict.fromkeys(specs, item["models"]["new"])
+                write(replay, rows, ref)
+                info = replay/"complete.json"
+                data = json.loads(info.read_text())
+                folders = []
+                for name, sig in specs.items():
+                    path = root/name
+                    path.mkdir()
+                    folders.append(path)
+                    n = sig["steps"]
+                    anchors, labels = (200000, 900000) if n == 360 else expected_counts(name)
+                    progress = dict(step=n, validated=n, tokens=30000000, rows=labels, anchors=anchors)
+                    (path/"trained.json").write_text(json.dumps(dict(signature=sig,progress=progress)))
+                    ck = path/"last.pt"
+                    ck.write_text(name)
+                    data["revisions"][name] = sha_file(ck)
+                info.write_text(json.dumps(data))
+                step, runs = training_set(folders[::-1], panel, replay)
+                self.assertIsNone(step)
+                record = exposure(runs)
+                self.assertNotIn("fixed_turns", record)
+                self.assertEqual(list(record["turns_by_model"].values()), [18432,18432,18432,184320])
+                self.assertEqual(list(record["updates_by_model"].values()), [2304,2304,2304,360])
+                last = folders[-1]/"trained.json"
+                saved = last.read_text()
+                for field, bad in (("step",72), ("validated",36), ("anchors",10), ("rows",1800000)):
+                    receipt = json.loads(saved)
+                    receipt["progress"][field] = bad
+                    last.write_text(json.dumps(receipt))
+                    with self.assertRaises(ValueError, msg=field):
+                        training_set(folders, panel, replay)
+                last.write_text(saved)
+                with self.assertRaises(ValueError):
+                    training_set(folders[:-1], panel, replay)
 
     def test_confidence_control_requires_the_five_training_arms(self):
         for step, extra in ((2304, True), (2304, False), (256, False)):

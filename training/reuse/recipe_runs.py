@@ -16,6 +16,7 @@ from .supervision import selection
 from .train import BATCH, DATA_SHA, SEED, STEPS
 
 ORDER = ORIGINAL
+TRANSFER = "83ca3846848d0933598eb38fb2ca81d6d24acc0c"
 ACCUMULATION = "711f5f847f719dd994b5150bfc7f40fccaa9ef6c"
 DEPTH = "450fa670914661481cd4e89725cf19d370439cc5"
 REVISIT = "44843100399887226bbdbc1c767225042540bcf4"
@@ -56,6 +57,25 @@ def signatures(step, *, wide_control=False, detached=False, repeated=False):
         specs["detached-matched-64-256"] = dict(common, mode="detached", anchors=64,
                                                 release="80bf56b7466db374a808ba9164c7930b7f07c8cb")
     return specs
+
+
+def transfer_signatures():
+    """Time the complete transfer beside the three final one-pass controls."""
+    from .dspark_updates import signature
+    specs = signatures(STEPS)
+    fields = signature()
+    specs["overlap-assistant-512-deepspec-360"] = dict(
+        specs["overlap-matched-512-2304"], release=TRANSFER, **fields)
+    return specs
+
+
+def exposure(runs):
+    updates = {key: run[2]["progress"]["step"] for key, run in runs.items()}
+    turns = {key: updates[key]*run[2]["signature"]["batch"] for key, run in runs.items()}
+    fields = dict(updates_by_model=updates, turns_by_model=turns)
+    if len(set(turns.values())) == 1:
+        fields["fixed_turns"] = next(iter(turns.values()))
+    return fields
 
 
 def batch_signatures():
@@ -110,7 +130,13 @@ def training_set(folders, panel, replay, *, selection_replay=None):
     revisions = read(replay/"complete.json")["revisions"]
     step = read(folders[0]/"trained.json")["signature"]["limit"]
     by_turn = selection_replay is None and revisions.keys() == batch_signatures().keys()
-    if by_turn:
+    transfer = "overlap-assistant-512-deepspec-360" in revisions
+    if transfer:
+        if selection_replay is not None:
+            raise ValueError("Separate the ten-pass transfer from the depth comparison")
+        specs = transfer_signatures()
+        step = None
+    elif by_turn:
         specs = batch_signatures()
         step = None
     elif selection_replay is not None:
@@ -138,6 +164,14 @@ def training_set(folders, panel, replay, *, selection_replay=None):
             if "update_by" in specs[name]:
                 from .accumulation import check_counts
                 check_counts(specs[name], progress)
+            else:
+                from .capacity import check_progress
+                check_progress(name, progress)
+        if transfer:
+            if "transfer" in specs[name]:
+                if (progress.get("tokens", 0) <= 0 or not 184320 <= progress.get("anchors", 0) <= 184320*512
+                        or not progress["anchors"] <= progress["rows"] <= 7*progress["anchors"]):
+                    raise ValueError("Invalid ten-pass supervision counts")
             else:
                 from .capacity import check_progress
                 check_progress(name, progress)

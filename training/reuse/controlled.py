@@ -246,9 +246,8 @@ def benchmark(args):
                                   selection_replay=args.capacity_replay)
         groups.extend((name, POLICIES) for name in runs)
         if step is None:
-            from .accumulation import TURNS
-            identity.update(fixed_turns=TURNS, updates_by_model={
-                key: run[2]["progress"]["step"] for key, run in runs.items()})
+            from .recipe_runs import exposure
+            identity.update(exposure(runs))
         else:
             identity["fixed_update"] = step
         identity.update(validation_replay=sha_file(args.final_replay/"complete.json"),

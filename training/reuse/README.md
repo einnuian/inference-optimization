@@ -291,3 +291,5 @@ We average the gradients of 512 turns per update. We clip the norm at one. AdamW
 The optional stopping point changes only where execution pauses. A planned pause leaves a fixed checkpoint and the optimizer state. A Slurm interruption restarts the incomplete batch from the last full update. Only the completed ten-pass run writes `trained.json`. Each new allocation checks the imported code, sampler, loss, gradients and optimizer restart before training.
 
 We use these runs to test the settings in combination. The matched experiments above isolate the effects of the loss, coverage and number of turns per update.
+
+The four-way timing comparison uses the transfer at revision `83ca3846848d0933598eb38fb2ca81d6d24acc0c` and the three one-pass controls at update 2,304. Replay all four `last.pt` files together after training finishes. Supply the four directories to `--recipe-runs` with the same panel and replay. The receipt records updates and consumed turns separately for every model. The ten-pass model sees ten times as many turns as each control.
