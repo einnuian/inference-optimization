@@ -132,9 +132,18 @@ def compact_score(model, target, frame, teacher):
     return score(wrapper.markov_head, block, frame, teacher)
 
 
-def read_compact(path):
+def read_compact(path, *, receipt=None):
     payload = torch.load(path, map_location="cpu", weights_only=True)
     spec = payload["signature"]
+    if receipt is not None:
+        progress = receipt["progress"]
+        if digest(spec) != digest(receipt["signature"]):
+            raise ValueError("Training and checkpoint signatures disagree")
+        if "progress" in payload:
+            if digest(payload["progress"]) != digest(progress):
+                raise ValueError("Optimizer state and training receipt disagree")
+        elif payload["best"]["step"] != progress["validated"]:
+            raise ValueError("Expected fixed-update model weights")
     if (spec["model"] != asdict(Config()) or spec["data"] != DATA_SHA or
             spec["teacher"] != TARGET or spec["mode"] not in {"prefix", "uniform", "overlap"}):
         raise ValueError("Incompatible compact model")

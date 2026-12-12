@@ -1,0 +1,98 @@
+"""Pair each exact compact checkpoint with the CPU replay and both timed policies."""
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import patch
+
+import torch
+
+from training.candidate_retention import sha_file
+from training.reuse.compact import Config
+from training.reuse.controlled import require_ordered_verifier
+from training.reuse.graphdraft import prepare
+from training.reuse.joint import check_adapters
+from training.reuse.overlap import OverlapDraft
+from training.reuse.recipe_runs import POLICIES, load_trained, signatures, training_set
+from test_compact_graph import FakeTarget
+from test_paired import row, write
+
+
+class TestRecipeRuns(unittest.TestCase):
+    def test_timing_requires_the_reference_and_the_validation_replay(self):
+        args = NS(recipe_runs=["models"], recipe_panel="panel", final_replay="replay",
+                  compact=None, equal_weight=None, matched_extra=None, mtp=True, joint=True,
+                  wide=False, lengths=False, segments=False)
+        require_ordered_verifier(args)
+        self.assertTrue(args.segments and args.ordered and args.uniform_norm and args.uniform_silu)
+        for key, value in [("compact", "other"), ("mtp", False), ("final_replay", None),
+                           ("recipe_panel", None), ("joint", False)]:
+            with self.assertRaises(ValueError):
+                require_ordered_verifier(NS(**{**vars(args), key: value}))
+
+    def test_only_unchanged_matched_weights_reach_timing(self):
+        for step in (256, 2304):
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                panel, replay = root/"panel", root/"replay"
+                panel.mkdir()
+                replay.mkdir()
+                rows = [row(i, i, panel="selection" if i < 128 else "additional") for i in range(384)]
+                ref = write(panel, rows)
+                with patch("training.reuse.recipe_runs.FEATURES", ref):
+                    specs = signatures(step)
+                for item in rows:
+                    item["models"] = dict.fromkeys(specs, item["models"]["new"])
+                write(replay, rows, ref)
+                receipt = replay/"complete.json"
+                m = json.loads(receipt.read_text())
+                paths = []
+                for name, signature in specs.items():
+                    here = root/name
+                    paths.append(here)
+                    here.mkdir()
+                    (here/"trained.json").write_text(json.dumps(dict(
+                        signature=signature, progress=dict(step=step, validated=step))))
+                    ck = here/("fixed-0256.pt" if step == 256 else "last.pt")
+                    ck.write_text(name)
+                    m["revisions"][name] = sha_file(ck)
+                receipt.write_text(json.dumps(m))
+                with patch("training.reuse.recipe_runs.FEATURES", ref):
+                    actual, runs = training_set(paths[::-1], panel, replay)
+                    self.assertEqual((actual, list(runs)), (step, ["compact-"+n for n in specs]))
+                    with self.assertRaises(ValueError):
+                        training_set(paths[1:]+[paths[1]], panel, replay)
+                    ck.write_text("changed")
+                    with self.assertRaises(ValueError):
+                        training_set(paths, panel, replay)
+
+    @torch.inference_mode()
+    def test_overlap_uses_identical_weights_for_recursive_chain_and_tree(self):
+        torch.manual_seed(569)
+        toy = Config(target=16, vocab=79, taps=(0, 1), window=6, slots=7,
+                     width=16, ffn=32, heads=2, layers=1, rank=8)
+        name = "overlap-matched-512-256"
+        sig = signatures(256)[name]
+        meta = dict(signature=sig, progress=dict(validated=256, step=256))
+        key = "compact-"+name
+        with tempfile.TemporaryDirectory() as td:
+            ck = Path(td)/"fixed-0256.pt"
+            torch.save(dict(signature=sig, model=OverlapDraft(toy).state_dict(), best=dict(step=256)), ck)
+            run = (ck, sha_file(ck), meta)
+            with patch("training.reuse.diagnostic.OverlapDraft", side_effect=lambda: OverlapDraft(toy)):
+                model, _ = load_trained(key, run, device="cpu")
+                with self.assertRaises(ValueError):
+                    load_trained("wrong", run, device="cpu")
+                meta["progress"]["validated"] = 128
+                with self.assertRaises(ValueError):
+                    load_trained(key, run, device="cpu")
+        self.assertIsInstance(model, OverlapDraft)
+        target = FakeTarget()
+        target.emb.bfloat16()
+        target.head.bfloat16()
+        adapters = prepare(model, key, POLICIES, target, capture=False)
+        methods = {(key, p): (target, g) for p, g in adapters.items()}
+        checks = check_adapters(methods, [("first", torch.randint(0, 79, (1, 11)))])
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(checks[0]["matched"], 7)

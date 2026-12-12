@@ -88,6 +88,10 @@ def compare_methods(folder, methods):
 
 def require_ordered_verifier(args):
     """All comparisons of block widths use the tested, row-invariant operations."""
+    if getattr(args, "recipe_runs", None) or getattr(args, "recipe_panel", None):
+        if (not args.recipe_runs or not args.recipe_panel or not args.final_replay or not args.mtp
+                or args.compact or args.equal_weight or args.matched_extra):
+            raise ValueError("Supply the paired training runs, reference panel and replay for --mtp")
     if getattr(args, "vocabulary", False):
         if args.mtp or args.node_sweep or args.depth_sweep or not args.joint:
             raise ValueError("Use a separate paired vocabulary comparison")
@@ -101,7 +105,7 @@ def require_ordered_verifier(args):
             raise ValueError("The verification width sweep needs its own interleaved run")
         args.segments = True
     if getattr(args, "mtp", False):
-        if not args.compact or not args.joint:
+        if not args.joint or not (args.compact or getattr(args, "recipe_runs", None)):
             raise ValueError("Compare both seven-slot drafters with interleaved timing")
         args.segments = True
     if getattr(args, "segments", False) and not args.joint:
@@ -208,7 +212,13 @@ def benchmark(args):
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
     runs = {}
     compact_rules = ("fresh", "graph-7", *MTP_TREES) if args.mtp else ("fresh", "supported", "repair")
-    if args.matched_extra or args.final_replay:
+    if args.recipe_runs:
+        from .recipe_runs import POLICIES, training_set
+        step, runs = training_set(args.recipe_runs, args.recipe_panel, args.final_replay)
+        groups.extend((name, POLICIES) for name in runs)
+        identity.update(fixed_update=step, validation_replay=sha_file(args.final_replay/"complete.json"),
+                        training_sources={key: run[2]["signature"] for key, run in runs.items()})
+    elif args.matched_extra or args.final_replay:
         from .matched import fixed_runs
         runs = fixed_runs(args)
         for name in runs:
@@ -304,7 +314,10 @@ def benchmark(args):
                     else:
                         time_group(args, decoder, key, controls, cases, warm, eos, timed, checks, None)
                 continue
-            if key in runs:
+            if key in runs and args.recipe_runs:
+                from .recipe_runs import load_trained
+                model, weights[key] = load_trained(key, runs[key])
+            elif key in runs:
                 from .matched import load_final
                 model, weights[key] = load_final(runs[key])
             elif key in {"compact", "compact-uniform"}:
@@ -375,6 +388,8 @@ def main():
     ap.add_argument("--equal-weight", type=Path)
     ap.add_argument("--matched-extra", type=Path)
     ap.add_argument("--final-replay", type=Path)
+    ap.add_argument("--recipe-runs", type=Path, nargs="+")
+    ap.add_argument("--recipe-panel", type=Path)
     study = ap.add_mutually_exclusive_group()
     study.add_argument("--wide", action="store_true")
     study.add_argument("--lengths", action="store_true")
