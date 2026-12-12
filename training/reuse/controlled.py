@@ -93,6 +93,10 @@ def benchmark(args):
     source(args.root)
     identity = device_info(args.gpu)
     print("Runtime", identity, flush=True)
+    if args.isolate and not args.ordered:
+        raise ValueError("Use --ordered to test all attention kernels")
+    identity["uniform_norm"] = args.uniform_norm
+    identity["uniform_silu"] = args.uniform_silu
     if args.check_order and not args.ordered:
         raise ValueError("Use the chronological verifier for the order check")
     if args.ordered:
@@ -153,12 +157,20 @@ def benchmark(args):
                     count=args.count, cap=args.cap, repeats=args.repeats, panel=PANEL_SHA)
     write_json(folder / "identity.json", identity)
     matrix = tiles(net)
+    if args.isolate:
+        from .isolate import check_ops
+        probes = StaticQwen(net, fixed=True, ordered=True)
+        output = check_ops(probes, cases[3][1])
+        write_json(folder / "operators.json", dict(prompt=4, steps=32, comparisons=output))
+        del probes
     if args.trees or args.record_drafts:
         from .tree import TreeQwen
         controlled = TreeQwen(net, fixed=True, ordered=args.ordered)
         controlled.capture_tree()
     else:
         controlled = StaticQwen(net, fixed=True, ordered=args.ordered)
+    controlled.uniform_norm = args.uniform_norm
+    controlled.uniform_silu = args.uniform_silu
     widths = [*range(1, 9), 12, 16] if args.wide or args.rivals or args.trees or args.record_drafts else range(1, 9)
     if args.check_order:
         widths = sorted(set(widths) | {8, 12, 16})
@@ -261,6 +273,9 @@ def main():
     study.add_argument("--record-drafts", action="store_true")
     ap.add_argument("--ordered", action="store_true")
     ap.add_argument("--check-order", action="store_true")
+    ap.add_argument("--isolate", action="store_true")
+    ap.add_argument("--uniform-norm", action="store_true")
+    ap.add_argument("--uniform-silu", action="store_true")
     ap.add_argument("--include-local", action="store_true")
     ap.add_argument("--count", type=int, default=10, choices=[10, 20, 30])
     ap.add_argument("--cap", type=int, default=128, choices=[128, 256])

@@ -23,6 +23,19 @@ class OrderedTests(unittest.TestCase):
                     self.assertEqual(route[j, :len(path)].tolist(), path[::-1])
                     self.assertTrue((route[j, len(path):] == 1536).all())
 
+    def test_first_operator_by_layer_and_row(self):
+        from training.reuse.isolate import first_changed
+        a = torch.ones(1, 3, 5)
+        b = a.clone()
+        b[0, 2, 3] += .5
+        left = {(0, "same"): a, (1, "norm"): a, (1, "output"): b}
+        right = {(0, "same"): a, (1, "norm"): b, (1, "output"): a}
+        self.assertTrue(first_changed(left, left)["identical"])
+        d = first_changed(left, right)
+        self.assertEqual((d["layer"], d["operation"], d["by_row"]), (1, "norm", [0, 0, 1]))
+        with self.assertRaises(ValueError):
+            first_changed(left, {})
+
     def test_chain_scratch_rows_do_not_count_as_history(self):
         slots = torch.arange(61, 77)
         mask = torch.arange(100)[None] <= slots[:, None]
