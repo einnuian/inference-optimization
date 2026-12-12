@@ -1,0 +1,284 @@
+"""Random-initialization compact MTP study. No released drafter weights are loaded."""
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+from dataclasses import asdict
+import fcntl
+import math
+import os
+from pathlib import Path
+import random
+import shutil
+import signal
+import time
+import uuid
+
+import torch
+
+from ..candidate_retention import sha_file, sync_dir, write_json
+from ..native_export_contract import TARGET
+from ..regenerated_rows import RegeneratedRows
+from ..refresh_warmup import sample_cuts
+from .artifacts import device_info, digest, panel, read, snapshot, target_model
+from .compact import Compact, CompactDraft, Config
+from .pilot import append, run_one
+from .supervision import distill, selection, validation_cut
+
+DATA_SHA = "396851d9209466a7e29e0ec9f8109e77cb5c21bdd7d6ea41a91f280dc9a0988e"
+SEED = 42
+BATCH = 8
+ANCHORS = 64
+STEPS = 2304
+MILESTONES = (0, 32, 128, 256, 512, 1024, 1536, 2048, STEPS)
+STOP = False
+
+
+def request_stop(*_):
+    global STOP
+    STOP = True
+
+
+def atomic_save(path, payload):
+    if shutil.disk_usage(path.parent).free < 4 * 1024**3:
+        raise OSError("Insufficient shared scratch space for a safe checkpoint")
+    temp = path.with_suffix(f".{os.getpid()}.partial")
+    try:
+        with temp.open("xb") as f:
+            torch.save(payload, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, path)
+        sync_dir(path.parent)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def learning_rate(step):
+    if step <= 64:
+        return 4e-4 * step / 64
+    return 4e-5 + 1.8e-4*(1+math.cos(math.pi*(step-64)/(STEPS-64)))
+
+
+def check_data(folder, train, valid):
+    manifest = read(folder / "manifest.json")
+    if sha_file(folder / "manifest.json") != DATA_SHA or train.groups & valid.groups:
+        raise ValueError("Changed training data or overlapping validation groups")
+    if (len(train), len(valid)) != (18618, 2098):
+        raise ValueError("Unexpected split sizes")
+    for rows in [train, valid]:
+        if rows.sha256 != manifest["files"][rows.path.name]:
+            raise ValueError("Split contents have changed")
+
+
+def describe(v):
+    loss, kl, top1, n1, top2, n2, rows, mass = v.tolist()
+    return dict(loss=loss, kl=kl, first=[int(top1), int(n1)], second=[int(top2), int(n2)],
+                supervised=int(rows), weight=mass)
+
+
+@torch.no_grad()
+def validate(model, target, rows, mode):
+    """Identical clean positions to the previous 128-turn correction screen."""
+    model.eval()
+    values = []
+    for index in selection(rows, 128):
+        if STOP:
+            return None
+        row = rows[index]
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            _, stats = distill(model, target, row, validation_cut(row, index), mode)
+        values.append(stats)
+    v = torch.stack(values).sum(0)
+    v[:2] /= len(values)
+    return describe(v)
+
+
+def recipe(mode, gpu, order):
+    return dict(model=asdict(Config()), mode=mode, teacher=TARGET, data=DATA_SHA,
+                seed=SEED, order=digest(order), batch=BATCH, anchors=ANCHORS, steps=STEPS,
+                gpu=gpu, release=os.environ["REUSE_COMMIT"], torch=str(torch.__version__))
+
+
+def restore_or_start(folder, model, optimizer, signature):
+    path = folder / "last.pt"
+    if not path.exists():
+        return dict(step=0, best=None, rows=0, tokens=0, validated=-1)
+    ck = torch.load(path, map_location="cpu", weights_only=True)
+    if signature != ck["signature"]:
+        raise RuntimeError("The saved training run used different inputs")
+    model.load_state_dict(ck["model"], strict=True)
+    optimizer.load_state_dict(ck["optimizer"])
+    torch.set_rng_state(ck["rng"])
+    if "cuda_rng" in ck:
+        torch.cuda.set_rng_state(ck["cuda_rng"])
+    if ck["progress"]["best"] is not None and not candidate(folder, ck["progress"]["best"]).is_file():
+        raise ValueError("Missing selected weights")
+    return ck["progress"]
+
+
+def candidate(folder, best):
+    return folder / f"candidate-{best['step']:04d}.pt"
+
+
+def persist(path, signature, progress, model, optimizer):
+    state = dict(signature=signature, progress=progress, model=model.state_dict(),
+                 optimizer=optimizer.state_dict(), rng=torch.get_rng_state())
+    if next(model.parameters()).is_cuda:
+        state["cuda_rng"] = torch.cuda.get_rng_state()
+    atomic_save(path, state)
+
+
+def train(args, target, train, valid, identity):
+    torch.manual_seed(SEED)
+    model = Compact().cuda()
+    count = sum(p.numel() for p in model.parameters())
+    opt = torch.optim.AdamW(model.parameters(), lr=learning_rate(1), betas=(0.9, 0.95),
+                            weight_decay=0.01, fused=True)
+    order = selection(train, STEPS * BATCH)
+    sig = dict(recipe(args.mode, args.gpu, order), limit=args.limit)
+    folder = args.out
+    progress = restore_or_start(folder, model, opt, sig)
+    print("TRAIN", count, progress, flush=True)
+    stem = f"{identity['slurm']}-{uuid.uuid4().hex[:8]}"
+    write_json(folder / f"run-{stem}.json", dict(runtime=identity, trainable=count,
+               signature=sig, initial_progress=progress.copy()))
+    with (folder / f"curve-{stem}.jsonl").open("x") as log:
+        while True:
+            step = progress["step"]
+            if step in MILESTONES and progress["validated"] != step and not STOP:
+                metrics = validate(model, target, valid, args.mode)
+                if metrics:
+                    append(log, dict(step=step, validation=metrics))
+                    print("VALID", step, metrics, flush=True)
+                    score = (metrics["first"][0], metrics["second"][0], -metrics["kl"])
+                    if not math.isfinite(metrics["loss"]):
+                        raise FloatingPointError("Nonfinite validation loss")
+                    previous = progress["best"]
+                    if previous is None or score > previous["score"]:
+                        progress["best"] = dict(step=step, score=score, metrics=metrics)
+                        # Publish the new candidate before replacing the resume pointer.
+                        atomic_save(candidate(folder, progress["best"]), dict(
+                            signature=sig, model=model.state_dict(), best=progress["best"]))
+                    progress["validated"] = step
+                    persist(folder / "last.pt", sig, progress, model, opt)
+                    if previous is not None and previous != progress["best"]:
+                        candidate(folder, previous).unlink(missing_ok=True)
+            if STOP:
+                persist(folder / "last.pt", sig, progress, model, opt)
+                raise SystemExit(75)
+            if step == args.limit:
+                break
+            if step and step % 128 == 0 and step not in MILESTONES:
+                persist(folder / "last.pt", sig, progress, model, opt)
+            model.train()
+            lr = learning_rate(step+1)
+            opt.param_groups[0]["lr"] = lr
+            opt.zero_grad(set_to_none=True)
+            stats = []
+            tokens = 0
+            begin = time.perf_counter()
+            for cursor in range(step*BATCH, (step+1)*BATCH):
+                if STOP:
+                    break
+                row = train[order[cursor]]
+                cuts = sample_cuts(len(row["completion_ids"]), ANCHORS, SEED, cursor)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    loss, summary = distill(model, target, row, cuts, args.mode)
+                (loss / BATCH).backward()
+                tokens += len(row["prompt_ids"]) + len(row["completion_ids"])
+                stats.append(summary)
+            if STOP:  # No update occurred. Resume from the start of the interrupted batch.
+                continue
+            norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
+            v = torch.stack(stats).sum(0)
+            v[:2] /= BATCH
+            metrics = describe(v)
+            if not math.isfinite(metrics["loss"]):
+                raise FloatingPointError("Nonfinite training loss")
+            opt.step()
+            torch.cuda.synchronize()
+            elapsed = time.perf_counter()-begin
+            progress.update(step=step+1, rows=progress["rows"] + metrics["supervised"],
+                            tokens=progress["tokens"] + tokens)
+            record = dict(step=step+1, train=metrics, lr=lr, norm=float(norm), tokens=tokens,
+                          seconds=elapsed, max_bytes=torch.cuda.max_memory_allocated())
+            append(log, record)
+            if step < 2 or (step+1) % 32 == 0:
+                print("UPDATE", record, flush=True)
+    chosen = candidate(folder, progress["best"])
+    best = torch.load(chosen, map_location="cpu", weights_only=True)
+    if best["signature"] != sig or best["best"] != progress["best"]:
+        raise ValueError("Selected weights and validation evidence disagree")
+    model.load_state_dict(best["model"], strict=True)
+    if not (folder / "selected.pt").exists():
+        os.link(chosen, folder / "selected.pt")
+    if not os.path.samefile(chosen, folder / "selected.pt"):
+        raise ValueError("Selected checkpoint changed")
+    write_json(folder / "trained.json", dict(progress=progress, signature=sig,
+               selected_sha256=sha_file(folder / "selected.pt")))
+    return model.eval().bfloat16()
+
+
+def evaluate(folder, target, model, path, identity):
+    warm, cases = panel(path, 10, 128)
+    eos = set(read(path / "generation_config.json")["eos_token_id"])
+    rules = ["serial", "fresh", "repair", "supported"]
+    def run(rule, prompt, cap):
+        draft = None if rule == "serial" else CompactDraft(model, target, rule)
+        return run_one(target, draft, rule, prompt, cap, eos)
+    for rule in rules:
+        run(rule, warm[0][1], 32)
+    file = folder / f"development-{uuid.uuid4().hex[:8]}.jsonl"
+    with file.open("x") as stream:
+        for rep in range(2):
+            for label, prompt in (cases if rep == 0 else reversed(cases)):
+                order = rules[:]
+                random.Random(label).shuffle(order)
+                for rule in (order if rep == 0 else reversed(order)):
+                    if STOP:
+                        raise SystemExit(75)
+                    result = run(rule, prompt, 128)
+                    append(stream, dict(prompt=label, repeat=rep, policy=rule,
+                                        key="target" if rule == "serial" else "compact", **result))
+    write_json(folder / "evaluated.json", dict(file=file.name, sha256=sha_file(file),
+               selected_sha256=sha_file(folder / "selected.pt"), gpu=identity))
+
+
+def entry():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--gpu", choices=("A6000", "L40", "L40S"), required=True)
+    parser.add_argument("--mode", choices=("prefix", "uniform"), required=True)
+    parser.add_argument("--limit", type=int, choices=(256, STEPS), required=True)
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    signal.signal(signal.SIGUSR1, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+    data = args.root / "data/local-round1"
+    with (args.out / "lease").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if (args.out / "evaluated.json").exists():
+            return
+        identity = device_info(args.gpu)
+        print("RUNTIME", identity, flush=True)
+        with closing(RegeneratedRows(data / "train.jsonl", split="train", revision=TARGET)) as train_rows, \
+                closing(RegeneratedRows(data / "validation-selection.jsonl",
+                                        split="validation_selection", revision=TARGET)) as val_rows:
+            check_data(data, train_rows, val_rows)
+            path = snapshot(args.root)
+            target = target_model(path)
+            model = train(args, target, train_rows, val_rows, identity)
+            gc_after_training()
+            evaluate(args.out, target, model, path, identity)
+
+
+def gc_after_training():
+    import gc
+    gc.collect()
+    torch.cuda.empty_cache()
+
+
+if __name__ == "__main__":
+    entry()

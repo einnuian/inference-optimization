@@ -1,0 +1,188 @@
+"""Test verifier consistency and time matched greedy decoding on a physical non-H100 GPU."""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import gc
+from pathlib import Path
+
+import torch
+
+from ..candidate_retention import sha_file, write_json
+from .artifacts import PANEL_SHA, device_info, digest, panel, read, resolve, snapshot, source, target_model
+from .decode import generate
+from .pilot import append, load_model, run_one, time_group
+from .static import StaticQwen
+
+
+@torch.inference_mode()
+def tiles(net):
+    from .matmul import linear
+    measures = []
+    a, m = net.model.layers[0].self_attn, net.model.layers[0].mlp
+    for layer in [a.q_proj, a.k_proj, m.up_proj, m.down_proj, net.lm_head]:
+        n, k = layer.weight.shape
+        xs = torch.randn(8, k, device="cuda", dtype=torch.bfloat16)
+        ref = torch.nn.functional.linear(xs.float(), layer.weight.float())
+        y = linear(xs, layer)
+        serial = torch.cat([linear(row[None], layer) for row in xs])
+        ratio = float(torch.linalg.vector_norm(y.float()-ref) / torch.linalg.vector_norm(ref))
+        same = torch.equal(y, serial)
+        if not same or ratio > .005 or not torch.isfinite(y).all():
+            raise ValueError(f"Projection check failed: {k=} {n=} {ratio=} {same=}")
+        measures.append(dict(k=k, n=n, relative_l2=ratio, same=same))
+    print("Matrix checks", measures, flush=True)
+    return measures
+
+
+@torch.inference_mode()
+def verify(net, target, prompt, top=8):
+    """Restore the exact same prefill before each path. Compare every logit row."""
+    gold, _ = generate(net, prompt, None, top+2, set())
+    ids = prompt.new_tensor([gold[:top]])
+    n = prompt.size(1)
+    pos = torch.arange(n+top, device=prompt.device)[None]
+    def eval_steps(widths):
+        store = target.make_cache()
+        target(prompt, pos[:, :n], store, True, False, logits_to_keep=1)
+        start = 0
+        values = []
+        for width in widths:
+            end = start+width
+            y = target(ids[:, start:end], pos[:, n+start:n+end], store, True, False)
+            values.append(y.logits[0].clone())
+            start = end
+        return torch.cat(values)
+    reference = eval_steps([1]*top)
+    data = []
+    for width in sorted(n for n in target.graphs if 1 < n <= top):
+        y = eval_steps([width]+[1]*(top-width))
+        matches = int((reference.argmax(-1) == y.argmax(-1)).sum())
+        data.append(dict(width=width, identical=torch.equal(y, reference),
+                         max_delta=float((y-reference).abs().max()), matches=matches))
+    if not torch.isfinite(reference).all():
+        raise ValueError("Non-finite static Qwen outputs")
+    details = dict(native_same=int((ids.new_tensor(gold[1:top+1]) == reference.argmax(-1)).sum()),
+                   rows=top, widths=data)
+    print("Row checks", details, flush=True)
+    return details
+
+
+def compare_methods(folder, methods):
+    records = defaultdict(dict)
+    import json
+    for line in (folder / "results.jsonl").read_text().splitlines():
+        r = json.loads(line)
+        records[(r["key"], r["policy"])][r["prompt"], r["repeat"]] = r["ids"]
+    ref = records["target", "serial"]
+    native = records["target", "hf"]
+    out = {}
+    for pair in methods:
+        rows = records[pair]
+        if set(rows) != set(ref) or set(ref) != set(native):
+            raise ValueError("Missing paired measurement rows")
+        out["/".join(pair)] = dict(pairs=len(rows), native=sum(native[k] == rows[k] for k in ref),
+                                   controlled=sum(ref[k] == rows[k] for k in ref))
+    return out
+
+
+@torch.inference_mode()
+def benchmark(args):
+    folder = args.out
+    folder.mkdir(parents=True, exist_ok=False)
+    source(args.root)
+    identity = device_info(args.gpu)
+    print("Runtime", identity, flush=True)
+    path = snapshot(args.root)
+    warm, cases = panel(path, args.count, args.cap)
+    eos = set(read(path / "generation_config.json")["eos_token_id"])
+    net = target_model(path, disable_mmap=True)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    groups = [
+        ("target", ("hf", "graph", "serial", "block-control")),
+        ("dspark", ("fresh", "supported", "agreement", "repair")),
+        ("dflash-deepspec", ("fresh",)), ("eagle3", ("fresh",))]
+    if args.wide:
+        from .wide import WIDE
+        groups[1] = ("dspark", WIDE)
+        groups.insert(2, ("dflash-author", ("fresh",)))
+    if args.include_local:
+        groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
+    if args.compact:
+        groups.append(("compact", ("fresh", "supported", "repair")))
+    identity.update(groups=groups, scope="development", mode="greedy-bf16-static",
+                    count=args.count, cap=args.cap, repeats=args.repeats, panel=PANEL_SHA)
+    write_json(folder / "identity.json", identity)
+    matrix = tiles(net)
+    controlled = StaticQwen(net, fixed=True)
+    controlled.capture([*range(1, 9), 12, 16] if args.wide else range(1, 9))
+    graph = StaticQwen(net, fixed=False)
+    graph.capture([1])
+    widths = [verify(net, controlled, x, 16 if args.wide else 8) for _, x in warm]
+    write_json(folder / "diagnosis.json", dict(matrix=matrix, widths=widths))
+    weights = {}
+    with (folder / "results.jsonl").open("x") as timed, (folder / "audits.jsonl").open("x") as checks:
+        for key, policies in groups:
+            if key == "target":
+                for decoder, controls in [(net, ["hf"]), (graph, ["graph"]),
+                                          (controlled, ["serial", "block-control"])]:
+                    time_group(args, decoder, key, controls, cases, warm, eos, timed, checks, None)
+                continue
+            if key == "compact":
+                from .compact import Compact
+                from .train import DATA_SHA
+                meta = read(args.compact / "trained.json")
+                ck = args.compact / "selected.pt"
+                if meta["selected_sha256"] != sha_file(ck):
+                    raise ValueError("Selected checkpoint changed")
+                weights[key] = meta["selected_sha256"]
+                state = torch.load(ck, map_location="cpu", weights_only=True)
+                if (digest(state["signature"]) != digest(meta["signature"])
+                        or state["signature"]["teacher"] != identity["target"]
+                        or state["signature"]["data"] != DATA_SHA
+                        or digest(state["best"]) != digest(meta["progress"]["best"])):
+                    raise ValueError("Compact checkpoint selection differs")
+                model = Compact()
+                model.load_state_dict(state["model"], strict=True)
+                model.eval().requires_grad_(False).bfloat16().cuda()
+                del state
+            elif key == "dflash-author":
+                from .wide import author
+                p, weights[key] = resolve(args.root, key)
+                model = author(args.root, p)
+            else:
+                p, weights[key] = resolve(args.root, key)
+                model = load_model(p, key, disable_mmap=True)
+            torch.cuda.reset_peak_memory_stats()
+            time_group(args, controlled, key, policies, cases, warm, eos, timed, checks, model)
+            print("PEAK", key, torch.cuda.max_memory_allocated(), flush=True)
+            del model
+            gc.collect()
+            torch.cuda.empty_cache()
+        for label, prompt in cases:
+            r = run_one(controlled, None, "serial", prompt, args.cap, eos)
+            append(checks, dict(key="target", policy="end-control", prompt=label, **r))
+    match = compare_methods(folder, [(k, p) for k, ps in groups for p in ps])
+    print("Parity", match)
+    write_json(folder / "receipt.json", dict(
+        weights=weights, parity=match, errors={}, status="measured",
+        results_sha256=sha_file(folder / "results.jsonl"), checks_sha256=sha_file(folder / "audits.jsonl")))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--gpu", required=True, choices=["A6000", "L40S", "L40"])
+    ap.add_argument("--compact", type=Path)
+    ap.add_argument("--wide", action="store_true")
+    ap.add_argument("--include-local", action="store_true")
+    ap.add_argument("--count", type=int, default=10, choices=[10, 20, 30])
+    ap.add_argument("--cap", type=int, default=128, choices=[128, 256])
+    ap.add_argument("--repeats", type=int, default=2, choices=[2, 4])
+    torch.manual_seed(42)
+    benchmark(ap.parse_args())
+
+
+if __name__ == "__main__":
+    main()

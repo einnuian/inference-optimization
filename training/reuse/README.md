@@ -1,0 +1,107 @@
+# Can a correction save a drafter pass?
+
+This study tests two questions separately. The first asks whether a trained parallel predictor can reuse work after Qwen rejects a token. The second asks how much a compact predictor can learn from the existing training conversations. Both experiments use frozen Qwen3-8B. These development prompts have already served earlier experiments. A final evaluation needs unseen prompts.
+
+## Measure the mechanism with released weights
+
+The primary comparison uses the same released DSpark weights and the same physical GPU for both paths. The `fresh` path runs the drafter at the start of every round. The `supported` path can reuse the remainder of a block once. Every path asks Qwen to check the proposed tokens.
+
+DSpark computes one base vocabulary score vector for each of seven positions. Its first-order prediction layer adds a score vector that depends on the preceding token. For fixed base scores and deterministic greedy selection, the previous token determines the next choice.
+
+For example, suppose Qwen accepts positions 1 and 2 and supplies a correction at position 3. Four saved positions remain. We apply the first-order layer at position 4 using Qwen's correction. If the winner at position 4 matches the old prediction, position 5 sees the same predecessor as before. Applying that reasoning at each successive position recovers the old suffix under the saved scores. A fresh backbone pass may produce different scores.
+
+The primary rule requires at least four remaining positions and a match at the repaired position. Qwen must also have predicted the next two draft tokens under the rejected history. Those two votes supply evidence about the usefulness of a suffix. They confer no authority to commit a token. The verifier discards its rejected key and value entries and rechecks the new draft from the corrected prefix. The drafter collects committed features from both rounds before its next fresh pass.
+
+| Policy | Action after a correction |
+| --- | --- |
+| `fresh` | Run the full drafter on the new prefix. |
+| `copy` | Propose the unused suffix whenever one remains. |
+| `repair` | Recompute the first-order choices on every remaining saved score vector. |
+| `agreement` | Copy at least four remaining guesses when Qwen agreed with the first two under the rejected history. |
+| `rejoin` | Copy at least four remaining guesses when the first repaired choice matches. |
+| `supported` | Require both checks and at least four remaining guesses. |
+
+The first screen also runs the released DeepSpec DFlash and EAGLE-3 models, the locally trained DFlash and DSpark models, and serial Qwen. The shape control asks Qwen to process an eight-row block with dummy continuation tokens and retain only its first prediction. That isolates numerical changes associated with verification shape. The ordinary one-token path supplies the speed reference.
+
+Every method uses batch size one, greedy selection, the same non-thinking template, BF16, SDPA attention and a limit of 128 new tokens. Each parallel method can propose up to seven tokens. The pilot holds confidence scheduling off to isolate the intervention. The DeepSpec DFlash checkpoint and the authors' original 16-row checkpoint have distinct implementations. P-EAGLE uses a separate serving backend. Report backend and scheduling differences explicitly.
+
+Each GPU runs two warm prompts, then ten exposed prompts twice per method. The second repeat reverses prompt and within-model policy order. Each model runs in a separate group, so inter-model timings can include temporal effects. A final serial pass measures drift. Timing covers prompt processing through returned token IDs, with GPU synchronization at both boundaries. Startup, tokenization, warmups and audit traces fall outside this interval.
+
+Compute throughput as total returned tokens divided by total elapsed request time. On one GPU, compute GPU-seconds per thousand output tokens as 1,000 divided by that throughput. These two summaries express one observation. Count matching output sequences and the earliest mismatching index. Resample complete prompts with both repeats together to describe uncertainty. Ten prompts provide a diagnostic sample. A mismatch prevents a claim of identical greedy behavior on the full panel. A gain over serial Qwen establishes only the comparison to serial Qwen. The reuse claim requires a gain over fresh DSpark under the same setup.
+
+## Measure the learning recipe
+
+The compact drafter starts with 68,254,720 randomly initialized parameters. It uses frozen target input embeddings, output weights and features from Qwen layers 1, 17 and 33, counting from zero. It reads at most 32 committed positions before the anchor and the anchor token embedding. Two layers of width 1,024 process seven future positions jointly. A rank-128 update uses the preceding token at each step. The teacher supplies all labels and receives no gradients.
+
+The frozen split contains 18,618 training turns from 12,076 conversations and 2,098 validation turns from 1,342 conversations. Each optimizer update averages eight turns. For each turn, a seeded draw chooses up to 64 distinct assistant positions. A prediction window contains up to seven positions and ends at the answer boundary. Across 2,304 updates the experiment uses 18,432 distinct turns, 1,167,256 anchors and 8,105,875 prediction labels. Overlapping windows can use the same answer token more than once.
+
+Each loss gives forward KL divergence from the teacher a coefficient of 0.75. Cross-entropy on the teacher's greedy choice and cosine distance to its final hidden state each have a coefficient of 0.25. For the zero-based slot j, the primary objective weights valid positions by exp(−j / 2.5). It multiplies slot zero by 1.5. A mismatch between any earlier stored token and Qwen's greedy choice reduces the remaining weights by a factor of four. That test measures consistency with the stored prefix. Live draft acceptance requires an independent rollout. Normalize by the sum of weights in each turn.
+
+The uniform control gives each valid position equal weight, with the same initialization seed, turns, cuts, loss components and update schedule. Compare the two at step 256 on the same 128 fixed validation positions. The primary screening metric counts first-position matches. Also report second-position matches with a reference predecessor and unweighted mean KL. The control changes all weighting factors together. A win for the primary recipe would support the combined change.
+
+AdamW uses betas 0.9 and 0.95, weight decay 0.01 and a gradient norm limit of one. The learning rate rises linearly for 64 steps to 0.0004 and falls by cosine decay to 0.00004 at step 2,304. Validation selects by first-position matches, then second-position matches and then lower unweighted mean KL. Each completed run evaluates its selected checkpoint on the development prompts. Only a later comparison that loads the selected model alongside the released competitors on a shared card can rank them.
+
+## Secondary tests
+
+The A6000 screen reached all seven correct guesses in 134 of 442 fresh DSpark rounds. The second experiment asks whether a block trained for seven predictions can cover 15 at inference. The directed mask lets the extra queries read committed history and the seven original positions. Its first seven queries keep their original attention neighborhood. This property constrains the graph. The arithmetic can still drift.
+
+The `open` control gives every position full visibility within its own block. The `read` queries access only history and the original seven. The `stair` extension also sees earlier additional positions and itself. The `tail` extension lets the new queries read each other. In the offline simulation, the 11-position counters truncate drafts that used 15 queries. The GPU study uses actual widths seven and 15. The authors' original DFlash has a separate 16th row for the anchor.
+
+The `index` variant keeps the 64 highest base scores for each position. On those candidates, a first-order head defines a function from predecessor index to successor index. The parallel prefix algorithm composes adjacent functions in four doubling stages for 15 guesses. It returns the same path as greedy lookup on those fixed tables. Truncation, ties and lower-precision matrix products can change a draft. Qwen still verifies the resulting token IDs. Prior work includes [corrective prefix attention](https://arxiv.org/abs/2611.31112) and [ReAnchor](https://arxiv.org/abs/2610.26531).
+
+In the controlled experiment, `target/hf` is ordinary Transformers. `target/graph` uses standard PyTorch projections in a captured single-token decoder. `target/serial` uses a captured single-token decoder with the same fixed reduction order as the speculative verifier. The latter supplies the within-backend reference. Check `diagnosis.json` for per-width arithmetic and `receipt.json` for both native and controlled matches. Compare complete timing against every relevant serial reference.
+
+The original recipe comparison ended its equal-weight control at 256 updates. Equal weighting scored 43/128 first-token matches versus 40/128 for prefix weighting. The extension to 2,304 updates follows that observation. `continue_control.py` validates the full original signature and copies both the checkpoint and optimizer into a distinct run. It changes only the early stop limit. The primary and extended controls use the same sampling order. This follow-up is exploratory.
+
+## Run and verify
+
+Set `HPML_TRAIN_ROOT` to the existing directory with the approved teacher snapshot, released checkpoints, original source checkouts, `data/local-round1` and the `baselines-torch291-cu126` environment. Each script expects the frozen assets in [the catalog](../released_qwen3_8b.json). The CPU simulations also need the original greedy references identified by `trajectory.TRACE`. Keep this study separate from any active data writer.
+
+1. Stage a clean release from the repository root. Use a new, empty source directory for every revision.
+
+```bash
+set -euo pipefail
+export REUSE_COMMIT="$(git rev-parse HEAD)"
+study="$HPML_TRAIN_ROOT/research-reuse-dec12"
+mkdir -p "$study/source" "$study/logs"
+release="$study/source/$REUSE_COMMIT"
+mkdir "$release"
+git archive HEAD training tests | tar -x -C "$release"
+cd "$release"
+find . -type f ! -name release.sha256 -print0 | sort -z | xargs -0 sha256sum > release.sha256
+sha256sum --check --quiet release.sha256
+```
+
+2. Select one experiment at a time. The examples use one A6000 per GPU job. For L40S or L40, change the resource type to `l40s` or `l40` and the positional argument to `L40S` or `L40`. Use the batch scripts on the cluster under the applicable account and partition.
+
+```bash
+sbatch --gres=gpu:A6000:1 training/reuse/pilot.sbatch A6000
+sbatch --gres=gpu:A6000:1 training/reuse/train.sbatch A6000 prefix 2304
+sbatch --gres=gpu:A6000:1 training/reuse/train.sbatch A6000 uniform 256
+sbatch training/reuse/trajectory.sbatch
+sbatch training/reuse/extension.sbatch
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000
+```
+
+3. On a CPU node with verified weights, run `python -m training.reuse.check_wide --root "$HPML_TRAIN_ROOT"`. Once the compact model has a verified `trained.json` and `selected.pt`, pass its folder to the shared comparison.
+
+```bash
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --wide --compact "$compact"
+```
+
+4. When SLURM signals an approaching time limit, wait for the training process to save its last completed update and exit with code 75. Submit the original request from the same release with the same arguments. The trainer checks the signature, optimizer and random state before advancing. A completed `evaluated.json` ends that run.
+
+5. On a completed folder, regenerate the [compact research tables](../../measurements/results/qwen3-draft-reuse/README.md). Keep comparisons within each allocation.
+
+```bash
+python -m training.reuse.summarize "$folder"
+python -m training.reuse.export "$folder" > "$table"
+```
+
+Run the focused tests from the repository root in an environment with PyTorch. The pinned Transformers environment also exercises the Qwen3 cache test.
+
+```bash
+for name in compact continue_control extension greedy_reuse reuse_summary static_qwen trajectory wide; do
+    python -B -m unittest discover -s tests -p "test_${name}.py"
+done
+```
