@@ -36,12 +36,12 @@ def tiles(net):
 
 
 @torch.inference_mode()
-def verify(net, target, prompt):
+def verify(net, target, prompt, top=8):
     """Restore the exact same prefill before each path. Compare every logit row."""
-    gold, _ = generate(net, prompt, None, 10, set())
-    ids = prompt.new_tensor([gold[:8]])
+    gold, _ = generate(net, prompt, None, top+2, set())
+    ids = prompt.new_tensor([gold[:top]])
     n = prompt.size(1)
-    pos = torch.arange(n+8, device=prompt.device)[None]
+    pos = torch.arange(n+top, device=prompt.device)[None]
     def eval_steps(widths):
         store = target.make_cache()
         target(prompt, pos[:, :n], store, True, False, logits_to_keep=1)
@@ -53,17 +53,17 @@ def verify(net, target, prompt):
             values.append(y.logits[0].clone())
             start = end
         return torch.cat(values)
-    reference = eval_steps([1]*8)
+    reference = eval_steps([1]*top)
     data = []
-    for width in range(2, 9):
-        y = eval_steps([width]+[1]*(8-width))
+    for width in sorted(n for n in target.graphs if 1 < n <= top):
+        y = eval_steps([width]+[1]*(top-width))
         matches = int((reference.argmax(-1) == y.argmax(-1)).sum())
         data.append(dict(width=width, identical=torch.equal(y, reference),
                          max_delta=float((y-reference).abs().max()), matches=matches))
     if not torch.isfinite(reference).all():
         raise ValueError("Non-finite static Qwen outputs")
-    details = dict(native_same=int((ids.new_tensor(gold[1:9]) == reference.argmax(-1)).sum()),
-                   rows=8, widths=data)
+    details = dict(native_same=int((ids.new_tensor(gold[1:top+1]) == reference.argmax(-1)).sum()),
+                   rows=top, widths=data)
     print("Row checks", details, flush=True)
     return details
 
@@ -102,6 +102,10 @@ def benchmark(args):
         ("target", ("hf", "graph", "serial", "block-control")),
         ("dspark", ("fresh", "supported", "agreement", "repair")),
         ("dflash-deepspec", ("fresh",)), ("eagle3", ("fresh",))]
+    if args.wide:
+        from .wide import WIDE
+        groups[1] = ("dspark", WIDE)
+        groups.insert(2, ("dflash-author", ("fresh",)))
     if args.include_local:
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
     if args.compact:
@@ -111,10 +115,10 @@ def benchmark(args):
     write_json(folder / "identity.json", identity)
     matrix = tiles(net)
     controlled = StaticQwen(net, fixed=True)
-    controlled.capture(range(1, 9))
+    controlled.capture([*range(1, 9), 16] if args.wide else range(1, 9))
     graph = StaticQwen(net, fixed=False)
     graph.capture([1])
-    widths = [verify(net, controlled, x) for _, x in warm]
+    widths = [verify(net, controlled, x, 16 if args.wide else 8) for _, x in warm]
     write_json(folder / "diagnosis.json", dict(matrix=matrix, widths=widths))
     weights = {}
     with (folder / "results.jsonl").open("x") as timed, (folder / "audits.jsonl").open("x") as checks:
@@ -142,6 +146,10 @@ def benchmark(args):
                 model.load_state_dict(state["model"], strict=True)
                 model.eval().requires_grad_(False).bfloat16().cuda()
                 del state
+            elif key == "dflash-author":
+                from .wide import author
+                p, weights[key] = resolve(args.root, key)
+                model = author(args.root, p)
             else:
                 p, weights[key] = resolve(args.root, key)
                 model = load_model(p, key, disable_mmap=True)
@@ -167,6 +175,7 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--gpu", required=True, choices=["A6000", "L40S", "L40"])
     ap.add_argument("--compact", type=Path)
+    ap.add_argument("--wide", action="store_true")
     ap.add_argument("--include-local", action="store_true")
     ap.add_argument("--count", type=int, default=10, choices=[10, 20, 30])
     ap.add_argument("--cap", type=int, default=128, choices=[128, 256])

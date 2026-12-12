@@ -85,6 +85,12 @@ def load_model(path, key, device="cuda", **kwargs):
 
 
 def make(model, key, policy, target=None):
+    if key == "dflash-author":
+        from .wide import AuthorDraft
+        return AuthorDraft(model, target)
+    if key == "dspark" and "-" in policy:
+        from .wide import WideDraft
+        return WideDraft(model, policy)
     if key == "compact":
         from .compact import CompactDraft
         return CompactDraft(model, target, policy)
