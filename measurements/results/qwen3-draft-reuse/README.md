@@ -154,3 +154,43 @@ At 31 nodes, both methods took 310 rounds on these prompts. A 31-node round can 
 We drew eight questions per length quartile from the [GSM8K training split](https://github.com/openai/grade-school-math/tree/3101c7d5072418e28b9008a6636bde82a006892c). Job 14372867 checked the fixed order against the earlier development prompts, both local splits and all 55,936 retained public examples. The check excludes a normalized question match or a run of 12 shared words. It replaced 14 of the initial 32 questions within their original quartiles. The final panel passed before generation. The check covers the project material we scanned. We cannot establish what the released models saw in training.
 
 The complete-answer comparison charges all generation time to the method, including failed attempts. A correct response must stop within 2,048 output tokens and give the expected number in its last box. The denominator for GPU time per correct answer counts only successful attempts. We report answer agreement separately for each engine and calculate paired speed ratios only for identical outputs.
+
+## How many more positions does the drafter see?
+
+The [paired substitution experiment](crossover-14372999.csv) compared 256 pairs of answers. The two continuations started from the same checkpoint. For each pair, one continuation saw the original turn and the other saw its replacement. At sampled positions the model that saw the answer matched 0.207 more consecutive tokens on average than its counterpart. The difference on separate positions in the same answers was −0.010. The estimated difference in gains was 0.217 tokens per window. A 95% interval from 5,000 paired draws spans 0.115 to 0.326.
+
+The [coverage calculation](coverage-14373435.csv) counts the union of seven-token windows within each turn. The first 18,432 turns in the frozen order contain 14,498,356 answer tokens. The 64-start sampler exposes 5,625,881 distinct positions (38.80%). Raising the cap to 512 exposes 13,720,773 (94.64%). The number of training labels increases by a factor of 6.56 because windows overlap. The second 512-start rule requires an earlier assistant token, as in DeepSpec. Its coverage is 94.52%. These counts describe the samples available to a complete pass.
+
+We also [repeated 64 training windows](fit-14373442.csv) from eight conversations for 256 updates on a CPU. We scored the draft against greedy Qwen continuations, stopping each count at the first error. The neighboring windows have disjoint labels. The last panel contains eight other conversations from the training split.
+
+| Training histories | Loss | Repeated windows, out of 447 | Other positions in the same answers, out of 448 | Other conversations, out of 448 |
+| --- | --- | ---: | ---: | ---: |
+| Recorded | Original | 372 | 6 | 5 |
+| Recorded | DSpark | 357 | 3 | 4 |
+| Greedy | Original | 442 | 5 | 7 |
+| Greedy | DSpark | 443 | 2 | 6 |
+
+Sixteen of the 64 recorded windows differ from greedy Qwen in at least one predecessor. The greedy version refreshes the histories and labels together. Both losses fit almost every token after the refresh. Neither transfers well in this small test. We use a separate validation split for the larger fits.
+
+## How much time can the extra branches take?
+
+The [first ten responses](depth-14373438.csv) and [twenty additional responses](depth-14373439.csv) cover 3,117 starting positions. Each proposal follows its own route through the same answer. The extended mask leaves the original seven positions unchanged at every start. The recursive tree scores the two strongest alternatives to the leading token at each possible point of departure. A branch follows the most likely successor after its first departure. Each row below reports total verification rounds.
+
+| Drafter and depth | Chain | 15 nodes | 31 nodes |
+| --- | ---: | ---: | ---: |
+| DSpark, 7 | 667 | 599 | 579 |
+| DSpark, 11 | 606 | 551 | 522 |
+| DSpark, 15 | 597 | 540 | 516 |
+| DSpine, 15 | 570 | 524 | 481 |
+
+At depth 11, a 15-node tree saved rounds on 19 prompts and tied on 11. With equal prompt processing time, a tree round could take up to 9.98% longer than a chain round before losing that advantage. DSpine still needed fewer rounds at each matched width. Its [search comparison](best-14372847.csv) separates the restricted trees above from unrestricted search.
+
+The [width simulation](adaptive-14373488.csv) charges 100 units for a 15-node round and 100 plus the listed overhead for a 31-node round. We compare a fixed width with three decisions based on the extra probability mass covered by the larger tree. The first uses the current grid. The second uses the previous grid. The third starts the old grid again from the token Qwen just emitted. When the corrected token is absent or fewer than six old slots remain, the third rule uses the previous estimate. Both delayed rules use 15 nodes in the first round.
+
+At an assumed 10% overhead, the corrected rule costs 1.37% more than the better fixed width for DSpine. The increase for DSpark at depth 11 is 1.87%. A calculation with access to the entire future answer could save 8.19% and 5.72%, respectively. That calculation gives a lower bound on replay cost. The simulation excludes the time needed to make the decision.
+
+## How often can we rule out the rest of the vocabulary?
+
+DSpark adds a position score and a correction that depends on the preceding token. We retain the top entries from both lists. Every excluded token scores at most the sum of the largest excluded score in each list. A winner strictly above that sum certifies the greedy choice for the recorded score matrices. A tie requires further work.
+
+The [first ten prompts](bounds-14373121.csv) and [other twenty](bounds-14373416.csv) give 4,669 decisions in 667 seven-position DSpark blocks along the visited routes. Keeping 64 tokens per list recovered 4,653 winners and certified 4,552. With 256 per list we recovered 4,667 and certified 4,663. With 1,024 we certified all 4,669. The CPU check computed the full scores before masking. A serving implementation would also pay for indexing, list construction and fallback.

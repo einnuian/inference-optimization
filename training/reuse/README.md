@@ -41,6 +41,18 @@ The uniform control gives each valid position equal weight, with the same initia
 
 AdamW uses betas 0.9 and 0.95, weight decay 0.01 and a gradient norm limit of one. The learning rate rises linearly for 64 steps to 0.0004 and falls by cosine decay to 0.00004 at step 2,304. Validation selects by first-position matches, then second-position matches and then lower unweighted mean KL. Each completed run evaluates its selected checkpoint on the development prompts. Only a later comparison that loads the selected model alongside the released competitors on a shared card can rank them.
 
+## Match the DSpark objective on Compact
+
+The new runs initialize the same two-layer model with seed 42. A linear head predicts the overlap between the Qwen and draft distributions from the slot state and predecessor features. The new head adds 4,225 trainable parameters. The shared weights initialize before that head.
+
+We use the [DeepSpec Qwen3-8B configuration](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/config/dspark/dspark_qwen3_8b.py) for the loss. Cross-entropy on the recorded token has weight 0.1. Full-vocabulary L1 distance has weight 0.9. Binary cross-entropy for the confidence prediction has weight one. Its target equals one minus half the detached L1 distance. The weight of slot j is exp(−j/4), starting at zero. Each turn contributes equally to the update. The projection runs in pieces, preserving the denominator across the whole turn.
+
+The matched runs keep the optimizer, eight-turn update, order and 2,304-step schedule above. The first caps each turn at 64 starts. The second nests these draws in a set of up to 512. The assistant-only variant requires two adjacent assistant tokens. The authors also used a larger model, a global batch of 512, ten epochs and a different optimizer schedule. The [reference check](../../tests/check_overlap_reference.py) tests the actual DeepSpec loss and parameter gradients on shared toy inputs.
+
+We select by the total consecutive greedy matches on 128 registered windows. Ties go to more two-token matches, then more first-token matches. The model supplies its own previous predictions. The 256 additional conversations stay outside selection. Keep the fixed checkpoints for comparisons at equal training progress. CPU pilots stop after 256 updates of the same schedule. Each pilot runs independently of the full GPU training.
+
+The depth study crosses DSpark proposal depths of 7, 11 and 15 with 15 and 31 verification nodes. Each graph must recover its own dense greedy chain before timing. The width replay also tests a decision based on the previous proposal after a correction. The vocabulary replay draws its frequent tokens only from the frozen training order. It can add the last 512 input tokens and the 16 leading alternatives at each of the last 32 verified positions. Qwen always uses its full vocabulary.
+
 ## Secondary tests
 
 The A6000 screen reached all seven correct guesses in 134 of 442 fresh DSpark rounds. The second experiment asks whether a block trained for seven predictions can cover 15 at inference. The directed mask lets the extra queries read committed history and the seven original positions. Its first seven queries keep their original attention neighborhood. This property constrains the graph. The arithmetic can still drift.
