@@ -199,6 +199,8 @@ def register(methods, target, key, policies, model=None):
 
 def time_joint(args, methods, cases, warm, eos, timed, checks):
     """Retain the revisions and every graph across repeats. Count prefill on each call."""
+    from .temperature import check_scores
+    temperature_checks = check_scores(methods, warm)
     adapter_checks = check_adapters(methods, warm)
     projections = check_projections(methods, warm)
     if projections:
@@ -220,4 +222,4 @@ def time_joint(args, methods, cases, warm, eos, timed, checks):
                                    prompt_tokens=prompt.size(1), **r))
             print("PAIRED", repeat, i, "of", len(cases), flush=True)
     return dict(joint_peak_bytes=torch.cuda.max_memory_allocated(), interleaved=True,
-                adapter_checks=adapter_checks, projections=projections)
+                adapter_checks=adapter_checks, projections=projections, temperature_checks=temperature_checks)

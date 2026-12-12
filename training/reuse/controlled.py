@@ -102,6 +102,10 @@ def require_ordered_verifier(args):
         if getattr(args, "vocabulary", False):
             raise ValueError("Run the request history control separately")
         args.vocabulary = True
+    if getattr(args, "tree_temperature", False):
+        if getattr(args, "search_sweep", False):
+            raise ValueError("Run the temperature and original search studies separately")
+        args.search_sweep = True
     if getattr(args, "search_sweep", False):
         if not args.joint or args.depth_sweep or args.node_sweep or args.vocabulary or args.mtp:
             raise ValueError("Use a separate interleaved search comparison")
@@ -212,8 +216,13 @@ def benchmark(args):
             groups = depth_groups()
         if args.search_sweep:
             from .joint import search_groups
-            groups = search_groups()
-            identity["search_study"] = True
+            if args.tree_temperature:
+                from .temperature import groups as temperature_groups
+                groups = temperature_groups()
+                identity["tree_temperature"] = [1., 1.5, 2.]
+            else:
+                groups = search_groups()
+                identity["search_study"] = True
         if args.vocabulary:
             import time
             from .joint import history_groups, vocabulary_groups
@@ -422,6 +431,7 @@ def main():
     ap.add_argument("--node-sweep", action="store_true")
     ap.add_argument("--depth-sweep", action="store_true")
     ap.add_argument("--search-sweep", action="store_true")
+    ap.add_argument("--tree-temperature", action="store_true")
     ap.add_argument("--vocabulary", action="store_true")
     ap.add_argument("--history", action="store_true")
     ap.add_argument("--suffix-ids", type=int, choices=(8192, 32768))

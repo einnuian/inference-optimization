@@ -22,6 +22,9 @@ sha256sum --check --quiet release.sha256
 "$python" -B -m unittest discover -s tests -p 'test_fork.py'
 "$python" -B -m unittest discover -s tests -p 'test_graphdraft.py'
 PYTHONPATH=.:tests "$python" -B -m unittest test_narrow test_vocabulary test_offpath test_history_readout test_suffix_ids test_extended_tree test_joint test_depth test_mtp_tree test_rivals test_segments
+if [[ ${1:-} == --tree-temperature ]]; then
+    PYTHONPATH=.:tests "$python" -B -m unittest test_temperature
+fi
 if [[ ${1:-} == --search ]]; then
     PYTHONPATH=.:tests "$python" -B -m unittest test_search_sweep test_search_study test_profile_tree
     out="$root/research-reuse-dec12/offline/$REUSE_COMMIT/$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"

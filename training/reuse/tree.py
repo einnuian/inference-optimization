@@ -193,6 +193,7 @@ class Proposal:
         self.base = bridge
         self.write_layer = bridge.write_layer
         self.mode = mode
+        self.divisor = 1.
         self.tree = None
 
     def select(self, scores, stash, ids):
@@ -217,7 +218,9 @@ class Proposal:
         rows = 31 if mode in ("tree-best31", "tree-branch31-segments") else 15
         if mode in ("tree-best", "tree-best31"):
             from .best import search_tree
-            self.tree = search_tree(scores[None], rows)
+            self.last_grid = cand[None], scores[None]
+            ranking = scores if self.divisor == 1. else scores.float()/self.divisor
+            self.tree = search_tree(ranking[None], rows)
         else:
             self.tree = pack(scores[None], rows=rows, **MODES[self.mode])
         if self.mode == "tree-repair":

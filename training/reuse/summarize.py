@@ -12,6 +12,7 @@ import statistics
 
 from ..candidate_retention import sha_file
 from .tree_shapes import TREE_SHAPES
+from .temperature import SETTINGS, validate_checks
 
 
 def read(file):
@@ -43,6 +44,9 @@ def check(row, cap):
     if key == "dspine" and policy in ("graph-tree-best31-shared", "graph-tree-best31-flex-shared",
                                       "graph-tree-branch31-segments"):
         tree = ("best", 31, 15)
+    if (key, policy) in SETTINGS:
+        arm = SETTINGS[key, policy]
+        tree = ("best", arm.nodes, arm.depth)
     for j, (k, a, d, u) in enumerate(events):
         empty = (k == 0 and row["key"] == "dspark" and not u
                  and row["policy"].endswith(("-half", "-schedule")))
@@ -186,6 +190,7 @@ def summarize(folder):
             raise ValueError("Incomplete run")
         timed = checked_lines(folder / "results.jsonl", ev["results_sha256"])
         audit = checked_lines(folder / "audits.jsonl", ev["checks_sha256"])
+        validate_checks(info, ev)
         methods = [k+"/"+p for k, policies in info["groups"] for p in policies]
         out = analyze(timed, methods, info["count"], info["repeats"], info["cap"], audit)
     out["allocation"] = {k: info[k] for k in ["gpu", "uuid", "slurm", "release", "target"]}

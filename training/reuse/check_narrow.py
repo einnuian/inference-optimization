@@ -29,6 +29,7 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     group_args = parser.add_mutually_exclusive_group()
     group_args.add_argument("--search", action="store_true")
+    group_args.add_argument("--tree-temperature", action="store_true")
     group_args.add_argument("--history", action="store_true")
     group_args.add_argument("--suffix-ids", type=int, choices=(8192, 32768))
     args = parser.parse_args()
@@ -37,11 +38,16 @@ def main():
     torch.manual_seed(42)
     net = target_model(snapshot(root), device="cpu", disable_mmap=True)
     qwen = CPUVerifier(net, capacity=96, fixed=False)
+    if args.tree_temperature:
+        args.search = True
     if not args.search:
         qwen.vocabulary_order = training_ids(root)
     prompt = torch.tensor([[17, 10, 17, 28, 19, 10, 19, 28]])
     answer, _ = generate(qwen, prompt, None, 14, set())
-    if args.suffix_ids is not None or args.history:
+    if args.tree_temperature:
+        from .temperature import groups as temperature_groups
+        groups = temperature_groups()
+    elif args.suffix_ids is not None or args.history:
         groups = history_groups(args.suffix_ids)
     else:
         groups = search_groups() if args.search else vocabulary_groups()
@@ -56,7 +62,11 @@ def main():
         graphs = prepare(weights, key, policies, qwen, capture=False)
         methods = {(key, p): (qwen, g) for p, g in graphs.items()}
         check = check_adapters if args.search else check_projections
-        checks = check(methods, [("a", prompt.repeat(1, 3)), ("b", prompt)])
+        warm = [("a", prompt.repeat(1, 3)), ("b", prompt)]
+        checks = check(methods, warm)
+        if args.tree_temperature:
+            from .temperature import check_scores
+            checks.extend(check_scores(methods, warm))
         print("AUDITS", key, len(checks), flush=True)
         traces = {}
         for p, draft in graphs.items():

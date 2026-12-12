@@ -12,6 +12,7 @@ from .decode import Block, ParallelDraft, decode_head
 from .extension import visibility
 from .mtp_tree import MarkovTree, MTP_TREES, TREE_SHAPES
 from .static import attention, rotate
+from .temperature import SETTINGS
 from .tree import MODES, Proposal, TreeDraft
 
 WINDOW = 16
@@ -31,6 +32,8 @@ def layout(pos, cursor, count, capacity, pattern):
 
 
 def pattern_for(key, policy, device):
+    if (key, policy) in SETTINGS:
+        policy = SETTINGS[key, policy].control
     if key == "dspark" and policy in TREE_SHAPES:
         return visibility(TREE_SHAPES[policy][2], "stair", device)
     if key in DEEP and policy in ("graph-7", "graph-11", "graph-15", "graph-open"):
@@ -49,6 +52,9 @@ def pattern_for(key, policy, device):
 class GraphDraft(ParallelDraft):
     """Share the model across policies. Give each policy private mutable storage."""
     def __init__(self, weights, key, policy, target, capacity=1536):
+        scale = SETTINGS.get((key, policy))
+        if scale is not None:
+            policy = scale.control
         if key in {"xpress", "dspine"}:
             model, self.refiner = weights
             if policy.startswith("graph-tree-"):
@@ -58,6 +64,8 @@ class GraphDraft(ParallelDraft):
         if key == "dspark" and policy in TREE_SHAPES:
             mode, width, _ = TREE_SHAPES[policy]
             self.refiner = MarkovTree(mode, width)
+        if scale is not None:
+            self.refiner.divisor = scale.divisor
         sample = model.fc.weight
         self.key, self.capacity = key, capacity
         self.short = None

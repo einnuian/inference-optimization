@@ -92,6 +92,7 @@ class MarkovTree:
         if mode not in ("recursive", "parallel", "best") or rows not in (7, 15, 31):
             raise ValueError(mode)
         self.mode, self.tree, self.rows = mode, None, rows
+        self.divisor = 1.
 
     def select(self, head, scores, anchor):
         mode = "recursive" if self.mode == "best" else self.mode
@@ -99,7 +100,8 @@ class MarkovTree:
         self.grid = grid
         if self.mode == "best":
             from .best import search_tree
-            self.tree = search_tree(grid.scores, self.rows)
+            ranking = grid.scores if self.divisor == 1. else grid.scores.float()/self.divisor
+            self.tree = search_tree(ranking, self.rows)
         else:
             self.tree = grid.tree(self.rows)
         return self.tree.tokens(grid.candidates)

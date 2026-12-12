@@ -248,3 +248,14 @@ Use training revision `450fa67` for the deeper model. The second command takes t
 Add `--trace-ranks` to a compact validation replay with `--replay "$panel"`. After the draft is complete, the diagnostic holds its position scores fixed. It records the rank of each greedy Qwen token when the preceding token is correct. Rank ties favor the smaller token ID. The first rank greater than one must reproduce the original match length. The additional computation runs only during validation.
 
 Run `python3 -m training.reuse.on_path "$panel" --replay "$paired_replay"` to compare two hypothetical trees with fourteen nodes each. One tree follows both leading choices at the root for seven positions. The other places a single second choice at each of the seven positions along the main path. The summary also counts how far the model would advance with the opening token supplied or its first mistake corrected. A supplied token contributes to the total. The analysis leaves the checkpoint selection and the GPU timings unchanged.
+
+## How much weight should alternative paths receive?
+
+We compare the unmodified tree search with two versions that divide the transition scores by 1.5 or 2 before normalization. The divisor changes how many nodes the search assigns to competing paths. Each row keeps the same leading token. Qwen verifies the resulting tree with its ordinary greedy rule.
+
+We run all three settings at 15 and 31 nodes with DSpark at depths eleven and fifteen and with DSpine at depth fifteen. The same allocation also runs the original chains, DFlash, XPress and serial Qwen. The preflight check compares the candidate IDs and unscaled transition scores exactly within each family. It reconstructs each tree independently from the scaled probabilities. With two warmup prompts the comparison produces 36 checks across the 18 trees.
+
+1. Run `sbatch training/reuse/check_narrow.sbatch --tree-temperature` to check the loaded weights and token histories on a CPU node.
+2. Run `sbatch --gres=gpu:1 --constraint='A6000|l40|l40s' training/reuse/controlled.sbatch auto --joint --tree-temperature --count 30` to measure complete requests on one RTX A6000, L40 or L40S.
+
+Report the results of all three settings for each drafter. Pair each change with the unmodified search at the same width and depth. The timed portion includes the division, tree construction, Qwen verification and cache updates.
