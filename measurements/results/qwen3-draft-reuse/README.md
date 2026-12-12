@@ -45,3 +45,17 @@ Fresh DSpark used 464 drafter calls and 464 verification rounds. The two checks 
 At update 1,024 the compact model predicted the first token correctly on 148 of the 256 additional cuts. DSpark matched 231. The compact model matched both initial tokens on 65 of 254 eligible cuts. Given the stored history, the model matched Qwen’s choice at the second position on 99 of 254 cuts. The two measures use different histories. DSpark scored 201 and 220. The compact model needs a stronger prediction at each position even when we supply the preceding token. Training the two objectives for the same number of updates will let us compare the objectives.
 
 Each row gives one model and metric. `matched_prefix` counts consecutive greedy matches, with a maximum of seven. `base_prefix` uses the scores before the previous-token adjustment. `prefix_j` requires j consecutive matches. `forced_j` measures the prediction at j given the stored history. Each denominator counts eligible cuts for that metric. `rank_le_k` counts ties at the best possible rank. The last four columns give the mean difference from the reference, its 95% interval and the number of paired group resamples.
+
+## Does the one-way mask work on other prompts?
+
+[The second CPU replay](transfer-14371660.csv) uses the other 20 development prompts and 2,053 starting positions. The source revision is `9ff888c`. The seven-position DSpark model took 443 simulated rounds. With the one-way mask and 15 positions, the count fell to 399. Sixteen prompts improved, three tied and one needed two more rounds. Unrestricted extension took 465 rounds. Repeating the seventh set of scores took 421.
+
+The same mask reduced DeepSpec DFlash from 502 rounds to 475. The original 15-guess DFlash checkpoint has its own weights and training history. We compare that checkpoint separately in the GPU runs.
+
+Each row gives one policy on one fixed answer. `full_blocks` counts rounds that delivered a complete draft and the bonus token. `same_first_seven` counts starting positions at which all seven guesses match the original draft. The masked DSpark extension retained those seven guesses at 2,021 out of 2,053 starting positions. The protected variants recompute the original seven and then use them to start the extra predictions. The 11-position control truncates the 15-position result. The GPU experiment also evaluates an actual 11-position forward pass.
+
+## Do the new training examples follow greedy Qwen?
+
+[The data check](alignment-14371717.csv) compares 128 public training examples and 128 local training examples, one per group. The source revision is `0fb2255`. Each pair shares a source dataset and uses different prompts. We sampled a starting position in each answer and checked up to seven stored tokens against Qwen. Qwen saw the stored history before each prediction.
+
+The [public dataset](https://huggingface.co/datasets/wingchiuloong/OpenPerfectBlend-Qwen3-8B-Regen) lists greedy Qwen3-8B generation. Our local runs used temperature 0.7. Across eligible windows Qwen matched all seven labels on 78 of 125 public examples and 87 of 124 local examples. The difference mixes prompt choice, generation settings and inference software. We keep the 55,936 screened public examples separate from the frozen corpus. Every original validation group has a prompt match in the public source, which limits what a comparison with released weights can establish about generalization.
