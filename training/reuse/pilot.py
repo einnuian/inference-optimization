@@ -109,7 +109,7 @@ def make(model, key, policy, target=None):
     if key in {"dspark", "dflash-deepspec"} and "-" in policy:
         from .wide import WideDraft
         return WideDraft(model, policy, getattr(target, "latency", None))
-    if key in {"compact", "compact-uniform"}:
+    if key in {"compact", "compact-uniform", "compact-extra"}:
         from .compact import CompactDraft
         return CompactDraft(model, target, policy)
     if key == "target":

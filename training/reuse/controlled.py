@@ -121,9 +121,15 @@ def benchmark(args):
         identity["peer_sources"] = catalog()["sources"]
     if args.include_local:
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
-    if args.compact:
+    runs = {}
+    if args.matched_extra or args.final_replay:
+        from .matched import fixed_runs
+        runs = fixed_runs(args)
+        groups.extend((name, ("fresh",)) for name in runs)
+        identity.update(fixed_update=2304, validation_replay=sha_file(args.final_replay/"complete.json"))
+    elif args.compact:
         groups.append(("compact", ("fresh", "supported", "repair")))
-    if args.equal_weight:
+    if args.equal_weight and not runs:
         if not args.compact:
             raise ValueError("The paired control also requires the prefix-trained checkpoint")
         groups.append(("compact-uniform", ("fresh",)))
@@ -158,7 +164,10 @@ def benchmark(args):
                                           (controlled, ["serial", "block-control"])]:
                     time_group(args, decoder, key, controls, cases, warm, eos, timed, checks, None)
                 continue
-            if key in {"compact", "compact-uniform"}:
+            if key in runs:
+                from .matched import load_final
+                model, weights[key] = load_final(runs[key])
+            elif key in {"compact", "compact-uniform"}:
                 from .compact import Compact
                 from .train import DATA_SHA
                 directory = args.compact if key == "compact" else args.equal_weight
@@ -219,6 +228,8 @@ def main():
     ap.add_argument("--gpu", required=True, choices=["A6000", "L40S", "L40"])
     ap.add_argument("--compact", type=Path)
     ap.add_argument("--equal-weight", type=Path)
+    ap.add_argument("--matched-extra", type=Path)
+    ap.add_argument("--final-replay", type=Path)
     study = ap.add_mutually_exclusive_group()
     study.add_argument("--wide", action="store_true")
     study.add_argument("--lengths", action="store_true")

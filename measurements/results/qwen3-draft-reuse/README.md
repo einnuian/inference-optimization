@@ -59,3 +59,11 @@ Each row gives one policy on one fixed answer. `full_blocks` counts rounds that 
 [The data check](alignment-14371717.csv) compares 128 public training examples and 128 local training examples, one per group. The source revision is `0fb2255`. Each pair shares a source dataset and uses different prompts. We sampled a starting position in each answer and checked up to seven stored tokens against Qwen. Qwen saw the stored history before each prediction.
 
 The [public dataset](https://huggingface.co/datasets/wingchiuloong/OpenPerfectBlend-Qwen3-8B-Regen) lists greedy Qwen3-8B generation. Our local runs used temperature 0.7. Across eligible windows Qwen matched all seven labels on 78 of 125 public examples and 87 of 124 local examples. The difference mixes prompt choice, generation settings and inference software. We keep the 55,936 screened public examples separate from the frozen corpus. Every original validation group has a prompt match in the public source, which limits what a comparison with released weights can establish about generalization.
+
+## How does the loss affect consecutive matches?
+
+[The checkpoint comparison](paired-14371945.csv) adds three sets of weights to the [original validation replay](paired-14371435.csv). Job 14371945 used revision `c4b6dda`. The paired intervals resample conversation groups. Each model sees the same Qwen features and the same starting positions. The runs share the initialization, order of examples and sampled positions.
+
+At update 1,024 the model that gives more weight to early predictions matched the first token in 148 of 256 additional examples. Equal weighting produced 135 matches. The two models matched both initial tokens in 65 and 56 of the 254 eligible cases, respectively. The mean number of consecutive matches rose from 0.945 to 1.020. The 95% interval for the difference runs from −0.008 to 0.160 tokens.
+
+At update 1,536 the first model averaged 1.105 consecutive matches. Qwen's first token ranked below the first 16 choices in 41 of 256 examples. DSpark missed one in 256 by that criterion. Even a verifier that explored all 16 choices at the first position would need Qwen to supply a correction in those 41 cases.
