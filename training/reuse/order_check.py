@@ -81,3 +81,42 @@ def check_sequences(folder: Path, net, fixed, cases, eos, cap, identity):
                prompts=len(cases), file=sha_file(logs), exact=exact,
                positions="zero-based output, prompt predicts position zero"))
     return exact
+
+
+@torch.inference_mode()
+def routed_model_check(target, prompt):
+    """Compare every tree row, then the next query after a noncontiguous cache commit."""
+    from .fork import Packed
+    base = prompt.size(1)
+    pos = target.all_pos[None]
+    cache = target.make_cache()
+    target(prompt, pos[:, :base], cache, True, True, logits_to_keep=1)
+    edges, logical, _ = sample_paths(base, 16, prompt.device)
+    tree = Packed(None, (logical[1:]-base)[None], edges[None, 1:, 1:], None)
+    nodes = target.all_pos[17:33][None]
+    following = target.all_pos[12:13][None]
+    def capture(out):
+        return out.logits[0].clone(), torch.stack([t[0] for t in out.hidden_states], dim=1)
+    def serial(ids):
+        for t in range(ids.size(1)):
+            s = cache.size
+            out = target(ids[:, t:t+1], pos[:, s:s+1], cache, True, True)
+        return capture(out)
+    paths = [torch.nonzero(r).flatten() for r in edges]
+    truth = []
+    for path in paths:
+        cache.crop(base)
+        truth.append(serial(nodes.index_select(1, path)))
+    next_ref = serial(following)
+    cache.crop(base)
+    values = capture(target.verify_tree(nodes, tree, cache))
+    count = sum(all(torch.equal(ref, value[j:j+1]) for ref, value in zip(pair, values))
+                for j, pair in enumerate(truth))
+    target.commit(cache, paths[-1])
+    after = serial(following)
+    check = dict(identical_rows=count, committed=len(paths[-1]),
+                 identical_next=all(torch.equal(u, v) for u, v in zip(next_ref, after)))
+    if count != 16 or not check["identical_next"]:
+        raise ValueError(f"Tree path disagrees with independent histories: {check}")
+    print("Verified branch rows", check, flush=True)
+    return check

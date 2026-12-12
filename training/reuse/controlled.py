@@ -139,6 +139,13 @@ def benchmark(args):
                   ("dflash-deepspec", ("fresh", "graph-7", "graph-15")),
                   ("dspine", ("fresh", "graph-15", "graph-tree-chain", "graph-tree-unit",
                               "graph-tree-half", "graph-tree-double"))]
+    if args.joint:
+        from .joint import joint_groups, register, time_joint
+        from .peers import catalog
+        if not (args.ordered and args.uniform_norm and args.check_order):
+            raise ValueError("The interleaved study requires the checked verifier")
+        groups = joint_groups()
+        identity.update(peer_sources=catalog()["sources"], interleaved=True)
     if args.include_local:
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
     runs = {}
@@ -163,22 +170,26 @@ def benchmark(args):
         output = check_ops(probes, cases[3][1])
         write_json(folder / "operators.json", dict(prompt=4, steps=32, comparisons=output))
         del probes
-    if args.trees or args.record_drafts:
+    if args.trees or args.record_drafts or args.joint:
         from .tree import TreeQwen
         controlled = TreeQwen(net, fixed=True, ordered=args.ordered)
-        controlled.capture_tree()
     else:
         controlled = StaticQwen(net, fixed=True, ordered=args.ordered)
     controlled.uniform_norm = args.uniform_norm
     controlled.uniform_silu = args.uniform_silu
-    widths = [*range(1, 9), 12, 16] if args.wide or args.rivals or args.trees or args.record_drafts else range(1, 9)
+    if args.trees or args.record_drafts or args.joint:
+        controlled.capture_tree()
+    widths = [*range(1, 9), 12, 16] if args.wide or args.rivals or args.trees or args.record_drafts or args.joint else range(1, 9)
     if args.check_order:
         widths = sorted(set(widths) | {8, 12, 16})
     controlled.capture(range(1, 17) if args.lengths else widths)
     graph = StaticQwen(net, fixed=False)
     graph.capture([1])
-    widths = [verify(net, controlled, x, 16 if args.wide or args.lengths or args.rivals or args.trees or args.record_drafts else 8) for _, x in warm]
+    widths = [verify(net, controlled, x, 16 if args.wide or args.lengths or args.rivals or args.trees or args.record_drafts or args.joint else 8) for _, x in warm]
     diagnosis = dict(matrix=matrix, widths=widths)
+    if args.check_order and (args.trees or args.record_drafts or args.joint):
+        from .order_check import routed_model_check
+        diagnosis["branches"] = [routed_model_check(controlled, x) for _, x in warm]
     if args.lengths:
         from .schedule import profile_steps
         costs = profile_steps(controlled, warm[0][1])
@@ -192,12 +203,16 @@ def benchmark(args):
         if not exact:
             raise ValueError("Trace mismatch before timing")
     weights = {}
+    methods, extras = {}, {}
     with (folder / "results.jsonl").open("x") as timed, (folder / "audits.jsonl").open("x") as checks:
         for key, policies in groups:
             if key == "target":
                 for decoder, controls in [(net, ["hf"]), (graph, ["graph"]),
                                           (controlled, ["serial", "block-control"])]:
-                    time_group(args, decoder, key, controls, cases, warm, eos, timed, checks, None)
+                    if args.joint:
+                        register(methods, decoder, key, controls)
+                    else:
+                        time_group(args, decoder, key, controls, cases, warm, eos, timed, checks, None)
                 continue
             if key in runs:
                 from .matched import load_final
@@ -240,19 +255,24 @@ def benchmark(args):
             else:
                 p, weights[key] = resolve(args.root, key)
                 model = load_model(p, key, disable_mmap=True)
+            if args.joint:
+                register(methods, controlled, key, policies, model)
+                continue
             torch.cuda.reset_peak_memory_stats()
             time_group(args, controlled, key, policies, cases, warm, eos, timed, checks, model)
             print("PEAK", key, torch.cuda.max_memory_allocated(), flush=True)
             del model
             gc.collect()
             torch.cuda.empty_cache()
+        if args.joint:
+            extras = time_joint(args, methods, cases, warm, eos, timed, checks)
         for label, prompt in cases:
             r = run_one(controlled, None, "serial", prompt, args.cap, eos)
             append(checks, dict(key="target", policy="end-control", prompt=label, **r))
     match = compare_methods(folder, [(k, p) for k, ps in groups for p in ps])
     print("Parity", match)
     write_json(folder / "receipt.json", dict(
-        weights=weights, parity=match, errors={}, status="measured",
+        weights=weights, parity=match, errors={}, status="measured", **extras,
         results_sha256=sha_file(folder / "results.jsonl"), checks_sha256=sha_file(folder / "audits.jsonl")))
 
 
@@ -271,6 +291,7 @@ def main():
     study.add_argument("--rivals", action="store_true")
     study.add_argument("--trees", action="store_true")
     study.add_argument("--record-drafts", action="store_true")
+    study.add_argument("--joint", action="store_true")
     ap.add_argument("--ordered", action="store_true")
     ap.add_argument("--check-order", action="store_true")
     ap.add_argument("--isolate", action="store_true")

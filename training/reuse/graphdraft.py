@@ -33,6 +33,8 @@ def pattern_for(key, policy, device):
     if key in DEEP and policy in ("graph-7", "graph-11", "graph-15", "graph-open"):
         width = 15 if policy == "graph-open" else int(policy.split("-")[-1])
         return visibility(width, "open" if policy == "graph-open" else "stair", device)
+    if key == "xpress" and policy in ("graph-512", "graph-full"):
+        return torch.ones((16, 16), dtype=torch.bool, device=device)
     if key == "dflash-author" and policy == "graph-15":
         return torch.ones((16, 16), dtype=torch.bool, device=device)
     if key == "dspine" and (policy == "graph-15" or policy.removeprefix("graph-") in MODES
@@ -44,7 +46,7 @@ def pattern_for(key, policy, device):
 class GraphDraft(ParallelDraft):
     """Share the model across policies. Give each policy private mutable storage."""
     def __init__(self, weights, key, policy, target, capacity=1536):
-        if key == "dspine":
+        if key in {"xpress", "dspine"}:
             model, self.refiner = weights
             if policy.startswith("graph-tree-"):
                 self.refiner = Proposal(self.refiner, policy.removeprefix("graph-"))
@@ -70,6 +72,7 @@ class GraphDraft(ParallelDraft):
         self.bank = [(sample.new_zeros(shape), sample.new_zeros(shape)) for _ in model.layers]
         self.noise = self.pos.new_full((1, self.width), model.mask_token_id)
         self.features = sample.new_zeros((1, WINDOW, sample.size(1)))
+        self.before = self.pos.new_zeros((1,))
         self.previous = self.pos.new_zeros((1,))
         self.count = self.pos.new_zeros((1,))
         self.graph = None
@@ -115,6 +118,11 @@ class GraphDraft(ParallelDraft):
             return decode_head(m, m.compute_logits(h), self.noise[:, 0])
         if self.key == "dspine":
             return self.refiner.select(self.head(h[:, 1:])[0], stash, self.noise)
+        if self.key == "xpress":
+            return self.refiner.jacobi_refine_greedy(
+                base_logits_full=self.head(h), h_full=h, anchor_ids=self.noise[:, 0],
+                tok_am1_ids=self.before, num_passes=6,
+                candidate_topc=512 if self.policy == "graph-512" else 0)
         return m.compute_logits(h[:, 1:], self.head).argmax(-1)
 
     @torch.inference_mode()
@@ -155,6 +163,8 @@ class GraphDraft(ParallelDraft):
         self.previous.fill_(self.cursor)
         self.count.fill_(n)
         self.noise[:, 0].copy_(tokens[:, start])
+        if self.key == "xpress":
+            self.before.copy_(tokens[:, start-1])
         if self.graph is None:
             ids = self.forward()
         else:

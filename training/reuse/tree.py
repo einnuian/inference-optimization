@@ -66,6 +66,7 @@ class TreeQwen(StaticQwen):
         self.storage = kv.new_zeros((len(self.bank), 2, *kv.shape))
         self.bank = {i: tuple(row.unbind(0)) for i, row in enumerate(self.storage.unbind(0))}
         self.tree_graph = None
+        self.captured_options = None
 
     def tree_step(self, ids, physical, depth, ancestors):
         # The first physical row stores the anchor. Its relative depth is zero.
@@ -94,6 +95,7 @@ class TreeQwen(StaticQwen):
             with torch.cuda.graph(graph, stream=worker):
                 out = self.tree_step(ids, physical, depth, visible)
             self.tree_graph = (graph, ids, physical, depth, visible, out)
+            self.captured_options = self.ordered, self.uniform_norm, self.uniform_silu
         torch.cuda.current_stream().wait_stream(worker)
 
     def verify_tree(self, ids, tree, cache):
@@ -105,6 +107,8 @@ class TreeQwen(StaticQwen):
         physical = self.all_pos[start:start+k]
         if self.tree_graph is None:
             return self.tree_step(ids, physical, tree.depth, tree.visible)
+        if self.captured_options != (self.ordered, self.uniform_norm, self.uniform_silu):
+            raise ValueError("The verifier changed after tree capture")
         graph, dst, slots, depth, visible, out = self.tree_graph
         if dst.shape != ids.shape:
             raise ValueError("The tree width differs from the recorded graph")

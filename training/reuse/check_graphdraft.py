@@ -20,6 +20,7 @@ MODES = {
                "graph-open": "open-15-full", "graph-15": "stair-15-full"},
     "dflash-deepspec": {"graph-7": "fresh", "graph-15": "stair-15-full"},
     "dflash-author": {"graph-15": "fresh"},
+    "xpress": {"graph-512": "fresh", "graph-full": "full"},
     "dspine": {"graph-15": "fresh", "graph-tree-unit": "tree-unit",
                "graph-tree-double": "tree-double"}}
 
@@ -72,7 +73,7 @@ def main():
     seq = prompt.repeat(1, 6)
     y = net(seq, output_hidden_states=True, use_cache=False, logits_to_keep=1)
     for key in MODES:
-        if key == "dspine":
+        if key in {"dspine", "xpress"}:
             parts, _ = load_rival(root, key, qwen, "cpu")
         else:
             path, _ = resolve(root, key)
