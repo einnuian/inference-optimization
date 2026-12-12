@@ -388,3 +388,18 @@ On the cluster, use the archived folder from job 14371827 for the first command.
 python3 -m training.reuse.calibration --pilot "$first_grid"
 sbatch training/reuse/calibration.sbatch "$first_grid" "$extra_grid" "$first_depth" "$extra_depth"
 ```
+
+## How far does the published training configuration transfer?
+
+We ran the [authors' optimizer](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/deepspec/utils/optim.py) on a small BF16 tensor with a constant gradient. We recorded the learning rate before every update. We also restored the halfway checkpoint in a second optimizer. The remaining learning rates, BF16 weights and FP32 master weights agreed exactly in each [schedule](optimizer-schedule.csv).
+
+The two-pass H100 experiment used 72 updates. The first three rates from the pinned code are 0.000300, 0.000600 and 0.000600302. The transition into cosine decay overshoots the nominal peak by 0.05%. The larger difference comes from warmup. Ten passes on our data give 360 updates and 14 warmup steps. Exactly 1.3 million examples would give 25,390 updates and 1,015 warmup steps at the same batch size. The last row illustrates the effect of scale using a rounded dataset count. The calculation cannot explain the loss curve by itself.
+
+The [Qwen3-8B training configuration](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/config/dspark/dspark_qwen3_8b.py) sets the input limit at 4,096. We split our [validation windows](length-limit.csv) using the zero-based index of the preceding token and the count of recorded labels. Ten selection windows and twelve additional windows start beyond the limit. Every other window fits in full. This sensitivity check keeps the existing tokenization. The authors' parser can encode multiple answers from one conversation together.
+
+On the 244 additional windows within the limit, DSpark matched 1,050 tokens. The compact model matched 251 at update 1,024 and 271 at update 1,536. The final compact checkpoint matched 293 on all 256 windows. Even granting it all 293 within the limit leaves a gap of at least 757. The split uses jobs 14371435 and 14371945. The final count comes from the [fixed-update comparison](prefix-decay.csv).
+
+```bash
+python3 -m training.reuse.recipe_audit --deepspec "$root/sources/deepspec"
+python3 -m training.reuse.recipe_audit --panel "$panel" "$earlier_replay"
+```
