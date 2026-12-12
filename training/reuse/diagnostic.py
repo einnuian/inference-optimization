@@ -122,14 +122,18 @@ def frame_for(target, row, index, eos, config=Config(), *, cut=None):
     return frame, label, y, tokens, teacher
 
 
-def compact_score(model, target, frame, teacher):
+def compact_score(model, target, frame, teacher, *, trace_ranks=False):
     wrapper = CompactDraft(model, target, "fresh")
     memory = model.memory(frame["memory"])
     first = frame["previous"][:1]
     hidden = model(memory, first.new_tensor([len(memory)]), wrapper.embed(first))
     base = wrapper.head(hidden)
     block = Block(decode_head(wrapper, base, first), base)
-    return score(wrapper.markov_head, block, frame, teacher)
+    result = score(wrapper.markov_head, block, frame, teacher)
+    if trace_ranks:
+        from .on_path import rank_path
+        result["greedy_ranks"] = rank_path(wrapper.markov_head, block, first, frame["greedy"])
+    return result
 
 
 def read_compact(path, *, receipt=None):
@@ -281,7 +285,8 @@ def replay(args, target, models):
                 teacher = target.get_output_embeddings()(frame["hidden"])
                 row["models"] = {}
                 for name, model in models.items():
-                    emit(stats, frame, row, name, compact_score(model, target, frame, teacher))
+                    metrics = compact_score(model, target, frame, teacher, trace_ranks=args.trace_ranks)
+                    emit(stats, frame, row, name, metrics)
                 append(stream, row)
                 count += 1
     if count != len(rows):
@@ -297,7 +302,10 @@ def main():
     parser.add_argument("--compact", type=Path, nargs="+", required=True)
     parser.add_argument("--extra", type=int, default=256)
     parser.add_argument("--replay", type=Path)
+    parser.add_argument("--trace-ranks", action="store_true", help="Audit each greedy continuation after drafting")
     args = parser.parse_args()
+    if args.trace_ranks and args.replay is None:
+        parser.error("--trace-ranks requires --replay")
     args.out.mkdir(parents=True, exist_ok=False)
     if args.extra < 0:
         raise ValueError("Invalid validation cohort")

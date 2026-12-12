@@ -319,3 +319,37 @@ Run the following commands from the project root to reproduce the tables.
 python3 -m training.reuse.side_path measurements/results/qwen3-draft-reuse
 python3 -m training.reuse.length_history measurements/results/qwen3-draft-reuse
 ```
+
+## How long does the compact drafter stay correct?
+
+Each entry counts windows where the draft matches greedy Qwen through the indicated position. Summing the seven entries gives the total number of consecutive matches. The [complete table](prefix-decay.csv) covers all models in the [paired comparison](paired-14372413.csv). Every model starts with the same 256 validation windows.
+
+| Model | 1 | 2 | 3 | 4 | 5 | 6 | 7 | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact at 2,048 | 159 | 81 | 42 | 18 | 9 | 4 | 2 | 315 |
+| Compact at 2,304 | 155 | 77 | 39 | 15 | 6 | 1 | 0 | 293 |
+| DeepSpec DFlash | 227 | 184 | 146 | 121 | 105 | 86 | 71 | 940 |
+| DSpark | **231** | **201** | **165** | **150** | **133** | **116** | **101** | **1,097** |
+
+The final compact checkpoint kept 77 of its 155 correct starts through the second guess. DSpark kept 201 of 231. An early mistake also removes every subsequent position from the count. The 728 missing matches after the first position include that effect.
+
+Suppose an intervention leaves all 155 correctly started windows unchanged. Even if it recovered seven tokens on each of the other 101 windows, the total would reach only 293 + 7 × 101 = 1,000. The bound grants seven tokens even when Qwen stops early. Retraining can also improve the windows where the first prediction already succeeds.
+
+### Supplying a token in a fixed draft
+
+In job 14371435 the stored answer agreed with the seven greedy Qwen tokens on 166 of the 256 windows. We used this subset to recover the outcome of each prediction given the correct predecessor. For every window and model the first miss in the [recorded transitions](conditional-hits-14371435.csv) reproduced the measured consecutive match count. The subset favors histories that already agree with Qwen.
+
+We fixed the position scores and supplied one correct token. The first calculation supplies the opening token. The second supplies the first mistake wherever it occurs. In both cases the drafter continues until the next error. Both [assisted totals](supplied-token.csv) include the token supplied. These calculations use the earlier compact checkpoint available in that job.
+
+| Model | Unassisted | Supply opening token | Correct first error |
+| --- | ---: | ---: | ---: |
+| Compact at 1,024 | 193 | 289 | 443 |
+| DeepSpec DFlash | 739 | 758 | 902 |
+| DSpark | **835** | **860** | **1,011** |
+
+The compact drafter frequently needs a second correction in the same block. A branch that resolves one disagreement still has to predict what follows it. We can test successive transitions at the later checkpoints by recording the rank of each greedy Qwen token after the preceding greedy token. We run that calculation after the model has finished proposing the entire block.
+
+```bash
+python3 -m training.reuse.on_path measurements/results/qwen3-draft-reuse
+python3 -m training.reuse.on_path measurements/results/qwen3-draft-reuse --aligned
+```

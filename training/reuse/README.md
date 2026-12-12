@@ -242,3 +242,9 @@ sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --mtp \
 ```
 
 Use training revision `450fa67` for the deeper model. The second command takes the paired replay from the first command and the earlier replay used for selection. Report both the time to train and the elapsed request time on the same card for the two trained models.
+
+### Measuring the effect of one correction
+
+Add `--trace-ranks` to a compact validation replay with `--replay "$panel"`. After the draft is complete, the diagnostic holds its position scores fixed. It records the rank of each greedy Qwen token when the preceding token is correct. Rank ties favor the smaller token ID. The first rank greater than one must reproduce the original match length. The additional computation runs only during validation.
+
+Run `python3 -m training.reuse.on_path "$panel" --replay "$paired_replay"` to compare two hypothetical trees with fourteen nodes each. One tree follows both leading choices at the root for seven positions. The other places a single second choice at each of the seven positions along the main path. The summary also counts how far the model would advance with the opening token supplied or its first mistake corrected. A supplied token contributes to the total. The analysis leaves the checkpoint selection and the GPU timings unchanged.

@@ -1,0 +1,5 @@
+model,windows,matches,supply_first,supply_one_error,correct_given_previous,slots
+dflash-deepspec,166,739,758,902,855,1162
+dspark,166,835,860,1011,995,1162
+prefix-1024,166,193,289,443,420,1162
+uniform-256,166,111,239,328,326,1162
