@@ -41,7 +41,7 @@ def pattern_for(key, policy, device):
     if key == "dflash-author" and policy == "graph-15":
         return torch.ones((16, 16), dtype=torch.bool, device=device)
     if key == "dspine" and (policy == "graph-15" or policy.removeprefix("graph-").removesuffix("-shared") in MODES
-                            or policy == "graph-tree-chain"):
+                            or policy in ("graph-tree-chain", "graph-tree-chain-shared")):
         return torch.ones((16, 16), dtype=torch.bool, device=device).tril()
     raise ValueError((key, policy))
 

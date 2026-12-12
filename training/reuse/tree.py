@@ -190,7 +190,11 @@ class Proposal:
             cand = scores.argsort(dim=-1, descending=True, stable=True)[:, :16].sort(-1).values
         raw = transition_scores(stash, b.norm, cand, ids, b.head, b.tg, b.tsv, b.bias)
         scores = (raw-raw.amax(-1, keepdim=True))/stash[1][1:, None, None].clamp_min(1e-6)
-        self.tree = pack(scores[None], rows=15, **MODES[self.mode])
+        if self.mode == "tree-best":
+            from .best_kernel import search
+            self.tree = search(scores[None], rows=15)
+        else:
+            self.tree = pack(scores[None], rows=15, **MODES[self.mode])
         if self.mode == "tree-repair":
             from .frontier import refine
             self.tree = refine(self.tree, scores[None])
@@ -199,6 +203,7 @@ class Proposal:
 
 MODES = {"tree-unit": {}, "tree-half": {"temperature": .5},
          "tree-double": {"alternatives": 2}, "tree-seven": {"keep": 7},
+         "tree-best": {}, "tree-packed": {"alternatives": 2, "path_order": True},
          "tree-repair": {}, "tree-unit-segments": {"path_order": True},
          "tree-double-segments": {"alternatives": 2, "path_order": True}}
 
