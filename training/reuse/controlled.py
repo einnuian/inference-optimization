@@ -93,6 +93,13 @@ def benchmark(args):
     source(args.root)
     identity = device_info(args.gpu)
     print("Runtime", identity, flush=True)
+    if args.check_order and not args.ordered:
+        raise ValueError("Use the chronological verifier for the order check")
+    if args.ordered:
+        from .order_check import test_attention
+        identity["attention"] = "chronological"
+        identity["attention_checks"] = test_attention()
+        print("Attention", identity["attention_checks"], flush=True)
     path = snapshot(args.root)
     warm, cases = panel(path, args.count, args.cap)
     eos = set(read(path / "generation_config.json")["eos_token_id"])
@@ -148,11 +155,13 @@ def benchmark(args):
     matrix = tiles(net)
     if args.trees or args.record_drafts:
         from .tree import TreeQwen
-        controlled = TreeQwen(net, fixed=True)
+        controlled = TreeQwen(net, fixed=True, ordered=args.ordered)
         controlled.capture_tree()
     else:
-        controlled = StaticQwen(net, fixed=True)
+        controlled = StaticQwen(net, fixed=True, ordered=args.ordered)
     widths = [*range(1, 9), 12, 16] if args.wide or args.rivals or args.trees or args.record_drafts else range(1, 9)
+    if args.check_order:
+        widths = sorted(set(widths) | {8, 12, 16})
     controlled.capture(range(1, 17) if args.lengths else widths)
     graph = StaticQwen(net, fixed=False)
     graph.capture([1])
@@ -165,6 +174,11 @@ def benchmark(args):
         diagnosis.update(capacity=costs)
         print("Verifier seconds by width", controlled.latency, flush=True)
     write_json(folder / "diagnosis.json", diagnosis)
+    if args.check_order:
+        from .order_check import check_sequences
+        exact = check_sequences(folder, net, controlled, cases[:10], eos, args.cap, identity)
+        if not exact:
+            raise ValueError("Trace mismatch before timing")
     weights = {}
     with (folder / "results.jsonl").open("x") as timed, (folder / "audits.jsonl").open("x") as checks:
         for key, policies in groups:
@@ -245,6 +259,8 @@ def main():
     study.add_argument("--rivals", action="store_true")
     study.add_argument("--trees", action="store_true")
     study.add_argument("--record-drafts", action="store_true")
+    ap.add_argument("--ordered", action="store_true")
+    ap.add_argument("--check-order", action="store_true")
     ap.add_argument("--include-local", action="store_true")
     ap.add_argument("--count", type=int, default=10, choices=[10, 20, 30])
     ap.add_argument("--cap", type=int, default=128, choices=[128, 256])
