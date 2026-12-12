@@ -54,3 +54,14 @@ class TestCompleteMath(unittest.TestCase):
         self.assertTrue(all(i % 4 == k % 4 for i, k in enumerate(seq)))
         with self.assertRaises(ValueError):
             replace_overlaps(tuple(range(64)), set(range(0, 64, 4)))
+
+    def test_deep_reserve_and_long_embedded_matches(self):
+        chosen = replace_overlaps(tuple(range(256)), set(range(94)))
+        self.assertEqual(chosen[0:4], (96, 97, 94, 95))
+        self.assertEqual(len(set(chosen)), 32)
+        long = " ".join(map(str, range(14)))
+        table = Overlap({10: {"question": long}})
+        self.assertEqual(table.match("aa"+long+"bb"), {10})
+        self.assertEqual(table.match("none"), set())
+        with self.assertRaises(ValueError):
+            replace_overlaps(tuple(range(35)), set())

@@ -36,7 +36,7 @@ def selected(rows, reserve=False):
     order = sorted(range(n), key=lambda i: (len(rows[i]["question"]), i))
     def key(i):
         return hashlib.sha256(f"{POLICY}/{i}".encode()).digest()
-    lists = [sorted(order[q*n//4:(q+1)*n//4], key=key)[:16 if reserve else 8] for q in range(4)]
+    lists = [sorted(order[q*n//4:(q+1)*n//4], key=key)[:n//4 if reserve else 8] for q in range(4)]
     return tuple(i for pack in zip(*lists) for i in pack)
 
 
@@ -115,8 +115,9 @@ def encode(tokenizer, rows):
 
 def replace_overlaps(candidates, blocked):
     """Keep every clean selection. Fill each vacancy from its own ordered reserve."""
-    if len(candidates) != 64 or len(set(candidates)) != 64 or not set(blocked) <= set(candidates):
-        raise ValueError("Expected 32 initial candidates and 32 reserves")
+    if (len(candidates) < 36 or len(candidates) % 4 or len(set(candidates)) != len(candidates)
+            or not set(blocked) <= set(candidates)):
+        raise ValueError("Expected 32 initial candidates and balanced reserves")
     pool = [iter(k for k in candidates[32+j::4] if k not in blocked) for j in range(4)]
     out = []
     for j, key in enumerate(candidates[:32]):
@@ -139,7 +140,10 @@ class Overlap:
         self.full = {normalize(v["question"]): k for k, v in candidates.items()}
         if len(self.full) != len(candidates):
             raise ValueError("Duplicate questions")
-        self.pattern = re.compile("|".join(map(re.escape, self.full)))
+        # Even an exact match glued to text on both sides preserves all
+        # internal words. With 14+ words it contains a full 12-word span.
+        short = [s for s in self.full if len(re.findall(r"[^\W_]+", s)) < 14]
+        self.pattern = re.compile("|".join(map(re.escape, short))) if short else None
         self.lookup = defaultdict(set)
         for text, idx in self.full.items():
             for span in spans(text):
@@ -147,7 +151,7 @@ class Overlap:
 
     def match(self, text):
         text = normalize(text)
-        found = {self.full[m[0]] for m in self.pattern.finditer(text)}
+        found = {self.full[m[0]] for m in self.pattern.finditer(text)} if self.pattern else set()
         for span in spans(text):
             if span in self.lookup:
                 found.update(self.lookup[span])
@@ -222,7 +226,6 @@ def main():
                excluded=blocked, sizes=sizes, status="passed"))
     print("Frozen", len(items), min(len(r.ids) for r in items), max(len(r.ids) for r in items),
           "replaced", len(excluded.intersection(FROZEN)))
-
 
 
 if __name__ == "__main__":
