@@ -5,6 +5,7 @@ import torch
 
 from training.reuse.drift import describe, substitute_linear, trajectory
 from training.reuse.static import StaticQwen
+from training.reuse.trace_export import verify
 
 
 class DriftTest(unittest.TestCase):
@@ -33,6 +34,11 @@ class DriftTest(unittest.TestCase):
         self.assertEqual([c["position"] for c in s["changes"]], [2, 3])
         self.assertEqual([c["first_layer"] for c in s["changes"]], [2, -1])
         self.assertEqual(s["changes"][0]["reference_loss"], 0.)
+        verify(s, 3)
+        for patch in [dict(identical_logits=3), dict(different=0),
+                      dict(changes=[s["changes"][0]]*2), dict(steps=2)]:
+            with self.assertRaises(ValueError):
+                verify(dict(s, **patch), 3)
         with self.assertRaises(ValueError):
             describe((b, x), (b*float("inf"), x))
 

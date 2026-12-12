@@ -7,6 +7,7 @@ Each A6000 file contains timing and verification counts for one GPU allocation. 
 | [a6000-14370654.csv](a6000-14370654.csv) | Same-card pilot | `6905069` | 240 | `30749ff7db4ce0a2a43bfd3444e8606b3423ac9bfa400cfd746cb9a2e883869a` |
 | [a6000-14370714.csv](a6000-14370714.csv) | New compact model at update 256, uniform weighting | `adcd651` | 80 | `11bbaf5738312b4e755adcbf6a1aed7976de838fca71715967392936bdbaf589` |
 | [a6000-14370945.csv](a6000-14370945.csv) | Fixed-order Qwen | `8717816` | 200 | `8d030dff11b2c8cb56a0675aba05d2fc14f7f2829f1e170906206be25ba7acdd` |
+| [a6000-14371104.csv](a6000-14371104.csv) | Draft length and attention pattern | `7104f29` | 440 | `076c65214e953397cb668647a5c0e072f7af44cd18ad24e01d5138de89a0751f` |
 
 ## Main result
 
@@ -67,3 +68,13 @@ The [public dataset](https://huggingface.co/datasets/wingchiuloong/OpenPerfectBl
 At update 1,024 the model that gives more weight to early predictions matched the first token in 148 of 256 additional examples. Equal weighting produced 135 matches. The two models matched both initial tokens in 65 and 56 of the 254 eligible cases, respectively. The mean number of consecutive matches rose from 0.945 to 1.020. The 95% interval for the difference runs from −0.008 to 0.160 tokens.
 
 At update 1,536 the first model averaged 1.105 consecutive matches. Qwen's first token ranked below the first 16 choices in 41 of 256 examples. DSpark missed one in 256 by that criterion. Even a verifier that explored all 16 choices at the first position would need Qwen to supply a correction in those 41 cases.
+
+## What did four extra predictions buy?
+
+On the original ten prompts, the 11-position one-way mask increased DSpark throughput from 116.34 to 121.78 tokens per second. The two methods produced the same 2,146 output tokens across 20 requests. The longer proposal reduced verification calls from 464 to 426 and GPU time from 8.596 to 8.212 seconds per 1,000 tokens. The paired 95% bootstrap interval for the throughput ratio is 1.010 to 1.104. We looked at several lengths on this panel. The interval describes the selected comparison.
+
+The 11-position proposal ran faster on six prompts. MATH-500 and AIME together saved 0.52 of the 0.82 seconds gained overall. The unrestricted 15-position proposal reached 110.68 tokens per second. The 15-position one-way mask reached 126.75, with 18 of 20 responses matching the serial verifier. We excluded that rate from the comparison of identical answers.
+
+[The fixed-prefix replay](drift-14371738.csv) ran without a drafter at revision `7f94f72`. We supplied the same 1,064 prefixes at each width. Processing eight rows at a time reproduced all 1,064 serial token choices and 331 complete score vectors. Sixteen rows reproduced 1,062 choices and 263 complete score vectors. A tie changed the selected token on the news summary and GSM8K. Each CSV row reports positions starting at zero in the generated answer. When several positions differ, the remaining fields follow the same order.
+
+[The second replay](drift-14372150.csv) used revision `562a566`. A new attention kernel reads keys in the order of the answer on every branch. It passed the isolated comparison against serial attention on all 160 synthetic rows. Full Qwen still selected four different tokens at each of widths 8, 12 and 16. The test stopped the job before timing.
