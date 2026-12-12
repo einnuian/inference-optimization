@@ -32,8 +32,8 @@ def write_reference(raw, anchor, read, book, packed_w, bias, write, eps=1e-6):
     return result, (raw, rms, packed)
 
 
-def select_reference(stash, norm, cand, ids, head, tg, tsv, bias):
-    """Select the maximum over the 16 allowed tokens for each possible predecessor."""
+def transition_scores(stash, norm, cand, ids, head, tg, tsv, bias):
+    """Scores before RMS scaling for each position, predecessor and candidate."""
     raw, rms, packed = stash
     first = ids[:1, :1].expand(1, cand.size(1))
     prev = torch.cat([first, cand[:-1]], dim=0)
@@ -42,7 +42,12 @@ def select_reference(stash, norm, cand, ids, head, tg, tsv, bias):
     q = packed[1:, :s.size(-1)].float()
     messages = torch.sigmoid(q[:, None] + s + bias.float()) * v
     scores = messages @ tg[cand].float().transpose(-2, -1)
-    values = base[:, None] + rms[1:, None, None]*scores
+    return base[:, None] + rms[1:, None, None]*scores
+
+
+def select_reference(stash, norm, cand, ids, head, tg, tsv, bias):
+    """Select the maximum over the 16 allowed tokens for each possible predecessor."""
+    values = transition_scores(stash, norm, cand, ids, head, tg, tsv, bias)
     indices = prefix_maps(values.argmax(-1)[None])
     return cand[None].gather(-1, indices).squeeze(-1)
 
