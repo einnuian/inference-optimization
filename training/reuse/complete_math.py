@@ -11,7 +11,7 @@ from .artifacts import device_info, digest, read, resolve, snapshot, source, tar
 from .best import audit
 from .controlled import check_widths, tiles, verify
 from .diagnostic import read_compact
-from .joint import check_adapters, order_for, register
+from .joint import check_adapters, check_projections, order_for, register
 from .math_panel import CAP, CAPACITY, grade, tokenize, verified
 from .order_check import routed_model_check
 from .pilot import append, load_model, run_one
@@ -32,9 +32,25 @@ GROUPS = [
 SCRATCH = ("graph-7", "graph-tree-recursive-7-segments", "graph-tree-recursive-15-segments")
 
 
+def study_groups(suffix_ids=None):
+    """Keep the previous complete-answer study available for its original receipts."""
+    if suffix_ids is None:
+        return GROUPS
+    from .narrow import suffix_variants
+    return [
+        ("target", ("serial", "hf")),
+        ("dspark", ("graph-7", "graph-11", "graph-tree-best-d11-w15-flex-shared",
+                    *suffix_variants("dspark", suffix_ids))),
+        ("dflash-author", ("graph-15",)),
+        ("xpress", ("graph-512",)),
+        ("dspine", ("graph-15", "graph-tree-best-shared", "graph-tree-best-flex-shared",
+                    *suffix_variants("dspine", suffix_ids))),
+    ]
+
+
 def bundle(args, decoder, net):
     methods, weights = {}, {}
-    for name, policies in GROUPS:
+    for name, policies in study_groups(args.suffix_ids):
         if name == "target":
             register(methods, decoder, name, ["serial"])
             register(methods, net, name, ["hf"])
@@ -65,6 +81,7 @@ def case_record(item, outcome, result):
 
 def warmup(methods, warm, eos):
     checks = check_adapters(methods, warm)
+    projections = check_projections(methods, warm)
     results = {}
     for (key, policy), (model, draft) in methods.items():
         group = []
@@ -75,7 +92,7 @@ def warmup(methods, warm, eos):
     for name, hashes in results.items():
         if name != "target/hf" and hashes != results["target/serial"]:
             raise ValueError(f"Warmup differs from the controlled target: {name}")
-    return dict(outputs=results, adapters=checks)
+    return dict(outputs=results, adapters=checks, projections=projections, warmups=len(warm))
 
 
 def validate_search():
@@ -128,6 +145,10 @@ def run(args):
     net = target_model(path, disable_mmap=True)
     decoder = TreeQwen(net, capacity=CAPACITY, fixed=True, ordered=True)
     checks = qualification(net, decoder, warm, args.compact is not None)
+    if args.suffix_ids is not None:
+        from .narrow import ORDER_SHA, training_ids
+        decoder.vocabulary_order = training_ids(args.root)
+        identity.update(suffix_ids=args.suffix_ids, vocabulary=ORDER_SHA)
     methods, weights = bundle(args, decoder, net)
     checks.update(warmup(methods, warm, set(eos)))
     write_json(args.out/"checks.json", checks)
@@ -158,6 +179,7 @@ def main():
     for key in ("root", "out", "study"):
         p.add_argument("--"+key, type=Path, required=True)
     p.add_argument("--compact", type=Path)
+    p.add_argument("--suffix-ids", type=int, choices=(8192, 32768))
     p.add_argument("--gpu", choices=("L40", "L40S", "A6000"), required=True)
     p.add_argument("--count", type=int, choices=(4, 8, 16, 32), default=32)
     run(p.parse_args())

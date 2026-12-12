@@ -1,4 +1,4 @@
-"""Form a conditional transition grid from a seven-token Markov drafter.
+"""Form a conditional transition grid from a first-order Markov drafter.
 
 The parallel shortlist uses one provisional predecessor per position. The
 recursive control builds a list around each full-vocabulary greedy step.
@@ -12,6 +12,12 @@ import torch
 
 from .compact import Transition, rms
 from .fork import pack
+from .tree_shapes import (
+    BEST_TREES as BEST_TREES,
+    EXTENDED_TREES as EXTENDED_TREES,
+    MTP_TREES as MTP_TREES,
+    TREE_SHAPES as TREE_SHAPES,
+)
 from .wide import prefix_maps
 
 
@@ -83,16 +89,19 @@ def propose(head, base, anchor, mode, k=16):
 class MarkovTree:
     """Shared by the released DSpark checkpoint and the compact drafter."""
     def __init__(self, mode, rows=15):
-        if mode not in ("recursive", "parallel") or rows not in (7, 15):
+        if mode not in ("recursive", "parallel", "best") or rows not in (7, 15, 31):
             raise ValueError(mode)
         self.mode, self.tree, self.rows = mode, None, rows
+        self.divisor = 1.
 
     def select(self, head, scores, anchor):
-        grid = propose(head, scores, anchor, self.mode)
+        mode = "recursive" if self.mode == "best" else self.mode
+        grid = propose(head, scores, anchor, mode)
         self.grid = grid
-        self.tree = grid.tree(self.rows)
+        if self.mode == "best":
+            from .best import search_tree
+            ranking = grid.scores if self.divisor == 1. else grid.scores.float()/self.divisor
+            self.tree = search_tree(ranking, self.rows)
+        else:
+            self.tree = grid.tree(self.rows)
         return self.tree.tokens(grid.candidates)
-
-MTP_TREES = {"graph-tree-recursive-7-segments": ("recursive", 7),
-             "graph-tree-recursive-15-segments": ("recursive", 15),
-             "graph-tree-parallel-15-segments": ("parallel", 15)}

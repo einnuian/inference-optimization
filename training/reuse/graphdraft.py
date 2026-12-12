@@ -10,8 +10,9 @@ import torch
 
 from .decode import Block, ParallelDraft, decode_head
 from .extension import visibility
-from .mtp_tree import MarkovTree, MTP_TREES
+from .mtp_tree import MarkovTree, MTP_TREES, TREE_SHAPES
 from .static import attention, rotate
+from .temperature import SETTINGS
 from .tree import MODES, Proposal, TreeDraft
 
 WINDOW = 16
@@ -31,8 +32,10 @@ def layout(pos, cursor, count, capacity, pattern):
 
 
 def pattern_for(key, policy, device):
-    if key == "dspark" and policy in MTP_TREES:
-        return visibility(7, "stair", device)
+    if (key, policy) in SETTINGS:
+        policy = SETTINGS[key, policy].control
+    if key == "dspark" and policy in TREE_SHAPES:
+        return visibility(TREE_SHAPES[policy][2], "stair", device)
     if key in DEEP and policy in ("graph-7", "graph-11", "graph-15", "graph-open"):
         width = 15 if policy == "graph-open" else int(policy.split("-")[-1])
         return visibility(width, "open" if policy == "graph-open" else "stair", device)
@@ -49,16 +52,23 @@ def pattern_for(key, policy, device):
 class GraphDraft(ParallelDraft):
     """Share the model across policies. Give each policy private mutable storage."""
     def __init__(self, weights, key, policy, target, capacity=1536):
+        scale = SETTINGS.get((key, policy))
+        if scale is not None:
+            policy = scale.control
         if key in {"xpress", "dspine"}:
             model, self.refiner = weights
             if policy.startswith("graph-tree-"):
                 self.refiner = Proposal(self.refiner, policy.removeprefix("graph-").removesuffix("-shared"))
         else:
             model = weights
-        if key == "dspark" and policy in MTP_TREES:
-            self.refiner = MarkovTree(*MTP_TREES[policy])
+        if key == "dspark" and policy in TREE_SHAPES:
+            mode, width, _ = TREE_SHAPES[policy]
+            self.refiner = MarkovTree(mode, width)
+        if scale is not None:
+            self.refiner.divisor = scale.divisor
         sample = model.fc.weight
         self.key, self.capacity = key, capacity
+        self.short = None
         self.pattern = pattern_for(key, policy, sample.device)
         super().__init__(model, policy, self.pattern.size(0))
         if (model.training or any(getattr(layer, attr, None) is not None for layer in model.layers
@@ -119,9 +129,14 @@ class GraphDraft(ParallelDraft):
             if self.key == "dspine":
                 x, stash = self.refiner.write_layer(x, self.noise, i)
         h = m.norm(x)
+        if self.short is not None:
+            if self.key == "dspark":
+                tree = self.refiner if self.policy in TREE_SHAPES else None
+                return self.short.dspark(h, self.noise[:, 0], tree)
+            return self.short.dspine(h[0, 1:], stash, self.noise, self.refiner)
         if self.key in DEEP:
             base = m.compute_logits(h)
-            if self.policy in MTP_TREES:
+            if self.policy in TREE_SHAPES:
                 return self.refiner.select(m.markov_head, base, self.noise[:, 0])
             return decode_head(m, base, self.noise[:, 0])
         if self.key == "dspine":
@@ -153,6 +168,8 @@ class GraphDraft(ParallelDraft):
         if not 1 <= prefix_size <= self.capacity-self.width:
             raise ValueError("Prompt length incompatible with draft capacity")
         self.slices = []
+        if self.short is not None:
+            self.short.reset(output.logits)
         self.collect(output, prefix_size)
         self.cursor = max(0, prefix_size-WINDOW)
         if self.cursor:
@@ -171,6 +188,8 @@ class GraphDraft(ParallelDraft):
         self.previous.fill_(self.cursor)
         self.count.fill_(n)
         self.noise[:, 0].copy_(tokens[:, start])
+        if self.short is not None:
+            self.short.prefix(tokens, start)
         if self.key == "xpress":
             self.before.copy_(tokens[:, start-1])
         if self.graph is None:
@@ -182,6 +201,8 @@ class GraphDraft(ParallelDraft):
         return Block(ids, None), False
 
     def update(self, output, block, proposal, target_ids, n, committed):
+        if self.short is not None:
+            self.short.accept(output.logits[0, :n], output.logits[0, n:])
         self.collect(output, n)
 
 
@@ -189,7 +210,7 @@ class GraphTree(GraphDraft):
     generate_tree = TreeDraft.generate_tree
 
 
-def prepare(weights, key, policies, target):
+def prepare(weights, key, policies, target, *, capture=True):
     graphs = {}
     for p in policies:
         if not p.startswith("graph-"):
@@ -200,7 +221,18 @@ def prepare(weights, key, policies, target):
             g = cls(weights, target, p)
         else:
             cls = GraphTree if p.startswith("graph-tree-") else GraphDraft
-            g = cls(weights, key, p, target, target.capacity)
-        g.capture()
+            if "vocab-" in p:
+                from .narrow import Readout, SINGLE_IDS, projection
+                control, cap, rule = projection(key, p)
+                g = cls(weights, key, control, target, target.capacity)
+                head = g.model.lm_head if key == "dspark" else g.head
+                markov = g.model.markov_head if key == "dspark" else None
+                g.short = Readout(head.weight, target.vocabulary_order, cap, rule, markov)
+                if rule in SINGLE_IDS:
+                    g.save_discarded = g.short.save_discarded
+            else:
+                g = cls(weights, key, p, target, target.capacity)
+        if capture:
+            g.capture()
         graphs[p] = g
     return graphs

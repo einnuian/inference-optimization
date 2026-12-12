@@ -88,12 +88,42 @@ def compare_methods(folder, methods):
 
 def require_ordered_verifier(args):
     """All comparisons of block widths use the tested, row-invariant operations."""
+    if getattr(args, "capacity_replay", None) and len(getattr(args, "recipe_runs", None) or []) != 2:
+        raise ValueError("Include the two training runs for a depth comparison")
+    if getattr(args, "recipe_runs", None) or getattr(args, "recipe_panel", None):
+        if (not args.recipe_runs or not args.recipe_panel or not args.final_replay or not args.mtp
+                or args.compact or args.equal_weight or args.matched_extra):
+            raise ValueError("Supply the paired training runs, reference panel and replay for --mtp")
+    if getattr(args, "suffix_ids", None) is not None:
+        if args.suffix_ids not in (8192, 32768) or getattr(args, "history", False):
+            raise ValueError("Use one registered list size in a separate suffix comparison")
+        args.history = True
+    if getattr(args, "history", False):
+        if getattr(args, "vocabulary", False):
+            raise ValueError("Run the request history control separately")
+        args.vocabulary = True
+    if getattr(args, "tree_temperature", False):
+        if getattr(args, "search_sweep", False):
+            raise ValueError("Run the temperature and original search studies separately")
+        args.search_sweep = True
+    if getattr(args, "search_sweep", False):
+        if not args.joint or args.depth_sweep or args.node_sweep or args.vocabulary or args.mtp:
+            raise ValueError("Use a separate interleaved search comparison")
+        args.segments = True
+    if getattr(args, "vocabulary", False):
+        if args.mtp or args.node_sweep or args.depth_sweep or not args.joint:
+            raise ValueError("Use a separate paired vocabulary comparison")
+        args.segments = True
+    if getattr(args, "depth_sweep", False):
+        if args.mtp or args.node_sweep or not args.joint:
+            raise ValueError("Compare depth and width in a separate interleaved run")
+        args.segments = True
     if getattr(args, "node_sweep", False):
         if args.mtp or not args.joint:
             raise ValueError("The verification width sweep needs its own interleaved run")
         args.segments = True
     if getattr(args, "mtp", False):
-        if not args.compact or not args.joint:
+        if not args.joint or not (args.compact or getattr(args, "recipe_runs", None)):
             raise ValueError("Compare both seven-slot drafters with interleaved timing")
         args.segments = True
     if getattr(args, "segments", False) and not args.joint:
@@ -127,11 +157,12 @@ def benchmark(args):
     identity["uniform_silu"] = args.uniform_silu
     if args.check_order and not args.ordered:
         raise ValueError("Use the chronological verifier for the order check")
+    long_tree = args.node_sweep or args.depth_sweep or args.search_sweep
     if args.ordered:
         from .order_check import test_attention
         identity["attention"] = "chronological"
         identity["attention_checks"] = test_attention(shared=args.segments)
-        if args.node_sweep:
+        if long_tree:
             identity["attention_32"] = test_attention(shared=True, rows=32)
         print("Attention", identity["attention_checks"], flush=True)
     path = snapshot(args.root)
@@ -180,6 +211,27 @@ def benchmark(args):
             groups = mtp_groups()
         if args.node_sweep:
             groups = node_groups()
+        if args.depth_sweep:
+            from .joint import depth_groups
+            groups = depth_groups()
+        if args.search_sweep:
+            from .joint import search_groups
+            if args.tree_temperature:
+                from .temperature import groups as temperature_groups
+                groups = temperature_groups()
+                identity["tree_temperature"] = [1., 1.5, 2.]
+            else:
+                groups = search_groups()
+                identity["search_study"] = True
+        if args.vocabulary:
+            import time
+            from .joint import history_groups, vocabulary_groups
+            from .narrow import training_ids, ORDER_SHA
+            groups = history_groups(args.suffix_ids) if args.history else vocabulary_groups()
+            start = time.perf_counter()
+            vocab = training_ids(args.root)
+            identity.update(vocabulary=ORDER_SHA, ranking_seconds=time.perf_counter()-start)
+        identity["depth_study"] = args.depth_sweep
         identity["node_study"] = args.node_sweep
         identity["segment_study"] = args.segments
         identity["mtp_study"] = args.mtp
@@ -188,7 +240,19 @@ def benchmark(args):
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
     runs = {}
     compact_rules = ("fresh", "graph-7", *MTP_TREES) if args.mtp else ("fresh", "supported", "repair")
-    if args.matched_extra or args.final_replay:
+    if args.recipe_runs:
+        from .recipe_runs import POLICIES, training_set
+        step, runs = training_set(args.recipe_runs, args.recipe_panel, args.final_replay,
+                                  selection_replay=args.capacity_replay)
+        groups.extend((name, POLICIES) for name in runs)
+        if step is None:
+            from .recipe_runs import exposure
+            identity.update(exposure(runs))
+        else:
+            identity["fixed_update"] = step
+        identity.update(validation_replay=sha_file(args.final_replay/"complete.json"),
+                        training_sources={key: run[2]["signature"] for key, run in runs.items()})
+    elif args.matched_extra or args.final_replay:
         from .matched import fixed_runs
         runs = fixed_runs(args)
         for name in runs:
@@ -220,11 +284,13 @@ def benchmark(args):
         controlled = StaticQwen(net, fixed=True, ordered=args.ordered)
     controlled.uniform_norm = args.uniform_norm
     controlled.uniform_silu = args.uniform_silu
+    if args.vocabulary:
+        controlled.vocabulary_order = vocab
     if args.trees or args.record_drafts or args.joint:
         controlled.capture_tree()
         if args.segments:
             controlled.capture_tree(shared=True)
-            if args.node_sweep:
+            if long_tree:
                 controlled.capture_tree(k=31, shared=True)
             if args.mtp:
                 controlled.capture_tree(k=7, shared=True)
@@ -243,6 +309,8 @@ def benchmark(args):
         diagnosis["branches"] = [routed_model_check(controlled, x) for _, x in warm]
         if args.segments:
             diagnosis["shared"] = [routed_model_check(controlled, x, shared=True) for _, x in warm]
+            if long_tree:
+                diagnosis["long"] = [routed_model_check(controlled, x, shared=True, rows=32) for _, x in warm]
             if args.node_sweep:
                 from .best import audit
                 from .best_kernel import from_logp
@@ -253,7 +321,6 @@ def benchmark(args):
                 logp = sample.log_softmax(-1)
                 for k in (15, 31):
                     audit(from_logp(logp, k), logp)
-                diagnosis["long"] = [routed_model_check(controlled, x, shared=True, rows=32) for _, x in warm]
                 diagnosis["profile"] = profile(controlled, warm[0][1])
             if args.mtp:
                 diagnosis["short"] = [routed_model_check(controlled, x, shared=True, rows=8) for _, x in warm]
@@ -281,7 +348,10 @@ def benchmark(args):
                     else:
                         time_group(args, decoder, key, controls, cases, warm, eos, timed, checks, None)
                 continue
-            if key in runs:
+            if key in runs and args.recipe_runs:
+                from .recipe_runs import load_trained
+                model, weights[key] = load_trained(key, runs[key])
+            elif key in runs:
                 from .matched import load_final
                 model, weights[key] = load_final(runs[key])
             elif key in {"compact", "compact-uniform"}:
@@ -352,6 +422,9 @@ def main():
     ap.add_argument("--equal-weight", type=Path)
     ap.add_argument("--matched-extra", type=Path)
     ap.add_argument("--final-replay", type=Path)
+    ap.add_argument("--recipe-runs", type=Path, nargs="+")
+    ap.add_argument("--capacity-replay", type=Path)
+    ap.add_argument("--recipe-panel", type=Path)
     study = ap.add_mutually_exclusive_group()
     study.add_argument("--wide", action="store_true")
     study.add_argument("--lengths", action="store_true")
@@ -361,6 +434,12 @@ def main():
     study.add_argument("--joint", action="store_true")
     ap.add_argument("--mtp", action="store_true")
     ap.add_argument("--node-sweep", action="store_true")
+    ap.add_argument("--depth-sweep", action="store_true")
+    ap.add_argument("--search-sweep", action="store_true")
+    ap.add_argument("--tree-temperature", action="store_true")
+    ap.add_argument("--vocabulary", action="store_true")
+    ap.add_argument("--history", action="store_true")
+    ap.add_argument("--suffix-ids", type=int, choices=(8192, 32768))
     ap.add_argument("--segments", action="store_true")
     ap.add_argument("--ordered", action="store_true")
     ap.add_argument("--check-order", action="store_true")

@@ -22,7 +22,9 @@ from ..regenerated_rows import RegeneratedRows
 from .artifacts import digest, read, resolve, snapshot, source, target_model
 from .compact import Compact, CompactDraft, Config
 from .decode import Block, ParallelDraft, decode_head
+from .overlap import OverlapDraft
 from .pilot import append, load_model
+from .selection import FEATURES
 from .supervision import selection, validation_cut
 from .train import DATA_SHA, check_data
 
@@ -120,25 +122,82 @@ def frame_for(target, row, index, eos, config=Config(), *, cut=None):
     return frame, label, y, tokens, teacher
 
 
-def compact_score(model, target, frame, teacher):
+def compact_score(model, target, frame, teacher, *, trace_ranks=False):
     wrapper = CompactDraft(model, target, "fresh")
     memory = model.memory(frame["memory"])
     first = frame["previous"][:1]
     hidden = model(memory, first.new_tensor([len(memory)]), wrapper.embed(first))
     base = wrapper.head(hidden)
     block = Block(decode_head(wrapper, base, first), base)
-    return score(wrapper.markov_head, block, frame, teacher)
+    result = score(wrapper.markov_head, block, frame, teacher)
+    if trace_ranks:
+        from .on_path import rank_path
+        result["greedy_ranks"] = rank_path(wrapper.markov_head, block, first, frame["greedy"])
+    return result
 
 
-def read_compact(path):
+def read_compact(path, *, receipt=None):
     payload = torch.load(path, map_location="cpu", weights_only=True)
     spec = payload["signature"]
-    if (spec["model"] != asdict(Config()) or spec["data"] != DATA_SHA or
-            spec["teacher"] != TARGET or spec["mode"] not in {"prefix", "uniform"}):
+    if receipt is not None:
+        progress = receipt["progress"]
+        if digest(spec) != digest(receipt["signature"]):
+            raise ValueError("Training and checkpoint signatures disagree")
+        if "progress" in payload:
+            if digest(payload["progress"]) != digest(progress):
+                raise ValueError("Optimizer state and training receipt disagree")
+        elif payload["best"]["step"] != progress["validated"]:
+            raise ValueError("Expected fixed-update model weights")
+    depth = spec.get("capacity")
+    if depth is not None:
+        from .capacity import OPTIONS, deepen, winner
+        parent = winner(depth)
+        if ((spec["mode"], spec["anchors"], spec.get("revisit", {}).get("rule")) != OPTIONS[parent]
+                or spec["seed"] != 42 or spec["steps"] != 2304 or spec["limit"] != 2304
+                or spec["gpu"] != "A6000|l40|l40s" or spec["sampler"] != "matched"
+                or spec["selection"] != FEATURES or spec["batch"] != 8 or spec["chunk"] != 64
+                or "intervention" in spec):
+            raise ValueError("Unrecognized matched depth test")
+    expected = asdict(Config()) if depth is None else asdict(Config(layers=4))
+    if (spec["model"] != expected or spec["data"] != DATA_SHA or
+            spec["teacher"] != TARGET or spec["mode"] not in {"prefix", "uniform", "overlap", "detached"}):
         raise ValueError("Incompatible compact model")
-    model = Compact()
-    model.load_state_dict(payload["model"], strict=True)
     name = spec["mode"]
+    if name in ("overlap", "detached"):
+        if name == "detached" and (spec.get("sampler") != "matched" or spec.get("limit") != 256
+                                    or spec.get("gpu") != "cpu" or spec.get("anchors") not in {64, 512}):
+            raise ValueError("Unknown separate confidence control")
+        if (spec.get("selection") != FEATURES or spec.get("sampler") not in {"matched", "assistant"}
+                or spec.get("anchors") not in {64, 128, 256, 512}):
+            raise ValueError("Unknown overlap training configuration")
+        model = OverlapDraft()
+        name = f"{name}-{spec['sampler']}-{spec['anchors']}"
+    else:
+        if spec.get("anchors", 64) != 64:
+            if (name != "prefix" or spec["anchors"] != 512 or spec.get("sampler") != "matched"
+                    or spec.get("selection") != FEATURES or spec.get("limit") != 256
+                    or spec.get("gpu") != "cpu" or "intervention" in spec):
+                raise ValueError("Unknown control sampling configuration")
+            name = "prefix-matched-512"
+        model = Compact()
+    if depth is not None:
+        deepen(model)
+    model.load_state_dict(payload["model"], strict=True)
+    if "revisit" in spec:
+        from .revisit import PASSES, TURNS, schedule
+        rule = spec["revisit"]["rule"]
+        visits = schedule(selection(range(18618), PASSES*TURNS), rule, spec["seed"])
+        if (name != "overlap-matched-64" or spec["revisit"] != visits.signature()
+                or spec["order"] != digest(visits.order) or spec["limit"] != 2304
+                or spec["steps"] != 2304 or spec["chunk"] != 64 or spec["batch"] != 8
+                or spec["gpu"] != "A6000|l40|l40s" or "intervention" in spec):
+            raise ValueError("Unrecognized repeated-turn training configuration")
+        name += "-" + rule
+    if depth is not None:
+        from .revisit import ORIGINAL
+        if ("revisit" not in spec and spec["order"] != ORIGINAL) or parent != name + "-2304":
+            raise ValueError("Changed depth control or training order")
+        name += "-deep"
     if "intervention" in spec:
         from .extra import PUBLIC_SHA, STATE_SHA
         info = spec["intervention"]
@@ -151,6 +210,19 @@ def read_compact(path):
             raise ValueError("Require final validated weights for an optimizer checkpoint")
     else:
         step = payload["best"]["step"]
+    if "transfer" in spec or spec.get("update_by") == "deepspec":
+        from . import dspark_updates
+        dspark_updates.verify(spec, step)
+        name += "-deepspec"
+    elif "update_by" in spec or spec.get("batch", 8) != 8:
+        from . import accumulation
+        from .train import MILESTONES
+        accumulation.verify(spec)
+        if step not in accumulation.schedule(spec["batch"], MILESTONES)[1]:
+            raise ValueError("Invalid validation checkpoint for this batch")
+        if "progress" in payload:
+            accumulation.check_counts(spec, payload["progress"])
+        name += f"-b{spec['batch']}"
     name += "-" + str(step)
     return name, model.bfloat16().eval().requires_grad_(False), sha_file(path)
 
@@ -226,7 +298,8 @@ def replay(args, target, models):
                 teacher = target.get_output_embeddings()(frame["hidden"])
                 row["models"] = {}
                 for name, model in models.items():
-                    emit(stats, frame, row, name, compact_score(model, target, frame, teacher))
+                    metrics = compact_score(model, target, frame, teacher, trace_ranks=args.trace_ranks)
+                    emit(stats, frame, row, name, metrics)
                 append(stream, row)
                 count += 1
     if count != len(rows):
@@ -242,7 +315,10 @@ def main():
     parser.add_argument("--compact", type=Path, nargs="+", required=True)
     parser.add_argument("--extra", type=int, default=256)
     parser.add_argument("--replay", type=Path)
+    parser.add_argument("--trace-ranks", action="store_true", help="Audit each greedy continuation after drafting")
     args = parser.parse_args()
+    if args.trace_ranks and args.replay is None:
+        parser.error("--trace-ranks requires --replay")
     args.out.mkdir(parents=True, exist_ok=False)
     if args.extra < 0:
         raise ValueError("Invalid validation cohort")
