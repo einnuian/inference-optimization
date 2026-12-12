@@ -31,6 +31,28 @@ def winner(scores, ids):
     return torch.where(scores == high, ids, torch.iinfo(ids.dtype).max).amin(-1)
 
 
+def ranked_columns(scores, ids):
+    """Pick 16 columns by score, resolving a cutoff tie by global token ID.
+
+    The packed vocabulary always has at least 16 distinct finite candidates.
+    Invalid duplicates are masked to negative infinity before selection.
+    All strictly higher scores fit. Only the remaining places need ordering
+    by ID. Both selections have fixed output sizes for the CUDA graph.
+    """
+    if (scores.ndim < 1 or scores.size(-1) < 16 or ids.shape != scores.shape[-1:]
+            or ids.device != scores.device or ids.dtype not in (torch.int32, torch.long)):
+        raise ValueError("Each score column needs one token identifier")
+    cutoff = scores.topk(16, dim=-1, sorted=False).values.amin(-1, keepdim=True)
+    rank = torch.where(scores == cutoff, ids.int(), torch.iinfo(torch.int32).max)
+    rank = torch.where(scores > cutoff, -1, rank)
+    return rank.topk(16, dim=-1, largest=False, sorted=False).indices
+
+
+def retained_rows(scores, ids):
+    """Qwen columns are in vocabulary order. Replay stores the set in ID order."""
+    return ranked_columns(scores, ids).sort(-1).values
+
+
 class Readout:
     """A prepacked training vocabulary and bounded per-request token IDs."""
 
@@ -66,6 +88,7 @@ class Readout:
             self.bytes += self.shift.numel() * self.shift.element_size()
         simple = mode in ("fixed", "context", "proposal", "prediction")
         self.history = 0 if simple else WINDOW + 16 * (mode == "longer")
+        self.columns = torch.arange(len(head), dtype=torch.int32, device=head.device) if self.history else None
         self.boundary = CONTEXT + 16 * self.history
         extra = 0 if mode == "fixed" else self.boundary + 16 * 16 * (mode == "rejected")
         if mode in SINGLE_IDS:
@@ -98,9 +121,9 @@ class Readout:
                 raise ValueError("Expected the unused suffix of one verification")
             fork.fill_(self.pad)
             if discarded is not None and len(discarded):
-                fork[:len(discarded)].copy_(discarded.topk(16, dim=-1, sorted=False).indices)
+                fork[:len(discarded)].copy_(retained_rows(discarded, self.columns))
         right = self.extra[CONTEXT:self.boundary].view(self.history, 16)
-        selected = rows.topk(16, dim=-1, sorted=False).indices
+        selected = retained_rows(rows, self.columns)
         if len(rows) < self.history:
             right[: -len(rows)].copy_(right[len(rows) :].clone())
         right[-len(rows) :].copy_(selected)
@@ -160,14 +183,8 @@ class Readout:
                 hints.append(z)
         if refiner is None:
             return torch.stack(chosen, 1)
-        # Exclude padded duplicates explicitly when resolving a boundary tie.
         hint = torch.stack(hints, 1)
-        local = hint.topk(16, dim=-1).indices
-        wins = torch.stack(chosen, 1).unsqueeze(-1)
-        exact = (ids == wins) & hint.isfinite()
-        preferred = exact.long().argmax(-1, keepdim=True)
-        last = torch.where((local == preferred).any(-1, keepdim=True), local[..., -1:], preferred)
-        local = torch.cat([local[..., :-1], last], -1)
+        local = ranked_columns(hint, ids)
         cand, permutation = ids[local].sort(-1)
         local = local.gather(-1, permutation)
         source = torch.stack(sources, 1)
@@ -183,15 +200,19 @@ class Readout:
 
     def dspine(self, hidden, stash, ids, refiner):
         values, vocabulary, _ = self.project(hidden)
-        b = getattr(refiner, "base", refiner)
-        if values.is_cuda:
-            local = b.kernels.topk_ids(values, 16)
-        else:
-            local = values.argsort(dim=-1, descending=True, stable=True)[:, :16]
+        local = ranked_columns(values, vocabulary)
         candidates = vocabulary[local].sort(-1).values
         return refiner.select_candidates(candidates, stash, ids)
 
-    def audit(self):
+    def audit(self, *, prefill=None):
+        """Check the actual device selection against the CPU replay before timing."""
+        if prefill is not None and self.history:
+            from .vocabulary import top16
+
+            observed = self.extra[self.boundary-16:self.boundary].cpu()
+            expected = top16(prefill[0, -1].cpu())
+            if not torch.equal(observed, expected):
+                raise ValueError("Live prefill alternatives differ from replay")
         valid = (
             self.core if self.mode == "fixed" else torch.cat([self.core, self.extra[self.last_valid]])
         )
@@ -199,7 +220,9 @@ class Readout:
             raise ValueError("Vocabulary changed during capture")
         if len(valid.unique()) != len(valid):
             raise ValueError("Duplicate candidate or invalid projection")
-        return dict(rows=len(valid), capacity=len(self.last_ids), packed_bytes=self.bytes)
+        return dict(rows=len(valid), capacity=len(self.last_ids), packed_bytes=self.bytes,
+                    cutoff_tie="lowest-token-id",
+                    checked_prefill=bool(prefill is not None and self.history))
 
 
 # Map the selected projection to its otherwise identical full-vocabulary control.

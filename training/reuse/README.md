@@ -155,6 +155,12 @@ python3 -m training.reuse.history_summary measurements/results/qwen3-draft-reuse
 
 The last command compares all 30 recorded answers with the full eleven-slot chain. It holds the three prompts in each benchmark together when resampling the ten benchmarks. The paired bootstrap counts Qwen calls. Only the device comparison measures elapsed time.
 
+### Which tokens survive a tie
+
+The CPU replay keeps the lowest token IDs when scores tie at the sixteenth place. The first version of the live projection used the device's choice among tied scores. On a constructed row with eleven higher scores and a tie for the last five places, the two paths selected different sets.
+
+The revised projection keeps every score above the cutoff and fills the remaining places in global token order. Each warmup checks the retained prompt predictions against the CPU rule. The timed path includes both selection steps. Jobs 14373751 and 14374061 use the earlier code. Keep those measurements separate when estimating the effect of the revised lists. The full-vocabulary baselines retain their own selection routines.
+
 ## Repeated training on the same turns
 
 The nine-pass experiment uses the first 2,048 turns from the 64-start overlap run. Each model starts from seed 42 and sees the same order of turns. We reshuffle those turns at the start of each later pass. Every run uses eight turns per update, 256 updates per pass and the original 2,304-update learning-rate schedule. We keep the short windows at the end of each answer fixed. All three models therefore receive 129,260 starts and 897,637 valid token labels per pass.

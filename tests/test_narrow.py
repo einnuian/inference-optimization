@@ -8,8 +8,8 @@ from training.reuse.controlled import require_ordered_verifier
 from training.reuse.decode import decode_head
 from training.reuse.joint import vocabulary_groups
 from training.reuse.mtp_tree import MarkovTree
-from training.reuse.narrow import Readout, variants, winner
-from training.reuse.vocabulary import history
+from training.reuse.narrow import Readout, ranked_columns, variants, winner
+from training.reuse.vocabulary import history, top16
 
 
 class TestReadout(unittest.TestCase):
@@ -88,6 +88,61 @@ class TestReadout(unittest.TestCase):
         self.assertTrue(torch.equal(out, expected))
         self.assertTrue((out.diff(dim=-1) > 0).all())
         self.assertEqual(winner(torch.tensor([[5.0, 1.0, 5.0]]), torch.tensor([81, 4, 11])).item(), 11)
+
+    def test_equal_cutoff_in_committed_and_discarded_rows(self):
+        # Above the boundary are 11 choices. Five places go to the first
+        # five vocabulary IDs even when the packed core omits all five.
+        rd = Readout(self.head, torch.arange(999, 0, -1), 16, "rejected")
+        h = torch.zeros((2, 1001), dtype=torch.bfloat16)
+        h[0, 20:31] = 2
+        h[1, -15:] = 1
+        rd.reset(h[:1][None])
+        rd.prefix(self.seq[None], 30)
+        rd.project(self.x)
+        self.assertTrue(rd.audit(prefill=h[:1][None])["checked_prefill"])
+        with self.assertRaisesRegex(ValueError, "differ from replay"):
+            rd.audit(prefill=h[1:][None])
+        rd.accept(h, h.flip(0))
+        expected = top16(h)
+        self.assertEqual(expected[0].tolist(), list(range(5)) + list(range(20, 31)))
+        self.assertTrue(torch.equal(rd.extra[rd.boundary - 32 : rd.boundary].view(2, 16), expected))
+        self.assertTrue(torch.equal(rd.extra[rd.boundary : rd.boundary + 32].view(2, 16), expected.flip(0)))
+        rd.accept(h[:1], h[:0])
+        self.assertTrue((rd.extra[rd.boundary:] == rd.pad).all())
+
+    def test_global_token_order_controls_both_drafters(self):
+        # Force a tie at every position, with low IDs outside the core.
+        x = torch.zeros_like(self.x)
+        order = torch.arange(1000, 0, -1)
+        seq = torch.tensor([list(range(22)) + [20, 4, 1]])
+        self.markov.markov_w2.weight.zero_()
+        for arm in ("dspark", "dspine"):
+            rd = Readout(self.head, order, 16, "context", self.markov)
+            rd.reset(self.prefill)
+            rd.prefix(seq, seq.size(1) - 1)
+            if arm == "dspark":
+                tree = MarkovTree("recursive", 15)
+                rd.dspark(x, seq[0, -1:], tree)
+                got = tree.grid.candidates[0]
+                self.assertTrue((tree.grid.chain() == 0).all())
+            else:
+                refiner = NS(select_candidates=lambda cand, *args: cand)
+                got = rd.dspine(x[0], None, None, refiner)
+            self.assertTrue(torch.equal(got, torch.arange(16).expand_as(got)))
+
+    def test_fixed_size_selection_matches_sorted_reference(self):
+        # Different magnitudes, tie counts, noncontiguous inputs and large IDs.
+        ids = torch.randperm(160000)[:1001]
+        for dtype in (torch.float32, torch.bfloat16):
+            x = torch.randn(5, 1001, 7).transpose(1, 2).round().to(dtype)
+            x[..., :3] = -torch.inf
+            picked = ranked_columns(x, ids)
+            sorted_ids, columns = ids.sort()
+            expected = sorted_ids[top16(x.index_select(-1, columns))]
+            self.assertTrue(torch.equal(ids[picked].sort(-1).values, expected))
+        for bad in (ids.float(), ids[:9], ids[None]):
+            with self.assertRaises(ValueError):
+                ranked_columns(x, bad)
 
     def test_registry_and_error_conditions(self):
         args = NS(

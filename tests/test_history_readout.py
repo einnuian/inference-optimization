@@ -8,6 +8,7 @@ from training.reuse.graphdraft import GraphDraft
 from training.reuse.joint import history_groups
 from training.reuse.narrow import Readout, history_variants, projection
 from training.reuse.offpath import candidates
+from training.reuse.vocabulary import top16
 
 
 class TestHistoryReadout(unittest.TestCase):
@@ -34,7 +35,7 @@ class TestHistoryReadout(unittest.TestCase):
                 readout.prefix(self.tokens[None], last)
                 expected = candidates(
                     self.order[:72], self.tokens[last-511:last+1],
-                    self.logits[:i].topk(16).indices, rejected.topk(16).indices, mode,
+                    top16(self.logits[:i]), top16(rejected), mode,
                 )
                 scores, ids, _ = readout.project(self.head[10:13])
                 self.assertTrue(torch.equal(ids[scores[0].isfinite()].sort().values, expected))
@@ -44,7 +45,7 @@ class TestHistoryReadout(unittest.TestCase):
             readout.reset(self.logits[None, -1:])
             readout.prefix(self.tokens[None], 3)
             readout.project(self.head[:1])
-            clean = torch.cat([self.order[:72], self.tokens[:4], self.logits[-1].topk(16).indices])
+            clean = torch.cat([self.order[:72], self.tokens[:4], top16(self.logits[-1])])
             self.assertTrue(torch.equal(readout.last_ids.unique(), clean.unique()))
 
     def test_graph_update_excludes_discarded_features_and_expires_after_one_round(self):
@@ -56,7 +57,7 @@ class TestHistoryReadout(unittest.TestCase):
             GraphDraft.update(draft, out, None, None, None, n, None)
             self.assertEqual(collected[-1].tolist(), list(range(n)))
             fork = short.extra[short.boundary:].reshape(16, 16)
-            expected = out.logits[0, n:].topk(16).indices.sort().values
+            expected = top16(out.logits[0, n:])
             self.assertTrue(torch.equal(fork[:16-n].sort().values, expected))
             self.assertTrue((fork[16-n:] == short.pad).all())
         for wrong in (self.logits[:16], self.logits[:12, :19], self.logits[0]):

@@ -102,7 +102,7 @@ def check_projections(methods, warm):
             tokens = torch.cat([prompt, out.logits[:, -1].argmax(-1, keepdim=True)], 1)
             draft.begin(tokens, out, pos, n)
             block, _ = draft.propose(tokens, n)
-            stats = draft.short.audit()
+            stats = draft.short.audit(prefill=out.logits)
             if (not torch.isin(block.ids, draft.short.last_ids).all() or stats["rows"] < cap
                     or (rule == "fixed" and stats["rows"] != cap)):
                 raise ValueError("Draft used a token outside its readout")
