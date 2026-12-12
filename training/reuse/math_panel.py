@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
 from dataclasses import dataclass
 from decimal import Decimal
@@ -30,13 +30,13 @@ CAPACITY = 2304
 POLICY = "hpml-math-v1"
 
 
-def selected(rows):
+def selected(rows, reserve=False):
     """Draw eight records per question-length quartile by a fixed hash of the row index."""
     n = len(rows)
     order = sorted(range(n), key=lambda i: (len(rows[i]["question"]), i))
     def key(i):
         return hashlib.sha256(f"{POLICY}/{i}".encode()).digest()
-    lists = [sorted(order[q*n//4:(q+1)*n//4], key=key)[:8] for q in range(4)]
+    lists = [sorted(order[q*n//4:(q+1)*n//4], key=key)[:16 if reserve else 8] for q in range(4)]
     return tuple(i for pack in zip(*lists) for i in pack)
 
 
@@ -83,7 +83,7 @@ def questions(source):
     rows = [json.loads(line) for line in source.read_text().splitlines()]
     if len(rows) != 7473 or selected(rows) != FROZEN:
         raise ValueError("Changed sample or split")
-    return [rows[k] for k in FROZEN]
+    return {k: rows[k] for k in selected(rows, reserve=True)}
 
 
 @dataclass(frozen=True)
@@ -113,30 +113,77 @@ def encode(tokenizer, rows):
     return out
 
 
-def scan(tokenizer, rows, texts):
-    """Detect exact normalized question substrings in both sides of each training turn."""
-    count = Counter()
-    pattern = re.compile("|".join(map(re.escape, texts)))
+def replace_overlaps(candidates, blocked):
+    """Keep every clean selection. Fill each vacancy from its own ordered reserve."""
+    if len(candidates) != 64 or len(set(candidates)) != 64 or not set(blocked) <= set(candidates):
+        raise ValueError("Expected 32 initial candidates and 32 reserves")
+    pool = [iter(k for k in candidates[32+j::4] if k not in blocked) for j in range(4)]
+    out = []
+    for j, key in enumerate(candidates[:32]):
+        replacement = next(pool[j % 4], None) if key in blocked else key
+        if replacement is None:
+            raise ValueError("Exhausted a length quartile")
+        out.append(replacement)
+    return tuple(out)
+
+
+def spans(text, width=12):
+    words = re.findall(r"[^\W_]+", text)
+    for i in range(len(words)-width+1):
+        yield tuple(words[i:i+width])
+
+
+class Overlap:
+    """Flag a full normalized question or twelve consecutive words in order."""
+    def __init__(self, candidates):
+        self.full = {normalize(v["question"]): k for k, v in candidates.items()}
+        if len(self.full) != len(candidates):
+            raise ValueError("Duplicate questions")
+        self.pattern = re.compile("|".join(map(re.escape, self.full)))
+        self.lookup = defaultdict(set)
+        for text, idx in self.full.items():
+            for span in spans(text):
+                self.lookup[span].add(idx)
+
+    def match(self, text):
+        text = normalize(text)
+        found = {self.full[m[0]] for m in self.pattern.finditer(text)}
+        for span in spans(text):
+            if span in self.lookup:
+                found.update(self.lookup[span])
+        return found
+
+
+def scan(tokenizer, rows, matcher):
+    count, blocked = Counter(), set()
     for start in range(0, len(rows), 256):
         batch = [rows[i] for i in range(start, min(start+256, len(rows)))]
         for key in ("prompt_ids", "completion_ids"):
-            for text in tokenizer.batch_decode([x[key] for x in batch], skip_special_tokens=True,
-                                                clean_up_tokenization_spaces=False):
-                count[key] += int(pattern.search(normalize(text)) is not None)
-    return dict(count)
+            texts = tokenizer.batch_decode([x[key] for x in batch], skip_special_tokens=True,
+                                           clean_up_tokenization_spaces=False)
+            if len(texts) != len(batch):
+                raise ValueError("Incomplete overlap check")
+            for text in texts:
+                matches = matcher.match(text)
+                count[key] += int(bool(matches))
+                blocked.update(matches)
+    return dict(count), sorted(blocked)
 
 
-def receipt(items):
-    return dict(policy=POLICY, source=SOURCE_SHA, indices=FROZEN, teacher=TARGET, data=DATA_SHA,
+def receipt(items, indices):
+    return dict(policy=POLICY, source=SOURCE_SHA, indices=indices, teacher=TARGET, data=DATA_SHA,
                 supplemental=PUBLIC_SHA, panel=PANEL_SHA, cap=CAP, capacity=CAPACITY,
                 lengths=[len(x.ids) for x in items], ids_sha=digest([x.ids for x in items]),
                 scorer=sha_file(Path(__file__)))
 
 
 def verified(root, tok, study):
-    items = encode(tok, questions(root/"research-reuse-dec12/inputs/gsm-train.jsonl"))
+    rows = questions(root/"research-reuse-dec12/inputs/gsm-train.jsonl")
     original = read(study/"panel.json")
-    if digest(original["identity"]) != digest(receipt(items)) or original["status"] != "passed":
+    rejected = set().union(*original["excluded"].values())
+    indices = replace_overlaps(tuple(rows), rejected)
+    items = encode(tok, [rows[k] for k in indices])
+    if digest(original["identity"]) != digest(receipt(items, indices)) or original["status"] != "passed":
         raise ValueError("Different questions, scoring code or overlap status")
     return items
 
@@ -151,12 +198,10 @@ def main():
     path = snapshot(args.root)
     tok = AutoTokenizer.from_pretrained(path, local_files_only=True, trust_remote_code=False)
     q = questions(args.root/"research-reuse-dec12/inputs/gsm-train.jsonl")
-    items = encode(tok, q)
-    texts = [normalize(row["question"]) for row in q]
-    if len(set(texts)) != 32:
-        raise ValueError("Duplicate normalized questions")
-    dev = [normalize(m["content"]) for r in read(PANEL)["rows"] for m in r["messages"]]
-    hits = {"previous": {"questions": sum(any(t in d for d in dev) for t in texts)}}
+    matcher = Overlap(q)
+    dev = [m["content"] for r in read(PANEL)["rows"] for m in r["messages"]]
+    blocked = {"previous": sorted(set().union(*(matcher.match(x) for x in dev)))}
+    hits = {}
     sizes = {}
     base = args.root/"data/local-round1"
     with closing(RegeneratedRows(base/"train.jsonl", split="train", revision=TARGET)) as a, \
@@ -165,15 +210,19 @@ def main():
         check_data(base, a, b)
         with closing(ExtraRows(args.pool, a.groups | b.groups)) as c:
             for key, rows in [("train", a), ("validation", b), ("public", c)]:
-                hits[key] = scan(tok, rows, texts)
+                hits[key], blocked[key] = scan(tok, rows, matcher)
                 sizes[key] = len(rows)
                 print("SCAN", key, len(rows), hits[key], flush=True)
-    ok = all(not any(result.values()) for result in hits.values())
-    write_json(args.out/"panel.json", dict(identity=receipt(items), overlaps=hits,
-               sizes=sizes, status="passed" if ok else "overlap"))
-    if not ok:
-        raise ValueError("At least one development question appeared earlier")
-    print("Frozen", len(items), min(map(lambda r: len(r.ids), items)), max(len(r.ids) for r in items))
+    excluded = set().union(*blocked.values())
+    indices = replace_overlaps(tuple(q), excluded)
+    items = encode(tok, [q[i] for i in indices])
+    if set(indices) & excluded:
+        raise ValueError("Retained question occurred in a scanned source")
+    write_json(args.out/"panel.json", dict(identity=receipt(items, indices), overlaps=hits,
+               excluded=blocked, sizes=sizes, status="passed"))
+    print("Frozen", len(items), min(len(r.ids) for r in items), max(len(r.ids) for r in items),
+          "replaced", len(excluded.intersection(FROZEN)))
+
 
 
 if __name__ == "__main__":

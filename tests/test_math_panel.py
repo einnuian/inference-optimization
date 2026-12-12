@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace as NS
 
-from training.reuse.math_panel import FROZEN, encode, grade, normalize, scan, score, selected
+from training.reuse.math_panel import FROZEN, Overlap, encode, grade, replace_overlaps, scan, score, selected
 
 
 class TestCompleteMath(unittest.TestCase):
@@ -41,5 +41,16 @@ class TestCompleteMath(unittest.TestCase):
     def test_overlap_in_an_answer(self):
         tokenizer = NS(batch_decode=lambda batch, **kw: batch)
         rows = [dict(prompt_ids="unrelated", completion_ids="Extract\nSTring.  Ｂ. here")]
-        result = scan(tokenizer, rows, [normalize("String. B.")])
+        result, blocked = scan(tokenizer, rows, Overlap({16: {"question": "String. B."}}))
+        self.assertEqual(blocked, [16])
         self.assertEqual(result, {"prompt_ids": 0, "completion_ids": 1})
+
+    def test_span_and_fallback_in_same_stratum(self):
+        a = "the amount of lemonade in every second cup is greater than four"
+        matcher = Overlap({7: {"question": "Compute how much money if " + a + " dollars."}})
+        self.assertEqual(matcher.match("Two parts. " + a.replace(" ", " ... ") + "!"), {7})
+        seq = replace_overlaps(tuple(range(64)), {2, 3, 6, 35})
+        self.assertEqual((seq[2], seq[3], seq[6]), (34, 39, 38))
+        self.assertTrue(all(i % 4 == k % 4 for i, k in enumerate(seq)))
+        with self.assertRaises(ValueError):
+            replace_overlaps(tuple(range(64)), set(range(0, 64, 4)))
