@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import torch
 
+from training.reuse.controlled import check_widths, require_ordered_verifier
 from training.reuse.decode import Block, generate
 from training.reuse.pilot import replay
 from training.reuse.schedule import admit, trim
@@ -13,6 +14,21 @@ from training.reuse.wide import WideDraft
 
 
 class Schedule(unittest.TestCase):
+    def test_verifier_coverage(self):
+        for name in ("lengths", "wide"):
+            a = NS(lengths=name == "lengths", wide=name == "wide")
+            require_ordered_verifier(a)
+            self.assertTrue(a.ordered and a.check_order and a.uniform_norm and a.uniform_silu)
+        rows = [dict(rows=16, widths=[dict(width=n, identical=True, matches=16) for n in range(2, 17)])]
+        check_widths(rows, range(1, 17))
+        with self.assertRaises(ValueError):
+            check_widths(rows, range(1, 10))
+        with self.assertRaises(ValueError):
+            check_widths([], range(1, 17))
+        rows[0]["widths"][9]["identical"] = False
+        with self.assertRaises(ValueError):
+            check_widths(rows, range(1, 17))
+
     def test_first_fall_and_survival(self):
         self.assertEqual(admit([.5, .5, 1.], [1, 1.2, 1.5, .7]), 1)
         self.assertEqual(admit([.5, 1.], [1, 1.5, .5]), 0)

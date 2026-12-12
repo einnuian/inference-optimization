@@ -86,8 +86,26 @@ def compare_methods(folder, methods):
     return out
 
 
+def require_ordered_verifier(args):
+    """All comparisons of block widths use the tested, row-invariant operations."""
+    if args.lengths or args.wide:
+        args.ordered = args.check_order = args.uniform_norm = args.uniform_silu = True
+
+
+def check_widths(diagnostics, widths):
+    if not diagnostics:
+        raise ValueError("Missing width comparisons")
+    for row in diagnostics:
+        observed = [a["width"] for a in row["widths"]]
+        if (sorted(observed) != sorted(n for n in widths if n != 1)
+                or any(not a["identical"] or a["matches"] != row["rows"]
+                       for a in row["widths"])):
+            raise ValueError("At least one verifier width differs from serial Qwen")
+
+
 @torch.inference_mode()
 def benchmark(args):
+    require_ordered_verifier(args)
     folder = args.out
     folder.mkdir(parents=True, exist_ok=False)
     source(args.root)
@@ -186,6 +204,8 @@ def benchmark(args):
     graph = StaticQwen(net, fixed=False)
     graph.capture([1])
     widths = [verify(net, controlled, x, 16 if args.wide or args.lengths or args.rivals or args.trees or args.record_drafts or args.joint else 8) for _, x in warm]
+    if args.check_order:
+        check_widths(widths, controlled.graphs)
     diagnosis = dict(matrix=matrix, widths=widths)
     if args.check_order and (args.trees or args.record_drafts or args.joint):
         from .order_check import routed_model_check
