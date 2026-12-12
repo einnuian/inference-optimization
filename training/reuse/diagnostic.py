@@ -166,6 +166,16 @@ def read_compact(path, *, receipt=None):
             name = "prefix-matched-512"
         model = Compact()
     model.load_state_dict(payload["model"], strict=True)
+    if "revisit" in spec:
+        from .revisit import PASSES, TURNS, schedule
+        rule = spec["revisit"]["rule"]
+        visits = schedule(selection(range(18618), PASSES*TURNS), rule, spec["seed"])
+        if (name != "overlap-matched-64" or spec["revisit"] != visits.signature()
+                or spec["order"] != digest(visits.order) or spec["limit"] != 2304
+                or spec["steps"] != 2304 or spec["chunk"] != 64 or spec["batch"] != 8
+                or spec["gpu"] != "A6000|l40|l40s" or "intervention" in spec):
+            raise ValueError("Unrecognized repeated-turn training configuration")
+        name += "-" + rule
     if "intervention" in spec:
         from .extra import PUBLIC_SHA, STATE_SHA
         info = spec["intervention"]

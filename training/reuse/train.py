@@ -24,6 +24,7 @@ from .artifacts import device_info, digest, panel, read, snapshot, target_model
 from .compact import Compact, CompactDraft, Config
 from .overlap import OverlapDraft, backward_turn, sample_positions
 from .pilot import append, run_one
+from .revisit import PASSES, RULES, TURNS, check_pass, schedule
 from .selection import FEATURES, selection_panel, selection_score, validate_rollout
 from .supervision import distill, selection, validation_cut
 
@@ -142,7 +143,15 @@ def train(args, target, train, valid, identity, *, intervention=None):
     opt = torch.optim.AdamW(model.parameters(), lr=learning_rate(1), betas=(0.9, 0.95),
                             weight_decay=0.01, fused=not pilot)
     order = selection(train, STEPS * BATCH)
+    repeat = getattr(args, "revisit", None)
+    visits = schedule(order, repeat, SEED) if repeat else None
+    milestones = set(MILESTONES)
+    if visits:
+        order = visits.order
+        milestones.update(p*TURNS//BATCH for p in range(1, PASSES+1))
     sig = dict(recipe(args.mode, args.gpu, order), limit=args.limit)
+    if visits:
+        sig["revisit"] = visits.signature()
     if rollout:
         if intervention is not None:
             raise ValueError("Use the original order for matched new runs")
@@ -162,7 +171,9 @@ def train(args, target, train, valid, identity, *, intervention=None):
     with (folder / f"curve-{stem}.jsonl").open("x") as log:
         while True:
             step = progress["step"]
-            if step in MILESTONES and progress["validated"] != step and not STOP:
+            if visits and not pilot:
+                check_pass(progress, BATCH)
+            if step in milestones and progress["validated"] != step and not STOP:
                 if rollout:
                     metrics = validate_rollout(model, target, panel_rows, lambda: STOP)
                 else:
@@ -193,7 +204,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
                 raise SystemExit(75)
             if step == args.limit:
                 break
-            if step and step % (32 if rollout else 128) == 0 and step not in MILESTONES:
+            if step and step % (32 if rollout else 128) == 0 and step not in milestones:
                 persist(folder / "last.pt", sig, progress, model, opt)
             model.train()
             lr = learning_rate(step+1)
@@ -207,8 +218,9 @@ def train(args, target, train, valid, identity, *, intervention=None):
                     break
                 row = train[order[cursor]]
                 if overlap:
-                    cuts = sample_positions(len(row["completion_ids"]), args.anchors, SEED,
-                                            cursor, args.sampler)
+                    length = len(row["completion_ids"])
+                    cuts = (visits.cuts(cursor, length) if visits else
+                            sample_positions(length, args.anchors, SEED, cursor, args.sampler))
                     summary = backward_turn(model, target, row, cuts, BATCH, args.chunk,
                                             separate=args.mode == "detached")
                     anchors += len(cuts)
@@ -287,6 +299,11 @@ def evaluate(folder, target, model, path, identity):
 
 
 def validate_recipe(args):
+    if getattr(args, "revisit", None) is not None:
+        if (args.revisit not in RULES or args.mode != "overlap" or args.gpu == "cpu"
+                or args.anchors != ANCHORS or args.chunk != 64 or args.sampler != "matched"
+                or BATCH * STEPS != TURNS * PASSES):
+            raise ValueError("Nine passes require the matched 64-start overlap schedule")
     if args.mode == "detached" and (args.gpu != "cpu" or args.sampler != "matched"):
         raise ValueError("Separate confidence gradients only in a matched CPU pilot")
     if args.gpu == "cpu":
@@ -312,6 +329,7 @@ def entry():
     parser.add_argument("--chunk", type=int, choices=(16, 32, 64), default=64)
     parser.add_argument("--sampler", choices=("matched", "assistant"), default="matched")
     parser.add_argument("--features", type=Path)
+    parser.add_argument("--revisit", choices=RULES)
     parser.add_argument("--limit", type=int, choices=(256, STEPS), required=True)
     args = parser.parse_args()
     try:
