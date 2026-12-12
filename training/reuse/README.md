@@ -196,3 +196,18 @@ sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --suffi
 ```
 
 For the larger list, use 32768 in both the real-model check and the paired timing command.
+
+## GPU time per correct answer
+
+The complete-answer comparison uses the screened GSM8K development questions in `$panel`. Each question appears twice, once in each order. The model can generate up to 2,048 tokens. The grader checks the number in the last box after Qwen emits its stop token. Time spent on wrong, unboxed, malformed and unfinished answers stays in the numerator. Each group of four in vLLM incurs one batch time.
+
+For a short check, run the first four questions. Use the measured time to set the requested duration for the full 32 questions on the same GPU type. The fourth argument accepts the original compact checkpoint. An empty argument leaves that model out. The fifth argument selects the number of frequent tokens. Omitting the fifth argument reproduces the original comparison.
+
+```bash
+sbatch --gres=gpu:A6000:1 training/reuse/solve.sbatch A6000 4 "$panel" "" 8192
+sbatch --gres=gpu:A6000:1 training/reuse/solve.sbatch A6000 32 "$panel" "" 8192
+```
+
+The `totals.csv` file reports exact speed ratios for matching outputs. The `task-cost.csv` file compares the fraction correct and GPU time per correct answer for each pair. A positive value for `saved_per_correct_pct` means that the first method spent less time per correct answer. Check the accuracy difference in percentage points, the gains and losses and the number of identical outputs alongside that value. These comparisons describe the development panel.
+
+The paired bootstrap draws 10,000 samples. Each draw keeps both repeats together. For single requests we resample questions within the four length groups. For batches of four we resample whole batches. Each batch contains one question from each length group. The four-question check has one batch, so we omit intervals. If either method gets zero answers right in any draw, the cost interval stays empty. The table reports how many draws had a defined comparison.
