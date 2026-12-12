@@ -24,13 +24,13 @@ def sample_paths(start, width, device):
 
 
 @torch.inference_mode()
-def test_attention(device="cuda"):
+def test_attention(device="cuda", *, shared=False):
     from .ordered import chronological
     rows = 16
     cap = 1536
     rng = torch.Generator(device).manual_seed(42)
     reports = []
-    for start in [1, 58, 253, 999, cap-rows]:
+    for start in ([1, 48, 58, 63, 64, 65, 128, 253, 999, cap-rows] if shared else [1, 58, 253, 999, cap-rows]):
         def data(h, n):
             return torch.randn(1, h, n, 128, generator=rng, device=device, dtype=torch.bfloat16)
         q, k, v = data(32, rows), data(8, cap), data(8, cap)
@@ -41,7 +41,9 @@ def test_attention(device="cuda"):
             mask[:, start:start+rows] = allowed if tree else allowed.new_ones((rows, rows)).tril()
             pos = logical if tree else slots
             route = ancestry(slots, mask) if tree else None
-            y = chronological(q, k, v, pos, route)
+            y = chronological(q, k, v, pos, route, shared=shared and tree)
+            if tree and shared and not torch.equal(chronological(q, k, v, pos, route), y):
+                raise ValueError("Sharing the common prefix changed tree attention")
             ref = attention(q.float(), k.float(), v.float(), mask)
             rel = float((y.float()-ref).norm()/ref.norm())
             exact = []

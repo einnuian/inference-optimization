@@ -12,14 +12,26 @@ import triton.language as tl
 
 @triton.jit
 def _partial(q, k, v, position, route, output, maximum, mass,
-             rows: tl.constexpr, capacity: tl.constexpr, routed: tl.constexpr):
+             rows: tl.constexpr, capacity: tl.constexpr, routed: tl.constexpr, shared: tl.constexpr):
     tile = tl.program_id(0)
     group = tl.program_id(1)
     unit = tl.program_id(2)
     d = tl.arange(0, 128)
     lane = tl.arange(0, 16)
-    key = tile*64+tl.arange(0, 64)
-    if routed:
+    if shared:
+        # The common past ends on an absolute tile boundary. A 16-row
+        # proposal can then touch at most two tiles with routed keys.
+        task = tile
+        full = capacity//64
+        boundary = tl.load(position).to(tl.int32)//64
+        tail = task >= full
+        route_row = unit*4 + (task + 4 - full%4)%4
+        tile = tl.where(tail, boundary+(task-full)//4, task)
+        row = tl.where(tail, route_row, unit*4+lane//4)
+        live = (task < full) | (lane < 4)
+        stop = tl.where(tail, tl.load(position+route_row), boundary*64-1)
+    elif routed:
+        route_row = unit
         # All four heads in this program read the same ancestral path.
         row = unit + lane*0
         live = lane < 4
@@ -30,10 +42,11 @@ def _partial(q, k, v, position, route, output, maximum, mass,
         live = row < rows
         stop = tl.load(position + tl.minimum(unit*4+3, rows-1))
     if tile*64 <= stop:
+        key = tile*64+tl.arange(0, 64)
         physical = key
         if routed:
             base = tl.load(position)
-            lookup = tl.load(route+unit*rows+(key-base), mask=(key >= base) & (key <= stop), other=0)
+            lookup = tl.load(route+route_row*rows+(key-base), mask=(key >= base) & (key <= stop), other=0)
             physical = tl.where(key >= base, lookup, key).to(tl.int32)
         head = group*4+lane%4
         rid = row*32+head
@@ -74,7 +87,7 @@ def _combine(position, partial, maximum, mass, out, splits: tl.constexpr, padded
     tl.store(out+row*128+d, x)
 
 
-def chronological(query, key, value, position, route=None):
+def chronological(query, key, value, position, route=None, *, shared=False):
     b, h, n, width = query.shape
     cap = key.shape[-2]
     if (b != 1 or h != 32 or not 1 <= n <= 16 or width != 128 or cap % 64
@@ -92,9 +105,11 @@ def chronological(query, key, value, position, route=None):
     output = maximum.new_empty((n*32, splits, 128))
     y = torch.empty_like(x)
     routed = route is not None
-    grid = (splits, 8, n if routed else triton.cdiv(n, 4))
+    if shared and (not routed or n != 16):
+        raise ValueError("Use shared tiles with a packed 16-row tree")
+    grid = (splits+8, 8, 4) if shared else (splits, 8, n if routed else triton.cdiv(n, 4))
     _partial[grid](x, key, value, position, route if routed else position, output, maximum, mass,
-                   n, cap, routed, num_warps=4, num_stages=2, enable_fp_fusion=False)
+                   n, cap, routed, shared, num_warps=4, num_stages=2, enable_fp_fusion=False)
     _combine[(n*32,)](position, output, maximum, mass, y, splits, triton.next_power_of_2(splits),
                       num_warps=2, enable_fp_fusion=False)
     return y
