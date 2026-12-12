@@ -70,13 +70,13 @@ def run_one(model, draft, policy, tokens, cap, eos, audit=False):
                 reused=sum(e[3] for e in events), accepted=sum(e[1] for e in events))
 
 
-def load_model(path, key, device="cuda"):
+def load_model(path, key, device="cuda", **kwargs):
     if key == "eagle3":
         from deepspec.modeling.eagle3.qwen3 import Qwen3Eagle3Model as Model
     else:
         from deepspec.modeling.dspark.qwen3 import Qwen3DSparkModel as Model
     model, info = Model.from_pretrained(path, dtype=torch.bfloat16, attn_implementation="sdpa",
-                                        local_files_only=True, output_loading_info=True)
+                                        local_files_only=True, output_loading_info=True, **kwargs)
     if any(info.get(k) for k in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs")):
         raise ValueError(f"{key} failed to load all tensors: {info}")
     if key != "eagle3" and (model.block_size != 7 or (model.markov_head is None) != ("dflash" in key)):
