@@ -37,6 +37,16 @@ class TestWide(unittest.TestCase):
                 u.zero_()
                 base.zero_()
 
+    def test_parallel_dflash_control(self):
+        from training.reuse.pilot import make
+        model = SimpleNamespace(markov_head=None)
+        for policy in ("open-15-full", "stair-15-full"):
+            draft = make(model, "dflash-deepspec", policy)
+            self.assertEqual(draft.width, 15)
+            self.assertFalse(draft.allow_empty)
+        with self.assertRaises(ValueError):
+            make(model, "dflash-deepspec", "open-7-schedule")
+
     def test_reject_invalid_mode(self):
         self.assertRaises(ValueError, WideDraft, None, "read-16-index")
         self.assertRaises(ValueError, WideDraft, None, "invalid-15-index")

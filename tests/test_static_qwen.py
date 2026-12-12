@@ -121,3 +121,57 @@ class TestHF(unittest.TestCase):
                 torch.testing.assert_close(x, y, atol=1e-5, rtol=1e-5)
             cursor.crop(start+keep)
             reference.crop(start+keep)
+
+
+class TestRoutes(unittest.TestCase):
+    @torch.inference_mode()
+    def test_siblings_and_compaction(self):
+        from training.reuse.tree import TreeQwen
+        from training.reuse.fork import pack
+        torch.manual_seed(1)
+        net = TinyQwen().eval()
+        routed = TreeQwen(net, capacity=40, fixed=False)
+        reference = StaticQwen(net, capacity=40, fixed=False)
+        cur = Cursor()
+        prompt = torch.tensor([[4, 7, 2, 5]])
+        routed.step(prompt, torch.arange(4))
+        cur.size = 4
+        scores = torch.randn(1, 6, 4, 4)
+        tree = pack(scores, 15)
+        ids = torch.randint(0, 40, (1, 16))
+        y = routed.verify_tree(ids, tree, cur)
+        paths = [[0]]
+        for i, parent in enumerate(tree.parent[0].tolist(), 1):
+            paths.append(paths[parent]+[i])
+        self.assertTrue(any(p != list(range(len(p))) for p in paths))
+        for i, path in enumerate(paths):
+            tokens = torch.cat([prompt, ids[:, path]], 1)
+            gold = reference.step(tokens, torch.arange(tokens.size(1)))
+            torch.testing.assert_close(y.logits[:, i], gold.logits[:, -1], rtol=2e-5, atol=1e-5)
+            self.assertEqual(len(y.hidden_states), len(gold.hidden_states))
+            for a, b in zip(y.hidden_states, gold.hidden_states):
+                torch.testing.assert_close(a[:, i], b[:, -1], rtol=2e-5, atol=1e-5)
+        pick = max((p for p in paths if p != list(range(len(p)))), key=len)
+        routed.commit(cur, torch.tensor(pick))
+        self.assertEqual(cur.size, len(pick)+4)
+        new = torch.tensor([[6, 3, 14]])
+        tokens = torch.cat([prompt, ids[:, pick], new], 1)
+        gold = reference.step(tokens, torch.arange(tokens.size(1)))
+        pred = routed.step(new, torch.arange(cur.size, cur.size+3))
+        torch.testing.assert_close(pred.logits, gold.logits[:, -3:], rtol=2e-5, atol=1e-5)
+
+    def test_follow_and_replay(self):
+        from training.reuse.tree import follow, audit_tree
+        guesses = [5, 3, 4, 1, 8]
+        parent = [0, 0, 1, 2, 1]
+        top = [3, 4, 1, 6, 9, 7]
+        for room, eos, rows, hits, tokens in [
+                (8, set(), [0, 2, 4], 2, [3, 1, 9]), (8, {1}, [0, 2], 2, [3, 1]),
+                (1, set(), [0], 1, [3]), (7, {3}, [0], 1, [3])]:
+            self.assertEqual(follow(guesses, parent, top, eos, room), (rows, hits, tokens))
+            audit_tree([[5, hits, len(rows), 0, guesses, top, parent]], [2]+tokens,
+                       eos, min(room+1, len(rows)+1))
+        with self.assertRaises(ValueError):
+            follow([1, 1], [0, 0], [1, 2, 3], set(), 3)
+        with self.assertRaises(ValueError):
+            follow([3, 2], [1, 0], [2, 2, 2], set(), 3)

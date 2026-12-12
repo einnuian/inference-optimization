@@ -101,25 +101,55 @@ def benchmark(args):
     groups = [
         ("target", ("hf", "graph", "serial", "block-control")),
         ("dspark", ("fresh", "supported", "agreement", "repair")),
-        ("dflash-deepspec", ("fresh",)), ("eagle3", ("fresh",))]
-    if args.wide:
-        from .wide import WIDE
-        groups[1] = ("dspark", WIDE)
+        ("dflash-deepspec", (("fresh", "open-15-full", "stair-15-full")
+                              if args.lengths else ("fresh",))),
+        ("eagle3", ("fresh",))]
+    if args.wide or args.lengths:
+        from .wide import WIDE, LENGTHS
+        groups[1] = ("dspark", LENGTHS if args.lengths else WIDE)
         groups.insert(2, ("dflash-author", ("fresh",)))
+    if args.lengths:
+        groups.append(("peagle", ("fresh", "causal-15")))
+    if args.rivals or args.trees:
+        from .peers import catalog
+        groups[1] = ("dspark", ("fresh", "stair-15-full"))
+        groups.insert(2, ("dflash-author", ("fresh",)))
+        groups.extend([("peagle", ("fresh", "causal-15")), ("xpress", ("fresh", "full")),
+                       ("dspine", ("fresh",))])
+        if args.trees:
+            groups[-1] = ("dspine", ("fresh", "tree-chain", "tree-unit", "tree-half", "tree-double"))
+        identity["peer_sources"] = catalog()["sources"]
     if args.include_local:
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
     if args.compact:
         groups.append(("compact", ("fresh", "supported", "repair")))
+    if args.equal_weight:
+        if not args.compact:
+            raise ValueError("The paired control also requires the prefix-trained checkpoint")
+        groups.append(("compact-uniform", ("fresh",)))
     identity.update(groups=groups, scope="development", mode="greedy-bf16-static",
                     count=args.count, cap=args.cap, repeats=args.repeats, panel=PANEL_SHA)
     write_json(folder / "identity.json", identity)
     matrix = tiles(net)
-    controlled = StaticQwen(net, fixed=True)
-    controlled.capture([*range(1, 9), 12, 16] if args.wide else range(1, 9))
+    if args.trees:
+        from .tree import TreeQwen
+        controlled = TreeQwen(net, fixed=True)
+        controlled.capture_tree()
+    else:
+        controlled = StaticQwen(net, fixed=True)
+    widths = [*range(1, 9), 12, 16] if args.wide or args.rivals or args.trees else range(1, 9)
+    controlled.capture(range(1, 17) if args.lengths else widths)
     graph = StaticQwen(net, fixed=False)
     graph.capture([1])
-    widths = [verify(net, controlled, x, 16 if args.wide else 8) for _, x in warm]
-    write_json(folder / "diagnosis.json", dict(matrix=matrix, widths=widths))
+    widths = [verify(net, controlled, x, 16 if args.wide or args.lengths or args.rivals or args.trees else 8) for _, x in warm]
+    diagnosis = dict(matrix=matrix, widths=widths)
+    if args.lengths:
+        from .schedule import profile_steps
+        costs = profile_steps(controlled, warm[0][1])
+        controlled.latency = costs["seconds"]
+        diagnosis.update(capacity=costs)
+        print("Verifier seconds by width", controlled.latency, flush=True)
+    write_json(folder / "diagnosis.json", diagnosis)
     weights = {}
     with (folder / "results.jsonl").open("x") as timed, (folder / "audits.jsonl").open("x") as checks:
         for key, policies in groups:
@@ -128,11 +158,17 @@ def benchmark(args):
                                           (controlled, ["serial", "block-control"])]:
                     time_group(args, decoder, key, controls, cases, warm, eos, timed, checks, None)
                 continue
-            if key == "compact":
+            if key in {"compact", "compact-uniform"}:
                 from .compact import Compact
                 from .train import DATA_SHA
-                meta = read(args.compact / "trained.json")
-                ck = args.compact / "selected.pt"
+                directory = args.compact if key == "compact" else args.equal_weight
+                meta = read(directory / "trained.json")
+                ck = directory / "selected.pt"
+                if args.equal_weight:
+                    expected = "prefix" if key == "compact" else "uniform"
+                    if (meta["signature"]["mode"] != expected
+                            or meta["progress"]["step"] != 2304):
+                        raise ValueError("Expected a complete matched training run")
                 if meta["selected_sha256"] != sha_file(ck):
                     raise ValueError("Selected checkpoint changed")
                 weights[key] = meta["selected_sha256"]
@@ -146,6 +182,13 @@ def benchmark(args):
                 model.load_state_dict(state["model"], strict=True)
                 model.eval().requires_grad_(False).bfloat16().cuda()
                 del state
+            elif key in {"xpress", "dspine"}:
+                from .rivals import load_rival
+                model, weights[key] = load_rival(args.root, key, net)
+            elif key == "peagle":
+                from .peagle import load_peagle
+                p, weights[key] = resolve(args.root, key)
+                model = load_peagle(p)
             elif key == "dflash-author":
                 from .wide import author
                 p, weights[key] = resolve(args.root, key)
@@ -175,7 +218,12 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--gpu", required=True, choices=["A6000", "L40S", "L40"])
     ap.add_argument("--compact", type=Path)
-    ap.add_argument("--wide", action="store_true")
+    ap.add_argument("--equal-weight", type=Path)
+    study = ap.add_mutually_exclusive_group()
+    study.add_argument("--wide", action="store_true")
+    study.add_argument("--lengths", action="store_true")
+    study.add_argument("--rivals", action="store_true")
+    study.add_argument("--trees", action="store_true")
     ap.add_argument("--include-local", action="store_true")
     ap.add_argument("--count", type=int, default=10, choices=[10, 20, 30])
     ap.add_argument("--cap", type=int, default=128, choices=[128, 256])

@@ -38,7 +38,9 @@ def check(row, cap):
         raise ValueError("Invalid totals")
     prev = None
     for j, (k, a, d, u) in enumerate(events):
-        if not (1 <= k <= 15 and 0 <= a <= k and 1 <= d <= k+1 and d-a in (0, 1)
+        empty = (k == 0 and row["key"] == "dspark" and not u
+                 and row["policy"].endswith(("-half", "-schedule")))
+        if not ((empty or 1 <= k <= 15) and 0 <= a <= k and 1 <= d <= k+1 and d-a in (0, 1)
                 and u in (0, 1) and (a < d or j == len(events)-1)):
             raise ValueError("Invalid accepted prefix")
         if u and (prev is None or prev[3] or k != prev[0]-prev[2] or row["policy"] == "fresh"):
@@ -122,6 +124,7 @@ def statistics_for(arm):
                 reused_fraction=len(reuse)/rounds if rounds else 0.,
                 total_accepted=sum(e[1] for e in events),
                 total_proposed=sum(e[0] for e in events),
+                anchor_only=sum(e[0] == 0 for e in events),
                 median_seconds=statistics.median(r["seconds"] for r in rows))
 
 
