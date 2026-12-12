@@ -161,6 +161,7 @@ class AdaptationTests(unittest.TestCase):
 
         class CpuTorch:
             cuda = SimpleNamespace(is_available=lambda: True, is_bf16_supported=lambda: True,
+                                   device_count=lambda: 1,
                                    get_device_name=lambda *_: "H100 CPU fixture",
                                    max_memory_allocated=lambda: 0, synchronize=lambda *_: None)
             optim = SimpleNamespace(AdamW=lambda params, **kw:
