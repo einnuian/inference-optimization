@@ -203,6 +203,18 @@ sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --suffi
 
 For the larger list, use 32768 in both the real-model check and the paired timing command.
 
+### Can the corrected draft use the discarded Qwen states?
+
+We keep the original eleven-token DSpark chain to identify the first error in each proposal. At that error, Qwen supplies a correction. The next draft starts from the corrected prefix. Each of its eleven queries can read the Qwen states from the discarded suffix once. The replay reconstructs those states on a private copy of the prefix. The first discarded token occupies the same position as the correction.
+
+We hold the sixteen candidate IDs at each position fixed. The model scores the candidates using a weighted sum of discarded states and the original output projection. Two coefficients scale the current scores and the contribution from the discarded states. Two more determine how position and similarity to the new query affect the weights. Qwen retains only the accepted prefix in its cache.
+
+We compare three scales for the original scores. We keep the original scale, halve it or fit a scale from data. Another control uses position alone to weight the discarded states. To test the source of the signal, we substitute an equal number of recent accepted states. To test the importance of matching keys to values, we reverse only the keys. [ReTrace](https://arxiv.org/abs/2608.29748) passes information from discarded states into the draft input. [Carryover](https://arxiv.org/abs/2609.14717) adds temporary context to the drafter. Our test measures how much information the discarded states contribute when the model can only reorder current candidates.
+
+Run `sbatch training/reuse/rejected_memory.sbatch "$transfer"` to fit the coefficients on ten development prompts and evaluate twenty others. Each fit uses the reference path up to the first missing candidate. The evaluation compares trees with 15 and 31 nodes at the same corrections. The output in `memory.csv` counts the tokens returned in the next round, including the correction or bonus from Qwen. The paired 95% intervals in `paired.csv` use 10,000 draws of two whole prompts per benchmark with replacement. Each draw keeps all the corrections for a prompt together.
+
+These measurements describe one round at a time. An end-to-end comparison also needs to follow the starts that each method visits and measure the cost of carrying and reading the states.
+
 ## GPU time per correct answer
 
 The complete-answer comparison uses the screened GSM8K development questions in `$panel`. Each question appears twice, once in each order. The model can generate up to 2,048 tokens. The grader checks the number in the last box after Qwen emits its stop token. Time spent on wrong, unboxed, malformed and unfinished answers stays in the numerator. Each group of four in vLLM incurs one batch time.

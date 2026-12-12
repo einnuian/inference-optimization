@@ -41,7 +41,8 @@ def copy_prefix(cache, end, make_cache):
     return new
 
 
-def reconstruct(net, cache, end, rejected, *, choose=top16, depth=DEPTH):
+def rejected_states(net, cache, end, rejected, *, depth=DEPTH):
+    """Run the discarded inputs on a private cache ending just before the correction."""
     if depth not in (DEPTH, 15) or rejected.ndim != 1 or not 1 <= len(rejected) <= depth:
         raise ValueError("Empty or excessive discarded block for the selected drafter")
     from transformers import DynamicCache
@@ -49,7 +50,12 @@ def reconstruct(net, cache, end, rejected, *, choose=top16, depth=DEPTH):
     out = net.model(input_ids=rejected[None], past_key_values=branch, use_cache=True)
     if out.past_key_values.get_seq_length() != end+len(rejected):
         raise ValueError("Incorrect rejected branch length")
-    return choose(net.get_output_embeddings()(out.last_hidden_state[0]))
+    return out.last_hidden_state[0]
+
+
+def reconstruct(net, cache, end, rejected, *, choose=top16, depth=DEPTH):
+    hidden = rejected_states(net, cache, end, rejected, depth=depth)
+    return choose(net.get_output_embeddings()(hidden))
 
 
 def candidates(core, context, known, rejected, rule):
