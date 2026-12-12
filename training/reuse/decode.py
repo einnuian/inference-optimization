@@ -156,7 +156,7 @@ def generate(target, prefix, draft, cap, eos, *, audit=False, shape_control=0):
     positions = torch.arange(end + 16, device=prefix.device).unsqueeze(0)
     tokens = prefix.new_empty((1, end + 16))
     tokens[:, :start] = prefix
-    cache = DynamicCache()
+    cache = getattr(target, "make_cache", DynamicCache)()
     prefill = target(input_ids=prefix, position_ids=positions[:, :start],
                      past_key_values=cache, use_cache=True, output_hidden_states=draft is not None,
                      logits_to_keep=1)
