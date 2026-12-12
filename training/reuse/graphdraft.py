@@ -10,6 +10,7 @@ import torch
 
 from .decode import Block, ParallelDraft, decode_head
 from .extension import visibility
+from .mtp_tree import MarkovTree, MTP_TREES
 from .static import attention, rotate
 from .tree import MODES, Proposal, TreeDraft
 
@@ -30,6 +31,8 @@ def layout(pos, cursor, count, capacity, pattern):
 
 
 def pattern_for(key, policy, device):
+    if key == "dspark" and policy in MTP_TREES:
+        return visibility(7, "stair", device)
     if key in DEEP and policy in ("graph-7", "graph-11", "graph-15", "graph-open"):
         width = 15 if policy == "graph-open" else int(policy.split("-")[-1])
         return visibility(width, "open" if policy == "graph-open" else "stair", device)
@@ -52,6 +55,8 @@ class GraphDraft(ParallelDraft):
                 self.refiner = Proposal(self.refiner, policy.removeprefix("graph-").removesuffix("-shared"))
         else:
             model = weights
+        if key == "dspark" and policy in MTP_TREES:
+            self.refiner = MarkovTree(*MTP_TREES[policy])
         sample = model.fc.weight
         self.key, self.capacity = key, capacity
         self.pattern = pattern_for(key, policy, sample.device)
@@ -115,7 +120,10 @@ class GraphDraft(ParallelDraft):
                 x, stash = self.refiner.write_layer(x, self.noise, i)
         h = m.norm(x)
         if self.key in DEEP:
-            return decode_head(m, m.compute_logits(h), self.noise[:, 0])
+            base = m.compute_logits(h)
+            if self.policy in MTP_TREES:
+                return self.refiner.select(m.markov_head, base, self.noise[:, 0])
+            return decode_head(m, base, self.noise[:, 0])
         if self.key == "dspine":
             return self.refiner.select(self.head(h[:, 1:])[0], stash, self.noise)
         if self.key == "xpress":
@@ -186,8 +194,13 @@ def prepare(weights, key, policies, target):
     for p in policies:
         if not p.startswith("graph-"):
             continue
-        cls = GraphTree if p.startswith("graph-tree-") else GraphDraft
-        g = cls(weights, key, p, target, target.capacity)
+        if key.startswith("compact"):
+            from .compact_graph import CapturedCompact, CapturedTree
+            cls = CapturedTree if p in MTP_TREES else CapturedCompact
+            g = cls(weights, target, p)
+        else:
+            cls = GraphTree if p.startswith("graph-tree-") else GraphDraft
+            g = cls(weights, key, p, target, target.capacity)
         g.capture()
         graphs[p] = g
     return graphs

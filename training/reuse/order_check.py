@@ -86,16 +86,16 @@ def check_sequences(folder: Path, net, fixed, cases, eos, cap, identity):
 
 
 @torch.inference_mode()
-def routed_model_check(target, prompt, *, shared=False):
+def routed_model_check(target, prompt, *, shared=False, rows=16):
     """Compare every tree row, then the next query after a noncontiguous cache commit."""
     from .fork import Packed
     base = prompt.size(1)
     pos = target.all_pos[None]
     cache = target.make_cache()
     target(prompt, pos[:, :base], cache, True, True, logits_to_keep=1)
-    edges, logical, _ = sample_paths(base, 16, prompt.device)
+    edges, logical, _ = sample_paths(base, rows, prompt.device)
     tree = Packed(None, (logical[1:]-base)[None], edges[None, 1:, 1:], None)
-    nodes = target.all_pos[17:33][None]
+    nodes = target.all_pos[17:17+rows][None]
     following = target.all_pos[12:13][None]
     def capture(out):
         return out.logits[0].clone(), torch.stack([t[0] for t in out.hidden_states], dim=1)
@@ -118,7 +118,7 @@ def routed_model_check(target, prompt, *, shared=False):
     after = serial(following)
     check = dict(identical_rows=count, committed=len(paths[-1]),
                  identical_next=all(torch.equal(u, v) for u, v in zip(next_ref, after)))
-    if count != 16 or not check["identical_next"]:
+    if count != rows or not check["identical_next"]:
         raise ValueError(f"Tree path disagrees with independent histories: {check}")
     print("Verified branch rows", check, flush=True)
     return check

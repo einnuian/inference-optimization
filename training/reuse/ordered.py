@@ -105,9 +105,9 @@ def chronological(query, key, value, position, route=None, *, shared=False):
     output = maximum.new_empty((n*32, splits, 128))
     y = torch.empty_like(x)
     routed = route is not None
-    if shared and (not routed or n != 16):
-        raise ValueError("Use shared tiles with a packed 16-row tree")
-    grid = (splits+8, 8, 4) if shared else (splits, 8, n if routed else triton.cdiv(n, 4))
+    if shared and (not routed or n not in (8, 16)):
+        raise ValueError("Use shared tiles with a packed 8- or 16-row tree")
+    grid = (splits+8, 8, n//4) if shared else (splits, 8, n if routed else triton.cdiv(n, 4))
     _partial[grid](x, key, value, position, route if routed else position, output, maximum, mass,
                    n, cap, routed, shared, num_warps=4, num_stages=2, enable_fp_fusion=False)
     _combine[(n*32,)](position, output, maximum, mass, y, splits, triton.next_power_of_2(splits),

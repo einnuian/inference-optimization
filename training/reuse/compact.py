@@ -125,6 +125,12 @@ class CompactDraft:
         # Preserve all accepted feature slices across a skipped draft. Copy the
         # short window so it cannot retain the full prompt's allocation.
         current = [output.hidden_states[i+1][0, max(0, n-w):n] for i in self.model.c.taps]
+        self.append_raw(current, n)
+
+    def append_raw(self, current, n):
+        w = self.model.c.window
+        if len(current) != len(self.model.c.taps) or any(len(x) != min(n, w) for x in current):
+            raise ValueError("Missing compact draft context")
         if self.raw is None:
             self.raw = [v.clone() for v in current]
         else:

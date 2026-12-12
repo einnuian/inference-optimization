@@ -96,7 +96,7 @@ class TreeQwen(StaticQwen):
         kv = self.bank[0][0]
         self.storage = kv.new_zeros((len(self.bank), 2, *kv.shape))
         self.bank = {i: tuple(row.unbind(0)) for i, row in enumerate(self.storage.unbind(0))}
-        self.tree_graph = self.shared_graph = None
+        self.tree_graph = self.shared_graph = self.short_graph = None
         self.captured_options = None
 
     def tree_step(self, ids, physical, depth, ancestors, *, shared=False):
@@ -110,10 +110,11 @@ class TreeQwen(StaticQwen):
 
     @torch.inference_mode()
     def capture_tree(self, k=15, *, shared=False):
-        current = self.shared_graph if shared else self.tree_graph
-        if (not self.all_pos.is_cuda or current is not None or k != 15 or (shared and not self.ordered)
+        current = (self.short_graph if k == 7 else self.shared_graph) if shared else self.tree_graph
+        if (not self.all_pos.is_cuda or current is not None or k not in ((7, 15) if shared else (15,))
+                or (shared and not self.ordered)
                 or self.captured_options not in (None, (self.ordered, self.uniform_norm, self.uniform_silu))):
-            raise ValueError("Expected one CUDA capture of 15 tree nodes")
+            raise ValueError("Expected a supported tree width with consistent verifier settings")
         worker = torch.cuda.Stream()
         worker.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(worker):
@@ -127,7 +128,9 @@ class TreeQwen(StaticQwen):
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph, stream=worker):
                 out = self.tree_step(ids, physical, depth, visible, shared=shared)
-            if shared:
+            if shared and k == 7:
+                self.short_graph = (graph, ids, physical, depth, visible, out)
+            elif shared:
                 self.shared_graph = (graph, ids, physical, depth, visible, out)
             else:
                 self.tree_graph = (graph, ids, physical, depth, visible, out)
@@ -141,7 +144,7 @@ class TreeQwen(StaticQwen):
                 or tree.depth.shape != (1, k-1) or tree.visible.shape != (1, k-1, k-1)):
             raise ValueError("Invalid packed block geometry")
         physical = self.all_pos[start:start+k]
-        graph_data = self.shared_graph if shared else self.tree_graph
+        graph_data = (self.short_graph if k == 8 else self.shared_graph) if shared else self.tree_graph
         if graph_data is None:
             if shared:
                 raise ValueError("Missing shared-history graph")
@@ -247,14 +250,18 @@ class TreeDraft(RivalDraft):
                 tokens[:, start+1:start+1+n] = accepted_view(best, pieces)
                 copy_segments(target.storage, start, pieces)
                 cursor.size += n
-                history = [accepted_view(out.hidden_states[j+1], pieces)
-                           for j in self.model.target_layer_ids]
+                def take(x):
+                    return accepted_view(x, pieces)
             else:
                 order = tokens.new_tensor(chosen)
                 tokens[:, start+1:start+1+n] = best.index_select(1, order)
                 target.commit(cursor, order)
-                history = [out.hidden_states[j+1].index_select(1, order)
-                           for j in self.model.target_layer_ids]
-            self.slices.append(torch.cat(history, dim=-1))
+                def take(x):
+                    return x.index_select(1, order)
+            if hasattr(self, "append_raw"):
+                self.append_raw([take(out.hidden_states[j+1])[0, -self.model.c.window:] for j in self.model.c.taps], n)
+            else:
+                history = [take(out.hidden_states[j+1]) for j in self.model.target_layer_ids]
+                self.slices.append(torch.cat(history, dim=-1))
             start += n
         return ids, rounds

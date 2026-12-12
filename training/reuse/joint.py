@@ -6,7 +6,51 @@ import torch
 
 from .artifacts import digest
 from .graphdraft import prepare
+from .mtp_tree import MTP_TREES
 from .pilot import append, make, run_one
+
+
+def mtp_groups():
+    return [
+        ("target", ("hf", "graph", "serial", "block-control")),
+        ("dspark", ("graph-7", "graph-11", *MTP_TREES)),
+        ("dflash-author", ("graph-15",)),
+        ("dflash-deepspec", ("graph-7",)),
+        ("xpress", ("graph-512", "graph-full")),
+        ("dspine", ("graph-15", "graph-tree-double-segments")),
+    ]
+
+
+def check_adapters(methods, warm):
+    """Test the dense, recursive and provisional heads on the same real prefill."""
+    checks = []
+    for (key, policy), (target, draft) in methods.items():
+        if policy not in MTP_TREES:
+            continue
+        model, control = methods[key, "graph-7"]
+        if model is not target or control.model is not draft.model:
+            raise ValueError("The chain and tree use different weights")
+        for j, (_, prompt) in enumerate(warm):
+            n = prompt.size(1)
+            pos = target.all_pos[None]
+            out = target(prompt, pos[:, :n], target.make_cache(), True, True, logits_to_keep=1)
+            tokens = torch.cat([prompt, out.logits[:, -1].argmax(-1, keepdim=True)], 1)
+            for item in [control, draft]:
+                item.begin(tokens, out, pos, n)
+            baseline, _ = control.propose(tokens, n)
+            block, _ = draft.propose(tokens, n)
+            grid = draft.refiner.grid
+            if (not torch.equal(block.ids, draft.refiner.tree.tokens(grid.candidates))
+                    or not torch.isfinite(grid.scores).all()
+                    or not (grid.candidates.diff(dim=-1) > 0).all()):
+                raise ValueError("Invalid transition table or tree packing")
+            control_ids = grid.chain()
+            mode, width = MTP_TREES[policy]
+            same = int((control_ids == baseline.ids).sum())
+            if (mode == "recursive" and same != 7) or block.ids.size(1) != width:
+                raise ValueError(f"Changed recursive chain or verification width: {key} {policy}")
+            checks.append(dict(key=key, policy=policy, warm=j, matched=same, total=7))
+    return checks
 
 
 def segment_groups():
@@ -55,6 +99,9 @@ def register(methods, target, key, policies, model=None):
 
 def time_joint(args, methods, cases, warm, eos, timed, checks):
     """Retain the revisions and every graph across repeats. Count prefill on each call."""
+    adapter_checks = check_adapters(methods, warm)
+    if adapter_checks:
+        print("ADAPTERS", adapter_checks, flush=True)
     for (key, p), (target, draft) in methods.items():
         for label, prompt in warm:
             out = run_one(target, draft, p, prompt, min(40, args.cap), eos, True)
@@ -69,4 +116,5 @@ def time_joint(args, methods, cases, warm, eos, timed, checks):
                 append(timed, dict(key=key, policy=p, prompt=label, repeat=repeat, order=j,
                                    prompt_tokens=prompt.size(1), **r))
             print("PAIRED", repeat, i, "of", len(cases), flush=True)
-    return dict(joint_peak_bytes=torch.cuda.max_memory_allocated(), interleaved=True)
+    return dict(joint_peak_bytes=torch.cuda.max_memory_allocated(), interleaved=True,
+                adapter_checks=adapter_checks)

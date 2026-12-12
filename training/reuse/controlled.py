@@ -88,6 +88,10 @@ def compare_methods(folder, methods):
 
 def require_ordered_verifier(args):
     """All comparisons of block widths use the tested, row-invariant operations."""
+    if getattr(args, "mtp", False):
+        if not args.compact or not args.joint:
+            raise ValueError("Compare both seven-slot drafters with interleaved timing")
+        args.segments = True
     if getattr(args, "segments", False) and not args.joint:
         raise ValueError("Test shared prefix reads with interleaved methods")
     if args.lengths or args.wide or getattr(args, "segments", False):
@@ -160,23 +164,32 @@ def benchmark(args):
                   ("dspine", ("fresh", "graph-15", "graph-tree-chain", "graph-tree-unit",
                               "graph-tree-half", "graph-tree-double"))]
     if args.joint:
-        from .joint import joint_groups, register, segment_groups, time_joint
+        from .joint import joint_groups, mtp_groups, register, segment_groups, time_joint
+        from .mtp_tree import MTP_TREES
         from .peers import catalog
         if not (args.ordered and args.uniform_norm and args.check_order):
             raise ValueError("The interleaved study requires the checked verifier")
         groups = segment_groups() if args.segments else joint_groups()
+        if args.mtp:
+            groups = mtp_groups()
         identity["segment_study"] = args.segments
+        identity["mtp_study"] = args.mtp
         identity.update(peer_sources=catalog()["sources"], interleaved=True)
     if args.include_local:
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
     runs = {}
+    compact_rules = ("fresh", "graph-7", *MTP_TREES) if args.mtp else ("fresh", "supported", "repair")
     if args.matched_extra or args.final_replay:
         from .matched import fixed_runs
         runs = fixed_runs(args)
-        groups.extend((name, ("fresh",)) for name in runs)
+        for name in runs:
+            policies = compact_rules if name == "compact" and args.mtp else ("fresh",)
+            if args.mtp and name != "compact":
+                policies = ("fresh", "graph-7", "graph-tree-recursive-15-segments")
+            groups.append((name, policies))
         identity.update(fixed_update=2304, validation_replay=sha_file(args.final_replay/"complete.json"))
     elif args.compact:
-        groups.append(("compact", ("fresh", "supported", "repair")))
+        groups.append(("compact", compact_rules))
     if args.equal_weight and not runs:
         if not args.compact:
             raise ValueError("The paired control also requires the prefix-trained checkpoint")
@@ -202,6 +215,8 @@ def benchmark(args):
         controlled.capture_tree()
         if args.segments:
             controlled.capture_tree(shared=True)
+            if args.mtp:
+                controlled.capture_tree(k=7, shared=True)
     widths = [*range(1, 9), 12, 16] if args.wide or args.rivals or args.trees or args.record_drafts or args.joint else range(1, 9)
     if args.check_order:
         widths = sorted(set(widths) | {8, 12, 16})
@@ -217,6 +232,8 @@ def benchmark(args):
         diagnosis["branches"] = [routed_model_check(controlled, x) for _, x in warm]
         if args.segments:
             diagnosis["shared"] = [routed_model_check(controlled, x, shared=True) for _, x in warm]
+            if args.mtp:
+                diagnosis["short"] = [routed_model_check(controlled, x, shared=True, rows=8) for _, x in warm]
     if args.lengths:
         from .schedule import profile_steps
         costs = profile_steps(controlled, warm[0][1])
@@ -319,6 +336,7 @@ def main():
     study.add_argument("--trees", action="store_true")
     study.add_argument("--record-drafts", action="store_true")
     study.add_argument("--joint", action="store_true")
+    ap.add_argument("--mtp", action="store_true")
     ap.add_argument("--segments", action="store_true")
     ap.add_argument("--ordered", action="store_true")
     ap.add_argument("--check-order", action="store_true")

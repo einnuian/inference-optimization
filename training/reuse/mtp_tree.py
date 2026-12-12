@@ -82,12 +82,17 @@ def propose(head, base, anchor, mode, k=16):
 
 class MarkovTree:
     """Shared by the released DSpark checkpoint and the compact drafter."""
-    def __init__(self, mode):
-        if mode not in ("recursive", "parallel"):
+    def __init__(self, mode, rows=15):
+        if mode not in ("recursive", "parallel") or rows not in (7, 15):
             raise ValueError(mode)
-        self.mode, self.tree = mode, None
+        self.mode, self.tree, self.rows = mode, None, rows
 
     def select(self, head, scores, anchor):
         grid = propose(head, scores, anchor, self.mode)
-        self.tree = grid.tree()
+        self.grid = grid
+        self.tree = grid.tree(self.rows)
         return self.tree.tokens(grid.candidates)
+
+MTP_TREES = {"graph-tree-recursive-7-segments": ("recursive", 7),
+             "graph-tree-recursive-15-segments": ("recursive", 15),
+             "graph-tree-parallel-15-segments": ("parallel", 15)}
