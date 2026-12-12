@@ -90,7 +90,8 @@ def backward_turn(model, target, row, cuts, batch, chunk=64):
     if any(p.requires_grad for p in head.parameters()):
         raise ValueError("The output projection must remain frozen")
     device = next(model.parameters()).device.type
-    with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
+    mixed = device == "cuda" or head.weight.dtype == torch.bfloat16
+    with torch.autocast(device, dtype=torch.bfloat16, enabled=mixed):
         pred, latent, teacher, actual, valid = prepare_turn(model, target, row, cuts)
     weights = slot_weights(valid)
     mass = weights.sum()
@@ -100,7 +101,7 @@ def backward_turn(model, target, row, cuts, batch, chunk=64):
         rows = slice(a, a+chunk)
         x = pred[rows].detach().requires_grad_(True)
         z = latent[rows].detach().requires_grad_(True)
-        with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=mixed):
             gold = head(teacher[rows])
             logits = head(x) + model.bias_out(z)
             conf = model.confidence_logits(x, z)
