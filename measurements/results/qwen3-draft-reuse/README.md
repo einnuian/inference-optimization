@@ -22,3 +22,11 @@ The first compact model reached 35.83 tokens per second against 30.89 for Qwen o
 - `native_same`, `serial_same` and `block_same` indicate exact output matches to Transformers, the run's serial reference and the eight-row dummy control. In both files the first two references coincide. An empty block field means that the allocation lacked the dummy control. `native_first_difference` uses zero-based positions and stays empty for a match.
 
 See the [experiment protocol](../../../training/reuse/README.md) for the models, limitations and regeneration commands.
+
+## Why the longer study includes the full head
+
+[The fixed-answer CPU screen](extension-14370998.csv) evaluated 1,064 continuation positions across ten exposed prompts. The seven-position model needed 224 simulated verifier calls. Opening all 15 queries to each other raised the count to 231. Holding the first seven neighborhoods fixed and letting later queries see earlier extra positions reduced the count to 198. Eight prompts improved and two tied. This choice retained 7,372 of 7,448 original draft tokens across the isolated starting positions. Rounding can still alter individual predictions.
+
+Repeating the last score vector for the remaining steps needed 212 calls. The extra queries must beat that cheap extension. Restricting the candidate set to 64 per position increased the 198 calls to 213. The GPU comparison therefore includes the full head and a separate restricted version. The primary follow-up compares `stair-15-full` against `fresh`. Compare also with `open-15-full`, `read-15-full`, `tail-15-full`, `last-15-full` and `stair-11-full`. These choices follow the CPU evidence. A separate panel must confirm any discovery.
+
+The file identifies each prompt by public source. The variant columns count simulated calls. The final three columns give the original token count and the two numbers of retained predictions. The study assumes fixed answers. Only the GPU timing can establish whether longer rounds improve speed.

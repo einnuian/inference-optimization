@@ -94,8 +94,10 @@ class WideDraft(ParallelDraft):
     def __init__(self, model, policy):
         mode, width, method = policy.split("-")
         super().__init__(model, "fresh", int(width))
-        if mode not in ("open", "read", "tail", "stair") or not CORE <= self.width <= 15:
+        if mode not in ("open", "read", "tail", "stair", "last") or not CORE <= self.width <= 15:
             raise ValueError(policy)
+        if mode == "last" and (self.width == CORE or method != "full"):
+            raise ValueError("The final-score control needs extra slots and a full head")
         if method not in ("full", "index") or model.markov_head is None:
             raise ValueError(policy)
         self.mode, self.method = mode, method
@@ -103,7 +105,7 @@ class WideDraft(ParallelDraft):
     def begin(self, tokens, output, positions, prefix_size):
         super().begin(tokens, output, positions, prefix_size)
         self.mask = None
-        if self.mode != "open":
+        if self.mode not in {"open", "last"}:
             # Slice a suffix containing 'start' history columns and all noise columns.
             self.mask = torch.ones(1, 1, self.width, positions.size(1),
                                    device=positions.device, dtype=torch.bool)
@@ -112,7 +114,8 @@ class WideDraft(ParallelDraft):
     def propose(self, tokens, start):
         ctx, = self.slices
         self.slices.clear()
-        cur, n = self.cache.get_seq_length(), self.width
+        cur = self.cache.get_seq_length()
+        n = CORE if self.mode == "last" else self.width
         if cur+ctx.size(1) != start:
             raise RuntimeError("Draft cache length mismatch")
         noise = tokens.new_full((1, n), self.model.mask_token_id)
@@ -125,8 +128,14 @@ class WideDraft(ParallelDraft):
         self.cache.crop(start)
         base = self.model.compute_logits(y)
         decoder = indexed if self.method == "index" else decode_head
-        return Block(decoder(self.model, base, noise[:, 0]), None), False
+        ids = decoder(self.model, base, noise[:, 0])
+        if self.mode == "last":
+            # Control for the contribution of extra queries versus more head steps.
+            repeat = base[:, -1:].expand(-1, self.width-CORE, -1)
+            ids = torch.cat([ids, decode_head(self.model, repeat, ids[:, -1])], dim=1)
+        return Block(ids, None), False
 
 
 WIDE = ("fresh", "open-7-index", "read-15-full", "read-15-index", "open-15-full",
-        "open-15-index", "stair-15-index", "tail-15-index")
+        "open-15-index", "stair-15-index", "tail-15-index", "last-15-full",
+        "tail-15-full", "stair-11-full", "stair-15-full")

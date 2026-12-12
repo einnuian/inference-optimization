@@ -115,7 +115,7 @@ def benchmark(args):
     write_json(folder / "identity.json", identity)
     matrix = tiles(net)
     controlled = StaticQwen(net, fixed=True)
-    controlled.capture([*range(1, 9), 16] if args.wide else range(1, 9))
+    controlled.capture([*range(1, 9), 12, 16] if args.wide else range(1, 9))
     graph = StaticQwen(net, fixed=False)
     graph.capture([1])
     widths = [verify(net, controlled, x, 16 if args.wide else 8) for _, x in warm]
