@@ -28,6 +28,10 @@ class Exposure(unittest.TestCase):
         order = list(range(len(source)))
         pairs, eligible = choose(source, order, first=17, n=9)
         self.assertEqual(choose(source, order, first=17, n=9), (pairs, eligible))
+        all_cases, count = choose(source, order, first=17)
+        self.assertEqual(count, len(all_cases))
+        self.assertEqual(count, eligible)
+        self.assertTrue(set(pairs).issubset(all_cases))
         ids = [source[i]["group_id"] for _, i, _, _ in pairs]
         self.assertEqual(len(set(ids)), len(pairs))
         self.assertGreaterEqual(min(ids), 9)

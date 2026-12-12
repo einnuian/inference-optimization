@@ -26,7 +26,6 @@ from .supervision import selection
 from .train import ANCHORS, BATCH, DATA_SHA, SEED, STEPS, check_data
 
 BEFORE = 1536
-N = 256
 NAMES = [f"prefix-{BEFORE}", f"prefix-{STEPS}"]
 
 
@@ -42,7 +41,7 @@ def twins(length, cursor, count=ANCHORS, width=WIDTH):
     return a, b
 
 
-def choose(rows, order, first=BEFORE*BATCH, n=N):
+def choose(rows, order, first=BEFORE*BATCH, n=None):
     if len(order) != len(set(order)) or not 0 < first < len(order):
         raise ValueError("Requires a single pass in a known order")
     seen = {rows[i]["group_id"] for i in order[:first]}
@@ -56,7 +55,11 @@ def choose(rows, order, first=BEFORE*BATCH, n=N):
         cuts = twins(len(row["completion_ids"]), cursor)
         if cuts:
             eligible.append((cursor, idx, *cuts))
-    if len(eligible) < n:
+    # Use all eligible groups in the full study. Selection depends only on the
+    # recorded sampling order, group membership and the lengths of the turns.
+    if n is None and eligible:
+        return eligible, len(eligible)
+    if not eligible or len(eligible) < n:
         raise ValueError(f"Only {len(eligible)} eligible groups")
     return random.Random(20261212).sample(eligible, n), len(eligible)
 
