@@ -250,3 +250,19 @@ We [measured the gradient](gradients-14374047.csv) of each weighted term on the 
 | 32 | 34 | 2.439 | 0.652 | 2.085 | 0.732 | −0.118 |
 
 At initialization the confidence gradient is about 4.4 times as large as the token gradient. Its direction is nearly perpendicular. The ratio falls to 0.40 and 0.35 after 32 updates. These two batches motivate a training control. We use the same losses and train the same confidence head, stopping its gradient where the head reads the shared features. A separate validation replay will compare consecutive matches at the same update.
+
+## How much does choosing the draft length help?
+
+The [timings for each benchmark](length-choice.csv) sum both repeats of the same prompt. Each method produced the same tokens as fixed-order serial Qwen. The run alternated lengths within a model and timed the different models in separate groups on the same GPU.
+
+| Prompts | Output tokens | DSpark 7 (s) | DSpark 11 (s) | DSpark 15 (s) | Best length in hindsight (s) | DSpine 15 (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GSM8K, MATH500 and AIME 2025 | 768 | 3.778 | 3.035 | 3.102 | 2.998 | **2.525** |
+| Other seven prompts | 1,378 | 11.804 | 11.705 | 11.907 | **11.608** | 11.649 |
+| All ten prompts | 2,146 | 15.582 | 14.740 | 15.009 | 14.606 | **14.174** |
+
+Extending the draft to eleven positions saved 0.842 seconds. Three math prompts account for 0.743 seconds, or 88.27% of the saving. They also account for 26 of the 38 checks saved. The other seven prompts show a combined saving of 0.84%. Each benchmark supplied one prompt, so these differences describe this panel alone.
+
+For each prompt we took the DSpark length with the smallest total time across both runs. We gave this choice access to all three measured times and charged nothing for choosing. The resulting rate of 146.92 tokens per second still trails DSpine at 151.40. The calculation bounds the benefit of choosing one of these lengths once per request on this panel. Choosing a length each round would change the sequence of verification steps.
+
+Run `python3 -m training.reuse.length_choice measurements/results/qwen3-draft-reuse` to reproduce the table.
