@@ -22,7 +22,9 @@ from ..regenerated_rows import RegeneratedRows
 from ..refresh_warmup import sample_cuts
 from .artifacts import device_info, digest, panel, read, snapshot, target_model
 from .compact import Compact, CompactDraft, Config
+from .overlap import OverlapDraft, backward_turn, sample_positions
 from .pilot import append, run_one
+from .selection import FEATURES, selection_panel, selection_score, validate_rollout
 from .supervision import distill, selection, validation_cut
 
 DATA_SHA = "396851d9209466a7e29e0ec9f8109e77cb5c21bdd7d6ea41a91f280dc9a0988e"
@@ -131,12 +133,19 @@ def persist(path, signature, progress, model, optimizer):
 
 def train(args, target, train, valid, identity, *, intervention=None):
     torch.manual_seed(SEED)
-    model = Compact().cuda()
+    overlap = args.mode == "overlap"
+    model = (OverlapDraft() if overlap else Compact()).cuda()
     count = sum(p.numel() for p in model.parameters())
     opt = torch.optim.AdamW(model.parameters(), lr=learning_rate(1), betas=(0.9, 0.95),
                             weight_decay=0.01, fused=True)
     order = selection(train, STEPS * BATCH)
     sig = dict(recipe(args.mode, args.gpu, order), limit=args.limit)
+    if overlap:
+        if intervention is not None:
+            raise ValueError("Use the original order for matched new runs")
+        sig.update(anchors=args.anchors, sampler=args.sampler, selection=FEATURES,
+                   gpu="A6000|l40|l40s", chunk=args.chunk)
+        panel_rows = selection_panel(args.features, valid, "cuda")
     if intervention is not None:
         if intervention != train.provenance or not (args.out/"last.pt").is_file():
             raise ValueError("A matched continuation must start from the verified parent")
@@ -151,12 +160,15 @@ def train(args, target, train, valid, identity, *, intervention=None):
         while True:
             step = progress["step"]
             if step in MILESTONES and progress["validated"] != step and not STOP:
-                metrics = validate(model, target, valid, args.mode)
+                if overlap:
+                    metrics = validate_rollout(model, target, panel_rows, lambda: STOP)
+                else:
+                    metrics = validate(model, target, valid, args.mode)
                 if metrics:
                     append(log, dict(step=step, validation=metrics))
                     print("VALID", step, metrics, flush=True)
-                    score = (metrics["first"][0], metrics["second"][0], -metrics["kl"])
-                    if not math.isfinite(metrics["loss"]):
+                    score = selection_score(metrics)
+                    if not math.isfinite(metrics["mean"] if overlap else metrics["loss"]):
                         raise FloatingPointError("Nonfinite validation loss")
                     previous = progress["best"]
                     if previous is None or score > previous["score"]:
@@ -164,6 +176,11 @@ def train(args, target, train, valid, identity, *, intervention=None):
                         # Publish the new candidate before replacing the resume pointer.
                         atomic_save(candidate(folder, progress["best"]), dict(
                             signature=sig, model=model.state_dict(), best=progress["best"]))
+                    if overlap and step in (256, 1024, 2048):
+                        # Preserve equal-update weights even if the selected step changes.
+                        fixed = folder / f"fixed-{step:04d}.pt"
+                        atomic_save(fixed, dict(signature=sig, model=model.state_dict(),
+                                    best=dict(step=step, score=score, metrics=metrics)))
                     progress["validated"] = step
                     persist(folder / "last.pt", sig, progress, model, opt)
                     if previous is not None and previous != progress["best"]:
@@ -173,31 +190,44 @@ def train(args, target, train, valid, identity, *, intervention=None):
                 raise SystemExit(75)
             if step == args.limit:
                 break
-            if step and step % 128 == 0 and step not in MILESTONES:
+            if step and step % (32 if overlap else 128) == 0 and step not in MILESTONES:
                 persist(folder / "last.pt", sig, progress, model, opt)
             model.train()
             lr = learning_rate(step+1)
             opt.param_groups[0]["lr"] = lr
             opt.zero_grad(set_to_none=True)
             stats = []
-            tokens = 0
+            tokens = anchors = 0
             begin = time.perf_counter()
             for cursor in range(step*BATCH, (step+1)*BATCH):
                 if STOP:
                     break
                 row = train[order[cursor]]
-                cuts = sample_cuts(len(row["completion_ids"]), ANCHORS, SEED, cursor)
-                with torch.autocast("cuda", dtype=torch.bfloat16):
-                    loss, summary = distill(model, target, row, cuts, args.mode)
-                (loss / BATCH).backward()
+                if overlap:
+                    cuts = sample_positions(len(row["completion_ids"]), args.anchors, SEED,
+                                            cursor, args.sampler)
+                    summary = backward_turn(model, target, row, cuts, BATCH, args.chunk)
+                    anchors += len(cuts)
+                else:
+                    cuts = sample_cuts(len(row["completion_ids"]), ANCHORS, SEED, cursor)
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        loss, summary = distill(model, target, row, cuts, args.mode)
+                    (loss / BATCH).backward()
                 tokens += len(row["prompt_ids"]) + len(row["completion_ids"])
                 stats.append(summary)
             if STOP:  # No update occurred. Resume from the start of the interrupted batch.
                 continue
             norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
             v = torch.stack(stats).sum(0)
-            v[:2] /= BATCH
-            metrics = describe(v)
+            if overlap:
+                v[:5] /= BATCH
+                loss, ce, l1, bce, error, rows, mass = v.tolist()
+                metrics = dict(loss=loss, ce=ce, l1=l1, confidence_bce=bce, overlap_mae=error,
+                               supervised=int(rows), weight=mass, anchors=anchors)
+                progress["anchors"] = progress.get("anchors", 0) + anchors
+            else:
+                v[:2] /= BATCH
+                metrics = describe(v)
             if not math.isfinite(metrics["loss"]):
                 raise FloatingPointError("Nonfinite training loss")
             opt.step()
@@ -254,16 +284,26 @@ def entry():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--gpu", choices=("A6000", "L40", "L40S"), required=True)
-    parser.add_argument("--mode", choices=("prefix", "uniform"), required=True)
+    parser.add_argument("--mode", choices=("prefix", "uniform", "overlap"), required=True)
+    parser.add_argument("--anchors", type=int, choices=(64, 128, 256, 512), default=64)
+    parser.add_argument("--chunk", type=int, choices=(16, 32, 64), default=64)
+    parser.add_argument("--sampler", choices=("matched", "assistant"), default="matched")
+    parser.add_argument("--features", type=Path)
     parser.add_argument("--limit", type=int, choices=(256, STEPS), required=True)
     args = parser.parse_args()
+    if args.mode == "overlap":
+        if not args.features or args.limit != STEPS:
+            parser.error("The new objective requires the frozen panel and a full schedule")
+    elif args.features or args.anchors != ANCHORS or args.sampler != "matched" or args.chunk != 64:
+        parser.error("The original controls use fixed inputs")
     args.out.mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGUSR1, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
     data = args.root / "data/local-round1"
     with (args.out / "lease").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if (args.out / "evaluated.json").exists():
+        if (args.out / "evaluated.json").exists() or (
+                args.mode == "overlap" and (args.out / "trained.json").is_file()):
             return
         identity = device_info(args.gpu)
         print("RUNTIME", identity, flush=True)
@@ -274,6 +314,10 @@ def entry():
             path = snapshot(args.root)
             target = target_model(path)
             model = train(args, target, train_rows, val_rows, identity)
+            if args.mode == "overlap":
+                # Only the shared, fixed-order verification benchmark ranks inference speed.
+                print("TRAINED", read(args.out / "trained.json")["progress"], flush=True)
+                return
             gc_after_training()
             evaluate(args.out, target, model, path, identity)
 

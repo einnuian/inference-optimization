@@ -1,0 +1,41 @@
+#!/bin/bash
+#SBATCH --job-name=hpml-overlap
+#SBATCH --account=edu
+#SBATCH --partition=burst
+#SBATCH --qos=burst
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=48G
+#SBATCH --gres=gpu:1
+#SBATCH --constraint=A6000|l40|l40s
+#SBATCH --time=03:30:00
+#SBATCH --time-min=00:22:00
+#SBATCH --signal=B:USR1@180
+set -euo pipefail
+umask 077
+root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
+anchors=${1:?Pass 64, 128, 256 or 512}
+sampler=${2:?Pass matched or assistant}
+features=${3:?Pass the pinned validation folder}
+case "$anchors" in 64|128|256|512) ;; *) exit 2 ;; esac
+case "$sampler" in matched|assistant) ;; *) exit 2 ;; esac
+case "$(nvidia-smi --query-gpu=name --format=csv,noheader | sort -u)" in
+    "NVIDIA RTX A6000") gpu=A6000 ;;
+    "NVIDIA L40") gpu=L40 ;;
+    "NVIDIA L40S") gpu=L40S ;;
+    *) echo "Unrecognized development card" >&2; exit 2 ;;
+esac
+export HF_HOME="$root/../cache/huggingface" HF_HUB_OFFLINE=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1
+export OMP_NUM_THREADS=4 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 TOKENIZERS_PARALLELISM=false
+export PYTORCH_ALLOC_CONF=expandable_segments:True HF_HUB_DISABLE_PROGRESS_BARS=1
+export REUSE_COMMIT=$(basename "$PWD")
+out="$root/research-reuse-dec12/training/$REUSE_COMMIT/overlap-$sampler-$anchors"
+python="$root/envs/baselines-torch291-cu126/bin/python"
+echo "Allocation $SLURM_JOB_ID on $(hostname), source $REUSE_COMMIT"
+nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv,noheader
+sha256sum --check --quiet release.sha256
+"$python" -B -m unittest discover -s tests -p 'test_overlap*.py'
+PYTHONPATH=".:tests" "$python" -B -u tests/check_overlap_reference.py --root "$root" --device cuda
+exec "$python" -B -u -m training.reuse.train --root "$root" --gpu "$gpu" --out "$out" \
+    --mode overlap --anchors "$anchors" --sampler "$sampler" --features "$features" --limit 2304

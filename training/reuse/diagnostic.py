@@ -22,7 +22,9 @@ from ..regenerated_rows import RegeneratedRows
 from .artifacts import digest, read, resolve, snapshot, source, target_model
 from .compact import Compact, CompactDraft, Config
 from .decode import Block, ParallelDraft, decode_head
+from .overlap import OverlapDraft
 from .pilot import append, load_model
+from .selection import FEATURES
 from .supervision import selection, validation_cut
 from .train import DATA_SHA, check_data
 
@@ -134,11 +136,18 @@ def read_compact(path):
     payload = torch.load(path, map_location="cpu", weights_only=True)
     spec = payload["signature"]
     if (spec["model"] != asdict(Config()) or spec["data"] != DATA_SHA or
-            spec["teacher"] != TARGET or spec["mode"] not in {"prefix", "uniform"}):
+            spec["teacher"] != TARGET or spec["mode"] not in {"prefix", "uniform", "overlap"}):
         raise ValueError("Incompatible compact model")
-    model = Compact()
-    model.load_state_dict(payload["model"], strict=True)
     name = spec["mode"]
+    if name == "overlap":
+        if (spec.get("selection") != FEATURES or spec.get("sampler") not in {"matched", "assistant"}
+                or spec.get("anchors") not in {64, 128, 256, 512}):
+            raise ValueError("Unknown overlap training configuration")
+        model = OverlapDraft()
+        name = f"overlap-{spec['sampler']}-{spec['anchors']}"
+    else:
+        model = Compact()
+    model.load_state_dict(payload["model"], strict=True)
     if "intervention" in spec:
         from .extra import PUBLIC_SHA, STATE_SHA
         info = spec["intervention"]
