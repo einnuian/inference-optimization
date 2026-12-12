@@ -15,9 +15,11 @@ export HF_HOME="$HPML_ROOT/cache/huggingface"
 export HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HUB_DISABLE_TELEMETRY=1
 export GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1
 export PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-py="$HPML_TRAIN_ROOT/envs/baselines-torch291-cu126/bin/python"
-export HF_HUB_DISABLE_XET=1 HF_HUB_DOWNLOAD_TIMEOUT=120
+py="$HPML_ROOT/envs/hspec-cu129-py313/bin/python"
+export PYTHONPATH="$HPML_TRAIN_ROOT/envs/generated-screen-py313${PYTHONPATH:+:$PYTHONPATH}"
+export HF_HUB_DOWNLOAD_TIMEOUT=120 HF_XET_NUM_CONCURRENT_RANGE_GETS=4
 sha256sum --check --quiet release.sha256
+"$py" -B -c 'import ijson, ahocorasick, pyarrow, transformers, huggingface_hub'
 export REUSE_COMMIT=${REUSE_COMMIT:-$(basename "$PWD")}
 export TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK"
