@@ -8,8 +8,10 @@ Each A6000 file contains timing and verification counts for one GPU allocation. 
 | [a6000-14370714.csv](a6000-14370714.csv) | New compact model at update 256, uniform weighting | `adcd651` | 80 | `11bbaf5738312b4e755adcbf6a1aed7976de838fca71715967392936bdbaf589` |
 | [a6000-14370945.csv](a6000-14370945.csv) | Fixed-order Qwen | `8717816` | 200 | `8d030dff11b2c8cb56a0675aba05d2fc14f7f2829f1e170906206be25ba7acdd` |
 | [a6000-14371104.csv](a6000-14371104.csv) | Draft length and attention pattern | `7104f29` | 440 | `076c65214e953397cb668647a5c0e072f7af44cd18ad24e01d5138de89a0751f` |
+| [a6000-14371301.csv](a6000-14371301.csv) | Compact model with early-token weighting at update 2,304 | `adcd651` | 80 | `a02e8f5b8de0d98eacaaa9c49e861e58e639e63ed3da77b85ad1c2df5c6f575b` |
+| [a6000-14371861.csv](a6000-14371861.csv) | First branching comparison with DSpine and xPress | `d5eaffe` | 360 | `d20c07fe6ad4d65cabe86cda14a47df4b15b26b7b6ae3c5392da48296c6915e3` |
 
-## Main result
+## First reuse experiment
 
 On the shared RTX A6000, fresh DSpark delivered 112.11 tokens per second. The two-check reuse policy delivered 112.47. All 20 pairs matched each other, and both approaches matched ordinary greedy Qwen on 10 of 20 pairs. Resampling ten prompts with repeats together gives a 95% interval of 0.990 to 1.014 for the rate ratio. The sample supports a tie. The rule skipped eight drafter calls in 442 verification steps.
 
@@ -78,3 +80,21 @@ The 11-position proposal ran faster on six prompts. MATH-500 and AIME together s
 [The fixed-prefix replay](drift-14371738.csv) ran without a drafter at revision `7f94f72`. We supplied the same 1,064 prefixes at each width. Processing eight rows at a time reproduced all 1,064 serial token choices and 331 complete score vectors. Sixteen rows reproduced 1,062 choices and 263 complete score vectors. A tie changed the selected token on the news summary and GSM8K. Each CSV row reports positions starting at zero in the generated answer. When several positions differ, the remaining fields follow the same order.
 
 [The second replay](drift-14372150.csv) used revision `562a566`. A new attention kernel reads keys in the order of the answer on every branch. It passed the isolated comparison against serial attention on all 160 synthetic rows. Full Qwen still selected four different tokens at each of widths 8, 12 and 16. The test stopped the job before timing.
+
+## Can the verifier process the same prefix at different widths?
+
+[The layer check](drift-14372201.csv) uses revision `a9f9d8b`. A 32-position trace of the news example found the first change in the normalization after attention. With chronological attention, the first change moved to the normalization of the keys. Fixing the reduction for each normalization row removed both discrepancies. Changing the activation alone left the latter discrepancy in place.
+
+With the fixed reductions, widths 8, 12 and 16 reproduced the one-row states and logits at every one of 1,064 positions. The serial implementation selected a different token from ordinary Transformers at nine positions over five prompts. The order check concerns internal agreement within our verifier. The branching graph in this revision was recorded before the normalization change. We exclude its branch timings and add a separate comparison with serial decoding at every node and after cache compaction.
+
+## How many verification rounds can a branching draft save?
+
+Job 14371861 compared the original DSpine chain with a 15-node tree at the same width. The tree permits one departure from the highest-scoring choice. From that point it follows the new branch's highest-scoring continuation. On this first screen, the tree returned 136.95 tokens per second. DSpark returned 114.34. Both methods reproduced all 20 answers from the serial control in that run. The corresponding GPU times per 1,000 output tokens were 7.302 and 8.746 seconds.
+
+DSpine and xPress produced 130.61 and 135.34 tokens per second respectively. Both agreed with the serial control on 18 of 20 requests. Each of the ten prompts appears twice. This run uses the original arithmetic and predates the layer check. We need a common verifier for the direct comparisons with these methods.
+
+## What did the final compact checkpoint learn?
+
+The run with more weight on the early predictions finished 2,304 optimizer updates. It processed 18,432 turns and 8,105,875 valid training labels including overlapping windows. On the training card, greedy decoding with the selected drafter returned 46.88 tokens per second. It matched the native reference on ten of 20 requests. The run supplies a training diagnostic. A comparison of the objectives requires the same verifier, card and update count.
+
+[The final prefix-model replay](paired-14372197.csv) compares weights on 256 separate conversation groups. The mean number of consecutive matches was 1.230 at update 2,048 and 1.145 at update 2,304. The paired 95% interval for the earlier checkpoint's advantage runs from −0.008 to 0.191 tokens. The training rule selected the final checkpoint on the original 128 turns. At that checkpoint the model matched the first token in 155 cases and both initial tokens in 77 of 254 eligible cases. Released DSpark averaged 4.285 consecutive matches.
