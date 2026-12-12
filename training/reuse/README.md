@@ -138,3 +138,19 @@ To reproduce the ten-prompt [paired timing intervals](../../measurements/results
 ```bash
 python3 -m training.reuse.prompt_interval measurements/results/qwen3-draft-reuse
 ```
+
+The sixth CPU pilot uses the same 64 starts as the overlap run and stops the confidence gradient at the two shared inputs. The confidence head still learns from the overlap target. Include all six fixed checkpoints in a fresh validation replay to compare this pilot alongside the previous five. The receipt check identifies each model by its initialization, order, configuration and source revision.
+
+The history experiment gives the two drafters a list of 8,192 or 32,768 frequent tokens. Both can add the last 512 tokens of a request and the leading 16 predictions from each of 32 committed verifier rows. The wider history stores 48 committed rows. The alternative uses 32 committed rows plus the last verification's discarded predictions. The discarded predictions expire after a single round. Both policies have space for 1,280 additional identifiers. The timing interval includes selection, duplicate filtering, weight gathering and greedy verification. Greedy Qwen always scores all output tokens.
+
+Run the CPU checks before the paired timing comparison. To reproduce the discarded scores, run the first command on its own and again with `--transfer "$transfer"` for the other twenty answers. The one-round study also tests one, four and sixteen suggestions per row on both drafters. It uses the same two panels.
+
+```bash
+sbatch training/reuse/offpath.sbatch
+sbatch training/reuse/one_round.sbatch
+sbatch training/reuse/check_narrow.sbatch --history
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --history --count 30
+python3 -m training.reuse.history_summary measurements/results/qwen3-draft-reuse
+```
+
+The last command compares all 30 recorded answers with the full eleven-slot chain. It holds the three prompts in each benchmark together when resampling the ten benchmarks. The paired bootstrap counts Qwen calls. Only the device comparison measures elapsed time.

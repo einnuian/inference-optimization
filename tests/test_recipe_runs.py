@@ -32,7 +32,8 @@ class TestRecipeRuns(unittest.TestCase):
                 require_ordered_verifier(NS(**{**vars(args), key: value}))
 
     def test_only_unchanged_matched_weights_reach_timing(self):
-        for step, extra in ((256, False), (256, True), (2304, False)):
+        for step, extra, separate in ((256, False, False), (256, True, False),
+                                      (256, True, True), (2304, False, False)):
             with self.subTest(step=step), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 panel, replay = root/"panel", root/"replay"
@@ -41,7 +42,8 @@ class TestRecipeRuns(unittest.TestCase):
                 rows = [row(i, i, panel="selection" if i < 128 else "additional") for i in range(384)]
                 ref = write(panel, rows)
                 with patch("training.reuse.recipe_runs.FEATURES", ref):
-                    specs = signatures(step, wide_control=extra)
+                    specs = signatures(step, wide_control=extra, detached=separate)
+                    self.assertEqual("detached-matched-64-256" in specs, separate)
                 for item in rows:
                     item["models"] = dict.fromkeys(specs, item["models"]["new"])
                 write(replay, rows, ref)
@@ -66,6 +68,11 @@ class TestRecipeRuns(unittest.TestCase):
                     ck.write_text("changed")
                     with self.assertRaises(ValueError):
                         training_set(paths, panel, replay)
+
+    def test_confidence_control_requires_the_five_training_arms(self):
+        for step, extra in ((2304, True), (2304, False), (256, False)):
+            with self.assertRaises(ValueError):
+                signatures(step, wide_control=extra, detached=True)
 
     @torch.inference_mode()
     def test_overlap_uses_identical_weights_for_recursive_chain_and_tree(self):

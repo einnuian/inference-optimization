@@ -220,3 +220,33 @@ We tested whether an unrestricted tree can also leave much of Qwen's key and val
 | DSpine, 15 | 31 | **479** | 260 | 145 | 44 | 699 of 2,945 |
 
 Each of the 30 answers has one final round that needs no later cache update. The number of rows written describes one operation in decoding. The same-device test compares the two cache policies under identical search and includes the full cost of returning each answer.
+
+## Do discarded predictions help choose the next vocabulary?
+
+We retained a fixed list of frequent answer tokens from the 18,432 training turns. Eleven-position DSpark also scores the last 512 input tokens. We add the 16 leading alternatives from each of 32 committed Qwen rows and a small set from the last verification. Qwen retains the full output vocabulary. Only token identifiers from the rejected suffix can enter the proposed list. They expire at the next update. The control uses 48 committed rows and reserves the same number of entries.
+
+We reconstructed the discarded scores using the actual rejected sequences and the cache preceding the first error. We consulted the remainder of the recorded answer after choosing each proposal. The [first ten answers](offpath-14373990.csv) and [remaining twenty](offpath-14373991.csv) contain 3,117 possible starting positions. Each rule visits the positions it reaches through its own predictions. The fixed and 32-row counts on the first ten answers also match the corresponding [independent dense replay](vocabulary-14373604.csv) wherever both experiments include the same rule.
+
+| Eleven-position DSpark | 8,192 frequent tokens | 32,768 frequent tokens |
+| --- | ---: | ---: |
+| Fixed list | 790 | 628 |
+| Text and 32 committed rows | 659 | 615 |
+| Text and 48 committed rows | 657 | 615 |
+| Text, 32 committed rows and the rejected suffix | **636** | **607** |
+
+The numbers count Qwen checks. Full DSpark needed 606 checks with the same eleven-position draft. At 8,192 entries the proposed list saves 21 checks against the longer history. Twelve prompts improve, sixteen tie and two need more checks. The first ten prompts account for ten saved checks. The next twenty account for eleven.
+
+We kept the three prompts from each benchmark together and enumerated all 92,378 distinct bootstrap count vectors. The [paired estimates](history-intervals.csv) give a 3.20% reduction in checks with a 95% interval from 1.30% to 5.57%. Seven benchmarks improve and three tie. At 32,768 entries the saving is 1.30%, with an interval from 0.57% to 2.23%. Relative to the full chain, the smaller list needs a 4.72% reduction in average round time at equal prompt cost. The larger list needs 0.16%. Job 14374023 checked all 16 implementations against serial Qwen on a short CPU prompt and ran 32 projection checks.
+
+## How large is each training gradient?
+
+We [measured the gradient](gradients-14374047.csv) of each weighted term on the shared model parameters at initialization and update 32. Both evaluations use the same two batches from the training order. They contain 16 turns and 7,116 valid prediction positions, counting overlapping windows. We compute the norms before clipping. The token gradient adds the cross-entropy and distance gradients as vectors. The confidence calculation excludes the head's own parameters.
+
+| Update | Batch | Cross-entropy | L1 distance | Tokens combined | Confidence | Cosine between token and confidence gradients |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 33 | 8.537 | 0.010 | 8.547 | 37.916 | 0.008 |
+| 0 | 34 | 8.544 | 0.010 | 8.553 | 37.993 | 0.011 |
+| 32 | 33 | 2.450 | 0.712 | 2.149 | 0.869 | −0.121 |
+| 32 | 34 | 2.439 | 0.652 | 2.085 | 0.732 | −0.118 |
+
+At initialization the confidence gradient is about 4.4 times as large as the token gradient. Its direction is nearly perpendicular. The ratio falls to 0.40 and 0.35 after 32 updates. These two batches motivate a training control. We use the same losses and train the same confidence head, stopping its gradient where the head reads the shared features. A separate validation replay will compare consecutive matches at the same update.
