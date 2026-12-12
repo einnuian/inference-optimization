@@ -11,7 +11,7 @@ Each A6000 file contains timing and verification counts for one GPU allocation. 
 | [a6000-14371301.csv](a6000-14371301.csv) | Compact model with early-token weighting at update 2,304 | `adcd651` | 80 | `a02e8f5b8de0d98eacaaa9c49e861e58e639e63ed3da77b85ad1c2df5c6f575b` |
 | [a6000-14371861.csv](a6000-14371861.csv) | First branching comparison with DSpine and xPress | `d5eaffe` | 360 | `d20c07fe6ad4d65cabe86cda14a47df4b15b26b7b6ae3c5392da48296c6915e3` |
 | [a6000-14371726.csv](a6000-14371726.csv) | Released models on all 30 prompts before the normalization fix | `0fb2255` | 1020 | `0b83317e5e7e40c9cb551dd38439e79f6e7beb3288185a64fcfa1e9935228504` |
-| [a6000-14371935.csv](a6000-14371935.csv) | Compact continuation with 1,407 matched substitutions | `c4b6dda` | 80 | `b3c688d30dd441d27e1fdceceadc85ea361d04a879e4e1f80b5f7737c34af06f` |
+| [a6000-14371935.csv](a6000-14371935.csv) | Compact continuation with 1,407 matched substitutions, selected update 2,048 | `c4b6dda` | 80 | `b3c688d30dd441d27e1fdceceadc85ea361d04a879e4e1f80b5f7737c34af06f` |
 | [a6000-14372201.csv](a6000-14372201.csv) | Fixed normalization and recorded chain graphs. Exclude tree timings. | `a9f9d8b` | 420 | `a407d8e379d8b6791780df55732e9ad617e5d2f9926dbddb3b6cd79d0a5bfe6c` |
 
 ## First reuse experiment
@@ -131,10 +131,26 @@ The [A6000 kernel test](tiles-14372314.csv) passed all 320 synthetic row checks.
 
 ## Training and the seven-position proposal
 
-The [public-data continuation](a6000-14371935.csv) replaces 1,407 of the final 2,856 training turns after update 1,947. We held the source, answer length and sampled offsets fixed for each substitution. The [paired replay](paired-14372236.csv) and [repeat on a common CPU worker](paired-14372413.csv) gave the same main result. Mean consecutive agreement moved from 1.145 to 1.156. The 95% interval for the change runs from −0.074 to 0.102. Both runs matched the first two tokens in 77 of 254 cases. Some earlier checkpoints showed small changes in ranks and conditional scores across CPU runs.
+The [public-data continuation](a6000-14371935.csv) replaces 1,407 of the final 2,856 training turns after update 1,947. We held the source, answer length and sampled offsets fixed for each substitution. The training-card comparison used the selected public-data checkpoint at 2,048 updates. It matched 80 of 128 first tokens, compared with 79 at update 2,304. The original training run selected the final checkpoint. We compare the two at 2,304 for the following validation results.
+
+The [paired replay](paired-14372236.csv) and [repeat on a common CPU worker](paired-14372413.csv) gave the same main result. Mean consecutive agreement moved from 1.145 to 1.156. The 95% interval for the change runs from −0.074 to 0.102. Both runs matched the first two tokens in 77 of 254 cases. Some earlier checkpoints showed small changes in ranks and conditional scores across CPU runs.
 
 [The within-answer comparison](exposure-14372224.csv) followed 188 training answers between updates 1,536 and 2,304. First-token agreement rose 14.89 percentage points at sampled positions and 2.66 points at unsampled positions. Sampled positions began 6.38 points lower. The difference in gains for consecutive matches was 0.133 tokens with a 95% interval from −0.043 to 0.298. These figures describe one training pass.
 
 [The readout check](readout-14372398.csv) grouped the 256 additional cases by how often the correct token appeared at the start of a sampled training window. The model matched 6 of 47 tokens seen at most 32 times and 149 of 209 more frequent tokens. Released DSpark matched 34 and 197 respectively. The frequency groups also differ in content and teacher confidence.
 
 [The compact tree comparison](compact-tree-14372411.csv) held the prediction depth at seven and reproduced every greedy proposal in the recursive control. Seven verification nodes raised mean consecutive matches from 1.145 to 1.430. Fifteen nodes raised the mean to 1.586, a gain of 0.441 tokens with a paired 95% interval of 0.348 to 0.543. Released DSpark still reached 4.285 with its original chain. The replay measures matches on fixed histories. It leaves the GPU cost of the extra work open.
+
+## What unrestricted search changes
+
+The [best-first comparison](best-14372847.csv) used revision `cdf1a52`. An independent check of the unscheduled children confirmed the highest-scoring prefixes at all 3,117 starting positions for both 15 and 31 nodes. The test uses the draft probabilities. The reference answer determines how many of those prefixes Qwen can accept.
+
+On the 20 additional development prompts, both 15-node trees needed 345 rounds. Our restricted tree moved 126 cache rows across 61 updates. Ordering the unrestricted tree to minimize the largest number of contiguous runs along any path moved 127 rows across 63 updates. The one-row difference leaves little room for a saving from cache placement alone. The restricted tree guarantees at most two runs. With unrestricted search, 2,000 of 2,053 trees met the same bound. Every accepted path that required a cache update fit within two runs.
+
+At 31 nodes, both methods took 310 rounds on these prompts. A 31-node round can take up to 11.29% longer than a 15-node round at equal prefill time. Only 1,268 of the 2,053 unrestricted trees guaranteed two runs for every path. Three accepted paths needed more. On the original ten prompts, unrestricted search needed 169 rounds and the restricted search needed 171. The GPU comparison measures the time to select, verify and commit these proposals.
+
+## Complete answers on separate questions
+
+We drew eight questions per length quartile from the [GSM8K training split](https://github.com/openai/grade-school-math/tree/3101c7d5072418e28b9008a6636bde82a006892c). Job 14372867 checked the fixed order against the earlier development prompts, both local splits and all 55,936 retained public examples. The check excludes a normalized question match or a run of 12 shared words. It replaced 14 of the initial 32 questions within their original quartiles. The final panel passed before generation. The check covers the project material we scanned. We cannot establish what the released models saw in training.
+
+The complete-answer comparison charges all generation time to the method, including failed attempts. A correct response must stop within 2,048 output tokens and give the expected number in its last box. The denominator for GPU time per correct answer counts only successful attempts. We report answer agreement separately for each engine and calculate paired speed ratios only for identical outputs.
