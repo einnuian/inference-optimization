@@ -54,8 +54,11 @@ def replay(events, ids, eos, cap):
 def run_one(model, draft, policy, tokens, cap, eos, audit=False):
     torch.cuda.synchronize()
     begin = time.perf_counter()
-    ids, events = generate(model, tokens, draft, cap, eos, audit=audit,
-                           shape_control=7 if policy == "block-control" else 0)
+    if hasattr(draft, "generate_tree"):
+        ids, events = draft.generate_tree(model, tokens, cap, eos, audit=audit)
+    else:
+        ids, events = generate(model, tokens, draft, cap, eos, audit=audit,
+                               shape_control=7 if policy == "block-control" else 0)
     torch.cuda.synchronize()
     elapsed = time.perf_counter() - begin
     if len(ids) > cap or (len(ids) < cap and ids[-1] not in eos) or set(ids[:-1]) & eos:
@@ -64,7 +67,11 @@ def run_one(model, draft, policy, tokens, cap, eos, audit=False):
         if len(ids) != 1 + sum(e[2] for e in events):
             raise AssertionError("Undercounted target calls")
         if audit:
-            replay(events, ids, eos, cap)
+            if hasattr(draft, "generate_tree"):
+                from .tree import audit_tree
+                audit_tree(events, ids, eos, cap)
+            else:
+                replay(events, ids, eos, cap)
     return dict(seconds=elapsed, ids=ids, count=len(ids), events=events,
                 rounds=len(events) if draft is not None else len(ids)-1,
                 reused=sum(e[3] for e in events), accepted=sum(e[1] for e in events))
@@ -85,6 +92,9 @@ def load_model(path, key, device="cuda", **kwargs):
 
 
 def make(model, key, policy, target=None):
+    if key == "dspine" and policy.startswith("tree-"):
+        from .tree import TreeDraft
+        return TreeDraft(model, policy, target)
     if key in {"xpress", "dspine"}:
         from .rivals import RivalDraft
         return RivalDraft(model, key, policy, target)

@@ -41,7 +41,9 @@ def best_first(logp, rows):
 def heap_steps(scores, target, n, temperature):
     logp = (scores.float()/temperature).log_softmax(-1)
     result = []
-    for i, (data, truth) in enumerate(zip(logp.tolist(), target.tolist(), strict=True)):
+    if len(logp) != len(target):
+        raise ValueError("Missing target lanes")
+    for i, (data, truth) in enumerate(zip(logp.tolist(), target.tolist())):
         paths = best_first(data, n)
         matches = sum(tuple(truth[:len(p)]) == p for p in paths)
         result.append(min(matches+1, len(target)-i))

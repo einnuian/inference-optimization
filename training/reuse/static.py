@@ -97,14 +97,18 @@ class StaticQwen:
         cache.size = n
         return SimpleNamespace(logits=out.logits, hidden_states=out.hidden_states)
 
-    def step(self, ids, positions):
+    def step(self, ids, positions, *, layout=None):
         target = self.original.model
         linear = self.linear
         x = target.embed_tokens(ids)
         n = ids.size(1)
         states = [x]
         cos, sin = (x.index_select(2, positions) for x in self.pos)
-        visible = self.all_pos[None] <= positions[:, None]
+        if layout is None:
+            slots = positions
+            visible = self.all_pos[None] <= positions[:, None]
+        else:
+            slots, visible = layout
         for i, layer in enumerate(target.layers):
             a, m = layer.self_attn, layer.mlp
             norm = layer.input_layernorm(x)
@@ -114,8 +118,8 @@ class StaticQwen:
             k = a.k_norm(project(a.k_proj)).transpose(1, 2)
             v = project(a.v_proj).transpose(1, 2)
             key, value = self.bank[i]
-            key.index_copy_(2, positions, rotate(k, cos, sin))
-            value.index_copy_(2, positions, v)
+            key.index_copy_(2, slots, rotate(k, cos, sin))
+            value.index_copy_(2, slots, v)
             y = attention(rotate(q, cos, sin), key, value, visible).view(1, n, -1)
             x = x + linear(y, a.o_proj)
             z = layer.post_attention_layernorm(x)

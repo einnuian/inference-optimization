@@ -110,12 +110,14 @@ def benchmark(args):
         groups.insert(2, ("dflash-author", ("fresh",)))
     if args.lengths:
         groups.append(("peagle", ("fresh", "causal-15")))
-    if args.rivals:
+    if args.rivals or args.trees:
         from .peers import catalog
         groups[1] = ("dspark", ("fresh", "stair-15-full"))
         groups.insert(2, ("dflash-author", ("fresh",)))
         groups.extend([("peagle", ("fresh", "causal-15")), ("xpress", ("fresh", "full")),
                        ("dspine", ("fresh",))])
+        if args.trees:
+            groups[-1] = ("dspine", ("fresh", "tree-chain", "tree-unit", "tree-half", "tree-double"))
         identity["peer_sources"] = catalog()["sources"]
     if args.include_local:
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
@@ -129,12 +131,17 @@ def benchmark(args):
                     count=args.count, cap=args.cap, repeats=args.repeats, panel=PANEL_SHA)
     write_json(folder / "identity.json", identity)
     matrix = tiles(net)
-    controlled = StaticQwen(net, fixed=True)
-    widths = [*range(1, 9), 12, 16] if args.wide or args.rivals else range(1, 9)
+    if args.trees:
+        from .tree import TreeQwen
+        controlled = TreeQwen(net, fixed=True)
+        controlled.capture_tree()
+    else:
+        controlled = StaticQwen(net, fixed=True)
+    widths = [*range(1, 9), 12, 16] if args.wide or args.rivals or args.trees else range(1, 9)
     controlled.capture(range(1, 17) if args.lengths else widths)
     graph = StaticQwen(net, fixed=False)
     graph.capture([1])
-    widths = [verify(net, controlled, x, 16 if args.wide or args.lengths or args.rivals else 8) for _, x in warm]
+    widths = [verify(net, controlled, x, 16 if args.wide or args.lengths or args.rivals or args.trees else 8) for _, x in warm]
     diagnosis = dict(matrix=matrix, widths=widths)
     if args.lengths:
         from .schedule import profile_steps
@@ -216,6 +223,7 @@ def main():
     study.add_argument("--wide", action="store_true")
     study.add_argument("--lengths", action="store_true")
     study.add_argument("--rivals", action="store_true")
+    study.add_argument("--trees", action="store_true")
     ap.add_argument("--include-local", action="store_true")
     ap.add_argument("--count", type=int, default=10, choices=[10, 20, 30])
     ap.add_argument("--cap", type=int, default=128, choices=[128, 256])
