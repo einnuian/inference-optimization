@@ -17,12 +17,12 @@ python="$root/envs/baselines-torch291-cu126/bin/python"
 export HF_HOME="$root/../cache/huggingface" HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 export REUSE_COMMIT=${REUSE_COMMIT:-$(basename "$PWD")}
-mode=${1:?Pass prefix or overlap}
+mode=${1:?Pass prefix, overlap or detached}
 anchors=${2:?Pass the sampling cap}
 features=${3:?Pass the validation folder}
 sampler=${4:-matched}
 case "$mode-$anchors-$sampler" in
-    prefix-64-matched|prefix-512-matched|overlap-64-matched|overlap-512-matched|overlap-512-assistant) ;;
+    prefix-64-matched|prefix-512-matched|overlap-64-matched|overlap-512-matched|overlap-512-assistant|detached-64-matched|detached-512-matched) ;;
     *) echo "Unknown early training comparison" >&2; exit 2 ;;
 esac
 out="$root/research-reuse-dec12/pilot/$REUSE_COMMIT/$mode-$sampler-$anchors"

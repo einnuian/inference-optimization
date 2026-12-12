@@ -133,7 +133,7 @@ def persist(path, signature, progress, model, optimizer):
 
 def train(args, target, train, valid, identity, *, intervention=None):
     torch.manual_seed(SEED)
-    overlap = args.mode == "overlap"
+    overlap = args.mode in ("overlap", "detached")
     pilot = args.gpu == "cpu"
     rollout = pilot or overlap
     device = "cpu" if pilot else "cuda"
@@ -209,7 +209,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
                 if overlap:
                     cuts = sample_positions(len(row["completion_ids"]), args.anchors, SEED,
                                             cursor, args.sampler)
-                    summary = backward_turn(model, target, row, cuts, BATCH, args.chunk)
+                    summary = backward_turn(model, target, row, cuts, BATCH, args.chunk,
+                                            separate=args.mode == "detached")
                     anchors += len(cuts)
                 else:
                     # CPU pilots cross the two objectives with the same nested starts.
@@ -286,8 +287,10 @@ def evaluate(folder, target, model, path, identity):
 
 
 def validate_recipe(args):
+    if args.mode == "detached" and (args.gpu != "cpu" or args.sampler != "matched"):
+        raise ValueError("Separate confidence gradients only in a matched CPU pilot")
     if args.gpu == "cpu":
-        if (args.mode not in ("prefix", "overlap") or not args.features or args.limit != 256
+        if (args.mode not in ("prefix", "overlap", "detached") or not args.features or args.limit != 256
                 or args.anchors not in (64, 512) or args.chunk != 64
                 or args.sampler != "matched" and (args.sampler != "assistant" or args.mode != "overlap"
                                                    or args.anchors != 512)):
@@ -304,7 +307,7 @@ def entry():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--gpu", choices=("A6000", "L40", "L40S", "cpu"), required=True)
-    parser.add_argument("--mode", choices=("prefix", "uniform", "overlap"), required=True)
+    parser.add_argument("--mode", choices=("prefix", "uniform", "overlap", "detached"), required=True)
     parser.add_argument("--anchors", type=int, choices=(64, 128, 256, 512), default=64)
     parser.add_argument("--chunk", type=int, choices=(16, 32, 64), default=64)
     parser.add_argument("--sampler", choices=("matched", "assistant"), default="matched")

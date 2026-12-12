@@ -25,10 +25,11 @@ class TestEarlyTraining(unittest.TestCase):
                              chunk=64, limit=256, features="panel"), **change))
 
     def test_cpu_controls_do_not_change_production_rules(self):
-        for opts in ({}, dict(mode="prefix"), dict(anchors=512), dict(mode="prefix", anchors=512),
+        for opts in ({}, dict(mode="detached"), dict(mode="prefix"), dict(anchors=512), dict(mode="prefix", anchors=512),
                      dict(gpu="L40S", limit=2304), dict(gpu="A6000", mode="prefix", features=None)):
             validate_recipe(self.params(**opts))
-        for opts in (dict(mode="uniform"), dict(mode="prefix", anchors=512, sampler="assistant"),
+        for opts in (dict(mode="uniform"), dict(mode="detached", gpu="A6000", limit=2304),
+                     dict(mode="detached", anchors=512, sampler="assistant"), dict(mode="prefix", anchors=512, sampler="assistant"),
                      dict(anchors=128), dict(sampler="assistant"), dict(chunk=16),
                      dict(limit=2304), dict(features=None), dict(gpu="A6000")):
             with self.assertRaises(ValueError):
@@ -40,7 +41,7 @@ class TestEarlyTraining(unittest.TestCase):
         torch.manual_seed(42)
         target = Frozen().bfloat16()
         panel = [([target.emb(torch.tensor([4, 3]))]*2, torch.tensor([5]), torch.tensor([6,9]))]
-        for mode, cap in (("overlap", 64), ("prefix", 64), ("prefix", 512)):
+        for mode, cap in (("overlap", 64), ("detached", 64), ("detached", 512), ("prefix", 64), ("prefix", 512)):
             with TemporaryDirectory() as tmp, \
                     patch("training.reuse.train.Compact", side_effect=lambda: Compact(TOY)), \
                     patch("training.reuse.train.OverlapDraft", side_effect=lambda: OverlapDraft(TOY)), \

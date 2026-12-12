@@ -78,7 +78,7 @@ def prepare_turn(model, target, row, cuts):
     return prediction, latent, teacher, ids[index+1], valid
 
 
-def backward_turn(model, target, row, cuts, batch, chunk=64):
+def backward_turn(model, target, row, cuts, batch, chunk=64, *, separate=False):
     """Limit live vocabulary tensors while preserving the complete turn's denominator.
 
     Differentiate each readout chunk once. Rejoin its derivatives at the hidden
@@ -104,7 +104,10 @@ def backward_turn(model, target, row, cuts, batch, chunk=64):
         with torch.autocast(device, dtype=torch.bfloat16, enabled=mixed):
             gold = head(teacher[rows])
             logits = head(x) + model.bias_out(z)
-            conf = model.confidence_logits(x, z)
+            # The optional control trains the same confidence head while
+            # blocking its gradient at both shared inputs.
+            conf = (model.confidence_logits(x.detach(), z.detach()) if separate
+                    else model.confidence_logits(x, z))
             sums, error = components(logits, gold, actual[rows], conf, weights[rows])
             loss = objective(sums, mass)
         (loss / batch).backward()

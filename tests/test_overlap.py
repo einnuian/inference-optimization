@@ -60,6 +60,28 @@ class TestOverlap(unittest.TestCase):
         overlap = torch.minimum(scores.softmax(-1), gold.softmax(-1)).sum(-1)
         torch.testing.assert_close(conf.grad, (conf.sigmoid() - overlap)*mask)
 
+    def test_separate_confidence_changes_only_the_shared_gradient(self):
+        cuts = [0, 1, 3]
+        joint, detached = deepcopy(self.model), deepcopy(self.model)
+        a = backward_turn(joint, self.target, ROW, cuts, 1, 2)
+        b = backward_turn(detached, self.target, ROW, cuts, 1, 2, separate=True)
+        torch.testing.assert_close(a, b)
+        x, z, h, y, valid = prepare_turn(self.model, self.target, ROW, cuts)
+        gold = self.target.head(h)
+        draft = self.target.head(x) + self.model.bias_out(z)
+        w = slot_weights(valid)
+        sums, _ = components(draft, gold, y, self.model.confidence_logits(x, z), w)
+        ((.1 * sums[0] + .9 * sums[1]) / (w.sum() + 1e-6)).backward()
+        for key, p in detached.named_parameters():
+            other = joint.get_parameter(key)
+            if key.startswith("confidence."):
+                torch.testing.assert_close(p.grad, other.grad)
+                self.assertGreater(p.grad.abs().sum(), 0)
+            else:
+                torch.testing.assert_close(p.grad, self.model.get_parameter(key).grad,
+                                           atol=1e-7, rtol=1e-5)
+        self.assertFalse(torch.equal(joint.bias_in.weight.grad, detached.bias_in.weight.grad))
+
     def test_chunked_all_gradients(self):
         row = dict(ROW, completion_ids=ROW["completion_ids"]*3)
         for cuts in ([0, 1, 5, 8, 11], [11], [2, 3, 4]):

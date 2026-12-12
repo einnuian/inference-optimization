@@ -145,15 +145,18 @@ def read_compact(path, *, receipt=None):
         elif payload["best"]["step"] != progress["validated"]:
             raise ValueError("Expected fixed-update model weights")
     if (spec["model"] != asdict(Config()) or spec["data"] != DATA_SHA or
-            spec["teacher"] != TARGET or spec["mode"] not in {"prefix", "uniform", "overlap"}):
+            spec["teacher"] != TARGET or spec["mode"] not in {"prefix", "uniform", "overlap", "detached"}):
         raise ValueError("Incompatible compact model")
     name = spec["mode"]
-    if name == "overlap":
+    if name in ("overlap", "detached"):
+        if name == "detached" and (spec.get("sampler") != "matched" or spec.get("limit") != 256
+                                    or spec.get("gpu") != "cpu" or spec.get("anchors") not in {64, 512}):
+            raise ValueError("Unknown separate confidence control")
         if (spec.get("selection") != FEATURES or spec.get("sampler") not in {"matched", "assistant"}
                 or spec.get("anchors") not in {64, 128, 256, 512}):
             raise ValueError("Unknown overlap training configuration")
         model = OverlapDraft()
-        name = f"overlap-{spec['sampler']}-{spec['anchors']}"
+        name = f"{name}-{spec['sampler']}-{spec['anchors']}"
     else:
         if spec.get("anchors", 64) != 64:
             if (name != "prefix" or spec["anchors"] != 512 or spec.get("sampler") != "matched"
