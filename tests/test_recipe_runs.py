@@ -32,9 +32,10 @@ class TestRecipeRuns(unittest.TestCase):
                 require_ordered_verifier(NS(**{**vars(args), key: value}))
 
     def test_only_unchanged_matched_weights_reach_timing(self):
-        for step, extra, separate in ((256, False, False), (256, True, False),
-                                      (256, True, True), (2304, False, False)):
-            with self.subTest(step=step), tempfile.TemporaryDirectory() as td:
+        for step, extra, separate, repeat in (
+                (256, False, False, False), (256, True, False, False), (256, True, True, False),
+                (2304, False, False, False), (2304, False, False, True)):
+            with self.subTest(step=step, repeated=repeat), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 panel, replay = root/"panel", root/"replay"
                 panel.mkdir()
@@ -42,7 +43,11 @@ class TestRecipeRuns(unittest.TestCase):
                 rows = [row(i, i, panel="selection" if i < 128 else "additional") for i in range(384)]
                 ref = write(panel, rows)
                 with patch("training.reuse.recipe_runs.FEATURES", ref):
-                    specs = signatures(step, wide_control=extra, detached=separate)
+                    specs = signatures(step, wide_control=extra, detached=separate, repeated=repeat)
+                    if repeat:
+                        self.assertEqual(len(specs), 4)
+                        self.assertEqual({s["revisit"]["rule"] for s in specs.values() if "revisit" in s},
+                                         {"fixed", "redraw", "cycle"})
                     self.assertEqual("detached-matched-64-256" in specs, separate)
                 for item in rows:
                     item["models"] = dict.fromkeys(specs, item["models"]["new"])
@@ -55,7 +60,8 @@ class TestRecipeRuns(unittest.TestCase):
                     paths.append(here)
                     here.mkdir()
                     (here/"trained.json").write_text(json.dumps(dict(
-                        signature=signature, progress=dict(step=step, validated=step))))
+                        signature=signature, progress=dict(step=step, validated=step,
+                            rows=897637*9, anchors=129260*9))))
                     ck = here/("fixed-0256.pt" if step == 256 else "last.pt")
                     ck.write_text(name)
                     m["revisions"][name] = sha_file(ck)
@@ -65,6 +71,15 @@ class TestRecipeRuns(unittest.TestCase):
                     self.assertEqual((actual, list(runs)), (step, ["compact-"+n for n in specs]))
                     with self.assertRaises(ValueError):
                         training_set(paths[1:]+[paths[1]], panel, replay)
+                    if repeat:
+                        receipt = paths[-1]/"trained.json"
+                        data = json.loads(receipt.read_text())
+                        data["progress"]["rows"] -= 1
+                        receipt.write_text(json.dumps(data))
+                        with self.assertRaisesRegex(ValueError, "valid prediction labels"):
+                            training_set(paths, panel, replay)
+                        data["progress"]["rows"] += 1
+                        receipt.write_text(json.dumps(data))
                     ck.write_text("changed")
                     with self.assertRaises(ValueError):
                         training_set(paths, panel, replay)

@@ -10,19 +10,24 @@ from .compact import Config
 from .diagnostic import read_compact
 from .extra import PARENT
 from .paired import load
+from .revisit import ORIGINAL, RULES, check_pass, schedule
 from .selection import FEATURES
+from .supervision import selection
 from .train import BATCH, DATA_SHA, SEED, STEPS
 
-ORDER = "ce679bf6e07fcb29e13e11d0150c41dc7aad4500c1753d5eae07e7fd124c2904"
+ORDER = ORIGINAL
+REVISIT = "44843100399887226bbdbc1c767225042540bcf4"
 PILOT = "fe87a3d5e11bd112d54303201dcc4ac45e433f57"
 FULL = "369152f4cc06bcf50f180e8a278440eb92fe1a9a"
 POLICIES = ("graph-7", "graph-tree-recursive-15-segments")
 
 
-def signatures(step, *, wide_control=False, detached=False):
+def signatures(step, *, wide_control=False, detached=False, repeated=False):
     """The early screen includes the authors' anchor rule. All final fits use matched starts."""
     if step not in (256, STEPS) or (wide_control and step != 256) or (detached and not wide_control):
         raise ValueError("Unregistered update")
+    if repeated and step != STEPS:
+        raise ValueError("Require all nine passes before comparing resampled models")
     pilot = step == 256
     shared = dict(model=asdict(Config()), teacher=TARGET, data=DATA_SHA, seed=SEED, order=ORDER,
                   steps=STEPS, limit=step, batch=BATCH, torch="2.9.1+cu126")
@@ -32,6 +37,14 @@ def signatures(step, *, wide_control=False, detached=False):
     specs = {f"prefix-{step}": dict(control, mode="prefix", anchors=64)}
     for cap in (64, 512):
         specs[f"overlap-matched-{cap}-{step}"] = dict(common, mode="overlap", anchors=cap)
+    if repeated:
+        base = f"overlap-matched-64-{step}"
+        comparison = {base: specs[base]}
+        for rule in RULES:
+            plan = schedule(selection(range(18618), BATCH*STEPS), rule, SEED)
+            comparison[f"overlap-matched-64-{rule}-{step}"] = dict(
+                specs[base], release=REVISIT, order=digest(plan.order), revisit=plan.signature())
+        return comparison
     if wide_control:
         specs["prefix-matched-512-256"] = dict(control, mode="prefix", anchors=512,
                                                release="d259a58dcc671131beb2ff7dba35a1c60bd4a1b3")
@@ -52,7 +65,8 @@ def training_set(folders, panel, replay):
         raise ValueError("Missing selection or additional validation rows")
     revisions = read(replay/"complete.json")["revisions"]
     step = read(folders[0]/"trained.json")["signature"]["limit"]
-    specs = signatures(step, wide_control=len(folders) in (5, 6), detached=len(folders) == 6)
+    specs = signatures(step, wide_control=len(folders) in (5, 6), detached=len(folders)==6,
+                       repeated=step == STEPS and len(folders)==4)
     if revisions.keys() != specs.keys() or len(folders) != len(specs):
         raise ValueError("Unpaired validation runs")
     by_hash = {digest(sig): name for name, sig in specs.items()}
@@ -63,6 +77,8 @@ def training_set(folders, panel, replay):
         name = by_hash.get(digest(meta["signature"]))
         if not name or name in runs or progress["step"] != step or progress["validated"] != step:
             raise ValueError("Duplicate, changed or unfinished training run")
+        if "revisit" in specs[name]:
+            check_pass(progress, BATCH)
         ck = folder/("fixed-0256.pt" if step == 256 else "last.pt")
         if sha_file(ck) != revisions[name]:
             raise ValueError("The timed weights must match the validation replay")

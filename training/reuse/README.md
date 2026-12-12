@@ -154,3 +154,24 @@ python3 -m training.reuse.history_summary measurements/results/qwen3-draft-reuse
 ```
 
 The last command compares all 30 recorded answers with the full eleven-slot chain. It holds the three prompts in each benchmark together when resampling the ten benchmarks. The paired bootstrap counts Qwen calls. Only the device comparison measures elapsed time.
+
+## Repeated training on the same turns
+
+The nine-pass experiment uses the first 2,048 turns from the 64-start overlap run. Each model starts from seed 42 and sees the same order of turns. We reshuffle those turns at the start of each later pass. Every run uses eight turns per update, 256 updates per pass and the original 2,304-update learning-rate schedule. We keep the short windows at the end of each answer fixed. All three models therefore receive 129,260 starts and 897,637 valid token labels per pass.
+
+- The fixed sampler repeats every position from the first pass.
+- The redraw sampler draws a fresh set of full windows on each later pass. A new draw can include positions from earlier passes.
+- The cycle sampler follows one random permutation of eligible starts. It visits all of them before reusing a full window. Adjacent windows can share token labels, so we measure coverage of starts and tokens separately.
+
+The comparison between fixed and redraw isolates the effect of new starts. The comparison between redraw and cycle measures the effect of delaying repeat starts. The original one-pass fit covers 18,432 distinct turns. Comparing it with a nine-pass fit changes the diversity of the examples and how often we use them.
+
+For the three repeated runs, use training revision `4484310`. In its staged directory, check the coverage from the frozen data and submit each rule once.
+
+```bash
+python -B -m training.reuse.revisit --root "$root"
+for rule in fixed redraw cycle; do
+    sbatch training/reuse/overlap.sbatch 64 matched "$panel" "$rule"
+done
+```
+
+For the final comparison, replay the original 64-start overlap weights and the three new `last.pt` files at update 2,304. Use the same four training directories and the new replay with `--recipe-runs` in the timing command above. The timing code verifies the source revision, data order, supervision counts and validation weights for the repeated runs.
