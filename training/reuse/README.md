@@ -259,3 +259,18 @@ We run all three settings at 15 and 31 nodes with DSpark at depths eleven and fi
 2. Run `sbatch --gres=gpu:1 --constraint='A6000|l40|l40s' training/reuse/controlled.sbatch auto --joint --tree-temperature --count 30` to measure complete requests on one RTX A6000, L40 or L40S.
 
 Report the results of all three settings for each drafter. Pair each change with the unmodified search at the same width and depth. The timed portion includes the division, tree construction, Qwen verification and cache updates.
+
+## How many turns contribute to each update?
+
+The 64-start overlap comparison uses the same 18,432 turns in the same order. We draw each turn's windows using its position in that order. We average the per-turn gradients before clipping and apply AdamW after 8, 64 or 512 turns. The corresponding runs finish at updates 2,304, 288 and 36. All three runs use 1,167,256 starting positions and 8,105,875 labels.
+
+The learning rate follows the number of turns consumed. Every run reaches 0.0004 at turn 512 and finishes at 0.00004. A batch of 512 reaches the peak on its first update. Changing the batch size also changes the number of times AdamW updates its moments and clips the gradient. The experiment measures that combined effect at a fixed amount of training data. The DSpark configuration uses 512 examples per update and ten passes over a larger collection.
+
+Use the original 64-start overlap run for the eight-turn reference. The two additional training runs use revision `711f5f847f719dd994b5150bfc7f40fccaa9ef6c`. Set `panel` to the pinned feature directory.
+
+```bash
+sbatch training/reuse/overlap.sbatch --batch 64 "$panel"
+sbatch training/reuse/overlap.sbatch --batch 512 "$panel"
+```
+
+With all three runs complete, replay their `last.pt` files together with `--trace-ranks` on the same panel. Use the three training directories and this replay with the `--recipe-runs` command. The timing script checks the training inputs, label counts, final updates and weight hashes. For these runs it records the common number of turns and each model's update count. The 256-turn evaluation falls inside the first 512-turn batch. The shared comparisons use completed batches only.

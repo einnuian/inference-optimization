@@ -16,6 +16,7 @@ from .supervision import selection
 from .train import BATCH, DATA_SHA, SEED, STEPS
 
 ORDER = ORIGINAL
+ACCUMULATION = "711f5f847f719dd994b5150bfc7f40fccaa9ef6c"
 DEPTH = "450fa670914661481cd4e89725cf19d370439cc5"
 REVISIT = "44843100399887226bbdbc1c767225042540bcf4"
 PILOT = "fe87a3d5e11bd112d54303201dcc4ac45e433f57"
@@ -57,6 +58,18 @@ def signatures(step, *, wide_control=False, detached=False, repeated=False):
     return specs
 
 
+def batch_signatures():
+    """Compare the original eight-turn run with the two accumulation runs."""
+    from .accumulation import BATCHES, signature
+    key = "overlap-matched-64-2304"
+    ref = signatures(STEPS)[key]
+    out = {key: ref}
+    for b in BATCHES:
+        spec = dict(ref, release=ACCUMULATION, **signature(b))
+        out[f"overlap-matched-64-b{b}-{spec['steps']}"] = spec
+    return out
+
+
 def depth_signatures(plan):
     """Only vary depth after selecting a final two-layer recipe."""
     from .capacity import key_for, winner
@@ -96,7 +109,11 @@ def training_set(folders, panel, replay, *, selection_replay=None):
         raise ValueError("Missing selection or additional validation rows")
     revisions = read(replay/"complete.json")["revisions"]
     step = read(folders[0]/"trained.json")["signature"]["limit"]
-    if selection_replay is not None:
+    by_turn = selection_replay is None and revisions.keys() == batch_signatures().keys()
+    if by_turn:
+        specs = batch_signatures()
+        step = None
+    elif selection_replay is not None:
         if step != STEPS or len(folders) != 2:
             raise ValueError("Match the two final depth checkpoints")
         specs = depth_pair(panel, selection_replay, rows, revisions)
@@ -111,18 +128,26 @@ def training_set(folders, panel, replay, *, selection_replay=None):
         meta = read(folder/"trained.json")
         progress = meta["progress"]
         name = by_hash.get(digest(meta["signature"]))
-        if not name or name in runs or progress["step"] != step or progress["validated"] != step:
+        limit = meta["signature"]["limit"]
+        if not name or name in runs or progress["step"] != limit or progress["validated"] != limit:
             raise ValueError("Duplicate, changed or unfinished training run")
         if selection_replay is not None:
             from .capacity import check_progress
             check_progress(next(iter(specs)), progress)
+        if by_turn:
+            if "update_by" in specs[name]:
+                from .accumulation import check_counts
+                check_counts(specs[name], progress)
+            else:
+                from .capacity import check_progress
+                check_progress(name, progress)
         if "revisit" in specs[name]:
             check_pass(progress, BATCH)
         ck = folder/("fixed-0256.pt" if step == 256 else "last.pt")
         if sha_file(ck) != revisions[name]:
             raise ValueError("The timed weights must match the validation replay")
         runs[name] = ck, revisions[name], meta
-    if selection_replay is not None:
+    if selection_replay is not None or by_turn:
         totals = {run[2]["progress"]["tokens"] for run in runs.values()}
         if len(totals) != 1 or min(totals) <= 0:
             raise ValueError("Training runs consumed different numbers of tokens")

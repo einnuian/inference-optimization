@@ -245,7 +245,13 @@ def benchmark(args):
         step, runs = training_set(args.recipe_runs, args.recipe_panel, args.final_replay,
                                   selection_replay=args.capacity_replay)
         groups.extend((name, POLICIES) for name in runs)
-        identity.update(fixed_update=step, validation_replay=sha_file(args.final_replay/"complete.json"),
+        if step is None:
+            from .accumulation import TURNS
+            identity.update(fixed_turns=TURNS, updates_by_model={
+                key: run[2]["progress"]["step"] for key, run in runs.items()})
+        else:
+            identity["fixed_update"] = step
+        identity.update(validation_replay=sha_file(args.final_replay/"complete.json"),
                         training_sources={key: run[2]["signature"] for key, run in runs.items()})
     elif args.matched_extra or args.final_replay:
         from .matched import fixed_runs

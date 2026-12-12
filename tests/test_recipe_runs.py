@@ -84,6 +84,55 @@ class TestRecipeRuns(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         training_set(paths, panel, replay)
 
+    def test_different_update_counts_require_identical_turns_labels_and_replayed_weights(self):
+        from training.reuse.recipe_runs import batch_signatures
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            panel, replay = root/"panel", root/"replay"
+            panel.mkdir()
+            replay.mkdir()
+            rows = [row(i, i, panel="selection" if i < 128 else "additional") for i in range(384)]
+            ref = write(panel, rows)
+            with patch("training.reuse.recipe_runs.FEATURES", ref), \
+                    patch("training.reuse.accumulation.FEATURES", ref):
+                specs = batch_signatures()
+                for item in rows:
+                    item["models"] = dict.fromkeys(specs, item["models"]["new"])
+                write(replay, rows, ref)
+                info = replay/"complete.json"
+                data = json.loads(info.read_text())
+                paths = []
+                for name, sig in specs.items():
+                    here = root/name
+                    paths.append(here)
+                    here.mkdir()
+                    step = sig["steps"]
+                    progress = dict(step=step, validated=step, tokens=21000000, rows=8105875, anchors=1167256)
+                    meta = dict(signature=sig, progress=progress)
+                    (here/"trained.json").write_text(json.dumps(meta))
+                    (here/"last.pt").write_text(name)
+                    data["revisions"][name] = sha_file(here/"last.pt")
+                info.write_text(json.dumps(data))
+                for order in [paths, paths[::-1]]:
+                    common_step, runs = training_set(order, panel, replay)
+                    self.assertIsNone(common_step)
+                    self.assertEqual([m["progress"]["step"] for _, _, m in runs.values()], [2304,288,36])
+                for folder in paths:
+                    receipt = folder/"trained.json"
+                    saved = receipt.read_text()
+                    for field in ("anchors","rows","tokens","step","validated"):
+                        bad = json.loads(saved)
+                        bad["progress"][field] -= 1
+                        receipt.write_text(json.dumps(bad))
+                        with self.assertRaises(ValueError, msg=field):
+                            training_set(paths, panel, replay)
+                    receipt.write_text(saved)
+                with self.assertRaises(ValueError):
+                    training_set(paths[:-1], panel, replay)
+                (paths[1]/"last.pt").write_text("different")
+                with self.assertRaises(ValueError):
+                    training_set(paths, panel, replay)
+
     def test_confidence_control_requires_the_five_training_arms(self):
         for step, extra in ((2304, True), (2304, False), (256, False)):
             with self.assertRaises(ValueError):
