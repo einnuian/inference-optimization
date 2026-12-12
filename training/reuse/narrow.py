@@ -26,11 +26,11 @@ def winner(scores, ids):
 
 
 class Readout:
-    """A prepacked training vocabulary and up to 1,024 per-request rows."""
+    """A prepacked training vocabulary and bounded per-request token IDs."""
 
     def __init__(self, head, order, k, mode, transition=None):
         if (
-            mode not in ("fixed", "context", "verified")
+            mode not in ("fixed", "context", "verified", "longer", "rejected")
             or not 16 <= k <= len(order)
             or order.device.type != "cpu"
             or order.ndim != 1
@@ -58,7 +58,9 @@ class Readout:
                 raise ValueError("Require DSpark's first-order correction")
             self.shift = transition.markov_w2.weight.index_select(0, self.core).contiguous()
             self.bytes += self.shift.numel() * self.shift.element_size()
-        extra = 0 if mode == "fixed" else CONTEXT + (16 * WINDOW if mode == "verified" else 0)
+        self.history = 0 if mode in ("fixed", "context") else WINDOW + 16 * (mode == "longer")
+        self.boundary = CONTEXT + 16 * self.history
+        extra = 0 if mode == "fixed" else self.boundary + 16 * 16 * (mode == "rejected")
         self.extra = self.core.new_full((extra,), self.pad)
         self.offset = torch.arange(extra, device=head.device)
         self.first = self.core.new_full((len(head),), extra)
@@ -69,17 +71,28 @@ class Readout:
         """Only the final, already computed prefill row enters the request."""
         if self.mode != "fixed":
             self.extra.fill_(self.pad)
-        if self.mode == "verified":
+        if self.history:
             self.accept(logits[0, -1:])
 
-    def accept(self, rows):
-        if self.mode != "verified":
+    def accept(self, rows, discarded=None):
+        """Use only the preceding verification. Never copy discarded K/V or features."""
+        if not self.history:
             return
         if rows.ndim != 2 or not 1 <= len(rows) <= WINDOW or rows.size(1) != len(self.head):
             raise ValueError("Expected one row for each committed input")
-        right = self.extra[CONTEXT:].view(WINDOW, 16)
+        if self.mode == "rejected":
+            fork = self.extra[self.boundary:].view(16, 16)
+            if discarded is not None and (
+                discarded.ndim != 2 or len(rows) + len(discarded) > 16
+                or discarded.size(1) != len(self.head)
+            ):
+                raise ValueError("Expected the unused suffix of one verification")
+            fork.fill_(self.pad)
+            if discarded is not None and len(discarded):
+                fork[:len(discarded)].copy_(discarded.topk(16, dim=-1, sorted=False).indices)
+        right = self.extra[CONTEXT:self.boundary].view(self.history, 16)
         selected = rows.topk(16, dim=-1, sorted=False).indices
-        if len(rows) < WINDOW:
+        if len(rows) < self.history:
             right[: -len(rows)].copy_(right[len(rows) :].clone())
         right[-len(rows) :].copy_(selected)
 
@@ -182,3 +195,19 @@ def variants(key):
             if cap == 8192:
                 out[f"graph-tree-vocab-{mode}-{cap}-segments"] = (tree, cap, mode)
     return out
+
+
+def history_variants(key):
+    """Hold capacity fixed across the last-48 and last-32 plus fork comparisons."""
+    if key not in ("dspark", "dspine"):
+        return {}
+    control = "graph-11" if key == "dspark" else "graph-15"
+    return {
+        f"graph-vocab-{mode}-{cap}": (control, cap, mode)
+        for cap in (8192, 32768)
+        for mode in ("fixed", "verified", "longer", "rejected")
+    }
+
+
+def projection(key, policy):
+    return (variants(key) | history_variants(key))[policy]

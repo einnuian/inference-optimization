@@ -9,7 +9,7 @@ import torch
 from .artifacts import resolve, snapshot, source, target_model
 from .decode import generate
 from .graphdraft import prepare
-from .joint import check_adapters, check_projections, search_groups, vocabulary_groups
+from .joint import check_adapters, check_projections, history_groups, search_groups, vocabulary_groups
 from .narrow import training_ids
 from .pilot import load_model, replay
 from .rivals import load_rival
@@ -27,7 +27,9 @@ class CPUVerifier(TreeQwen):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--search", action="store_true")
+    group_args = parser.add_mutually_exclusive_group()
+    group_args.add_argument("--search", action="store_true")
+    group_args.add_argument("--history", action="store_true")
     args = parser.parse_args()
     root = args.root
     source(root)
@@ -38,7 +40,7 @@ def main():
         qwen.vocabulary_order = training_ids(root)
     prompt = torch.tensor([[17, 10, 17, 28, 19, 10, 19, 28]])
     answer, _ = generate(qwen, prompt, None, 14, set())
-    group = search_groups if args.search else vocabulary_groups
+    group = search_groups if args.search else history_groups if args.history else vocabulary_groups
     for key, policies in group():
         if key not in ("dspark", "dspine"):
             continue

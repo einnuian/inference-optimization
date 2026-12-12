@@ -92,6 +92,10 @@ def require_ordered_verifier(args):
         if (not args.recipe_runs or not args.recipe_panel or not args.final_replay or not args.mtp
                 or args.compact or args.equal_weight or args.matched_extra):
             raise ValueError("Supply the paired training runs, reference panel and replay for --mtp")
+    if getattr(args, "history", False):
+        if getattr(args, "vocabulary", False):
+            raise ValueError("Run the request history control separately")
+        args.vocabulary = True
     if getattr(args, "search_sweep", False):
         if not args.joint or args.depth_sweep or args.node_sweep or args.vocabulary or args.mtp:
             raise ValueError("Use a separate interleaved search comparison")
@@ -206,9 +210,9 @@ def benchmark(args):
             identity["search_study"] = True
         if args.vocabulary:
             import time
-            from .joint import vocabulary_groups
+            from .joint import history_groups, vocabulary_groups
             from .narrow import training_ids, ORDER_SHA
-            groups = vocabulary_groups()
+            groups = history_groups() if args.history else vocabulary_groups()
             start = time.perf_counter()
             vocab = training_ids(args.root)
             identity.update(vocabulary=ORDER_SHA, ranking_seconds=time.perf_counter()-start)
@@ -411,6 +415,7 @@ def main():
     ap.add_argument("--depth-sweep", action="store_true")
     ap.add_argument("--search-sweep", action="store_true")
     ap.add_argument("--vocabulary", action="store_true")
+    ap.add_argument("--history", action="store_true")
     ap.add_argument("--segments", action="store_true")
     ap.add_argument("--ordered", action="store_true")
     ap.add_argument("--check-order", action="store_true")

@@ -71,14 +71,25 @@ def vocabulary_groups():
     ]
 
 
+def history_groups():
+    from .narrow import history_variants
+    return [
+        ("target", ("hf", "graph", "serial", "block-control")),
+        ("dspark", ("graph-7", "graph-11", *history_variants("dspark"))),
+        ("dflash-author", ("graph-15",)),
+        ("xpress", ("graph-512", "graph-full")),
+        ("dspine", ("graph-15", *history_variants("dspine"))),
+    ]
+
+
 def check_projections(methods, warm):
     """Confirm valid global token IDs and reset every private buffer before timing."""
-    from .narrow import variants
+    from .narrow import projection
     results = []
     for (key, policy), (target, draft) in methods.items():
         if "vocab-" not in policy:
             continue
-        control, cap, rule = variants(key)[policy]
+        control, cap, rule = projection(key, policy)
         baseline_target, baseline = methods[key, control]
         if baseline_target is not target or baseline.model is not draft.model:
             raise ValueError("Projection test changed the model")

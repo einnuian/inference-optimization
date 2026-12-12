@@ -194,7 +194,7 @@ class GraphDraft(ParallelDraft):
 
     def update(self, output, block, proposal, target_ids, n, committed):
         if self.short is not None:
-            self.short.accept(output.logits[0, :n])
+            self.short.accept(output.logits[0, :n], output.logits[0, n:])
         self.collect(output, n)
 
 
@@ -214,8 +214,8 @@ def prepare(weights, key, policies, target, *, capture=True):
         else:
             cls = GraphTree if p.startswith("graph-tree-") else GraphDraft
             if "vocab-" in p:
-                from .narrow import Readout, variants
-                control, cap, rule = variants(key)[p]
+                from .narrow import Readout, projection
+                control, cap, rule = projection(key, p)
                 g = cls(weights, key, control, target, target.capacity)
                 head = g.model.lm_head if key == "dspark" else g.head
                 markov = g.model.markov_head if key == "dspark" else None
