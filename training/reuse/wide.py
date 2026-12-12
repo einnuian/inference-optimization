@@ -81,7 +81,14 @@ def indexed(model, base, anchor, k=64):
     head = model.markov_head
     if head.markov_head_type != "vanilla" or not 1 <= k <= base.size(-1):
         raise ValueError("Requires a vanilla first-order head and valid candidate count")
-    choices = base.topk(k, dim=-1, sorted=False).indices.sort(dim=-1).values
+    choices = base.topk(k, dim=-1, sorted=False).indices
+    return restricted(head, base, anchor, choices)
+
+
+def restricted(head, base, anchor, choices):
+    """Score each pair on the candidate grids using the unmodified base logits."""
+    choices = choices.sort(dim=-1).values
+    k = choices.size(-1)
     unary = base.gather(-1, choices)
     prev = torch.cat((anchor[:, None, None].expand(-1, 1, k), choices[:, :-1]), dim=1)
     v = head.markov_w2.weight.index_select(0, choices.reshape(-1)).view(*choices.shape, -1)
