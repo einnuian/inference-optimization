@@ -1,4 +1,4 @@
-"""Form a conditional transition grid from a seven-token Markov drafter.
+"""Form a conditional transition grid from a first-order Markov drafter.
 
 The parallel shortlist uses one provisional predecessor per position. The
 recursive control builds a list around each full-vocabulary greedy step.
@@ -83,7 +83,7 @@ def propose(head, base, anchor, mode, k=16):
 class MarkovTree:
     """Shared by the released DSpark checkpoint and the compact drafter."""
     def __init__(self, mode, rows=15):
-        if mode not in ("recursive", "parallel") or rows not in (7, 15):
+        if mode not in ("recursive", "parallel") or rows not in (7, 15, 31):
             raise ValueError(mode)
         self.mode, self.tree, self.rows = mode, None, rows
 
@@ -96,3 +96,11 @@ class MarkovTree:
 MTP_TREES = {"graph-tree-recursive-7-segments": ("recursive", 7),
              "graph-tree-recursive-15-segments": ("recursive", 15),
              "graph-tree-parallel-15-segments": ("parallel", 15)}
+
+# The input depth is the number of draft queries. Width counts the submitted
+# tree nodes and excludes the anchor in the same way as the serial controls.
+EXTENDED_TREES = {
+    f"graph-tree-d{depth}-w{width}-segments": ("recursive", width, depth)
+    for depth in (7, 11, 15) for width in (15, 31)
+}
+TREE_SHAPES = {**{k: (*value, 7) for k, value in MTP_TREES.items()}, **EXTENDED_TREES}

@@ -6,7 +6,7 @@ import torch
 
 from .artifacts import digest
 from .graphdraft import prepare
-from .mtp_tree import MTP_TREES
+from .mtp_tree import EXTENDED_TREES, MTP_TREES, TREE_SHAPES
 from .pilot import append, make, run_one
 
 
@@ -34,13 +34,25 @@ def mtp_groups():
     ]
 
 
+def depth_groups():
+    return [
+        ("target", ("hf", "graph", "serial", "block-control")),
+        ("dspark", ("graph-7", "graph-11", "graph-15", *EXTENDED_TREES)),
+        ("dflash-author", ("graph-15",)),
+        ("dflash-deepspec", ("graph-7",)),
+        ("xpress", ("graph-512", "graph-full")),
+        ("dspine", ("graph-15", "graph-tree-double-segments", "graph-tree-branch31-segments")),
+    ]
+
+
 def check_adapters(methods, warm):
     """Test the dense, recursive and provisional heads on the same real prefill."""
     checks = []
     for (key, policy), (target, draft) in methods.items():
-        if policy not in MTP_TREES:
+        if policy not in TREE_SHAPES:
             continue
-        model, control = methods[key, "graph-7"]
+        mode, width, depth = TREE_SHAPES[policy]
+        model, control = methods[key, f"graph-{depth}"]
         if model is not target or control.model is not draft.model:
             raise ValueError("The chain and tree use different weights")
         for j, (_, prompt) in enumerate(warm):
@@ -58,11 +70,12 @@ def check_adapters(methods, warm):
                     or not (grid.candidates.diff(dim=-1) > 0).all()):
                 raise ValueError("Invalid transition table or tree packing")
             control_ids = grid.chain()
-            mode, width = MTP_TREES[policy]
+            if control_ids.shape != (1, depth) or baseline.ids.shape != (1, depth):
+                raise ValueError("Chain depth differs from the registered comparison")
             same = int((control_ids == baseline.ids).sum())
-            if (mode == "recursive" and same != 7) or block.ids.size(1) != width:
+            if (mode == "recursive" and same != depth) or block.ids.size(1) != width:
                 raise ValueError(f"Changed recursive chain or verification width: {key} {policy}")
-            checks.append(dict(key=key, policy=policy, warm=j, matched=same, total=7))
+            checks.append(dict(key=key, policy=policy, warm=j, matched=same, total=depth))
     return checks
 
 

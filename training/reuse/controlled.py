@@ -88,6 +88,10 @@ def compare_methods(folder, methods):
 
 def require_ordered_verifier(args):
     """All comparisons of block widths use the tested, row-invariant operations."""
+    if getattr(args, "depth_sweep", False):
+        if args.mtp or args.node_sweep or not args.joint:
+            raise ValueError("Compare depth and width in a separate interleaved run")
+        args.segments = True
     if getattr(args, "node_sweep", False):
         if args.mtp or not args.joint:
             raise ValueError("The verification width sweep needs its own interleaved run")
@@ -180,6 +184,10 @@ def benchmark(args):
             groups = mtp_groups()
         if args.node_sweep:
             groups = node_groups()
+        if args.depth_sweep:
+            from .joint import depth_groups
+            groups = depth_groups()
+        identity["depth_study"] = args.depth_sweep
         identity["node_study"] = args.node_sweep
         identity["segment_study"] = args.segments
         identity["mtp_study"] = args.mtp
@@ -224,7 +232,7 @@ def benchmark(args):
         controlled.capture_tree()
         if args.segments:
             controlled.capture_tree(shared=True)
-            if args.node_sweep:
+            if args.node_sweep or args.depth_sweep:
                 controlled.capture_tree(k=31, shared=True)
             if args.mtp:
                 controlled.capture_tree(k=7, shared=True)
@@ -243,6 +251,8 @@ def benchmark(args):
         diagnosis["branches"] = [routed_model_check(controlled, x) for _, x in warm]
         if args.segments:
             diagnosis["shared"] = [routed_model_check(controlled, x, shared=True) for _, x in warm]
+            if args.node_sweep or args.depth_sweep:
+                diagnosis["long"] = [routed_model_check(controlled, x, shared=True, rows=32) for _, x in warm]
             if args.node_sweep:
                 from .best import audit
                 from .best_kernel import from_logp
@@ -253,7 +263,6 @@ def benchmark(args):
                 logp = sample.log_softmax(-1)
                 for k in (15, 31):
                     audit(from_logp(logp, k), logp)
-                diagnosis["long"] = [routed_model_check(controlled, x, shared=True, rows=32) for _, x in warm]
                 diagnosis["profile"] = profile(controlled, warm[0][1])
             if args.mtp:
                 diagnosis["short"] = [routed_model_check(controlled, x, shared=True, rows=8) for _, x in warm]
@@ -361,6 +370,7 @@ def main():
     study.add_argument("--joint", action="store_true")
     ap.add_argument("--mtp", action="store_true")
     ap.add_argument("--node-sweep", action="store_true")
+    ap.add_argument("--depth-sweep", action="store_true")
     ap.add_argument("--segments", action="store_true")
     ap.add_argument("--ordered", action="store_true")
     ap.add_argument("--check-order", action="store_true")

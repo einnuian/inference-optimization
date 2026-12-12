@@ -10,7 +10,7 @@ import torch
 
 from .decode import Block, ParallelDraft, decode_head
 from .extension import visibility
-from .mtp_tree import MarkovTree, MTP_TREES
+from .mtp_tree import MarkovTree, MTP_TREES, TREE_SHAPES
 from .static import attention, rotate
 from .tree import MODES, Proposal, TreeDraft
 
@@ -31,8 +31,8 @@ def layout(pos, cursor, count, capacity, pattern):
 
 
 def pattern_for(key, policy, device):
-    if key == "dspark" and policy in MTP_TREES:
-        return visibility(7, "stair", device)
+    if key == "dspark" and policy in TREE_SHAPES:
+        return visibility(TREE_SHAPES[policy][2], "stair", device)
     if key in DEEP and policy in ("graph-7", "graph-11", "graph-15", "graph-open"):
         width = 15 if policy == "graph-open" else int(policy.split("-")[-1])
         return visibility(width, "open" if policy == "graph-open" else "stair", device)
@@ -55,8 +55,9 @@ class GraphDraft(ParallelDraft):
                 self.refiner = Proposal(self.refiner, policy.removeprefix("graph-").removesuffix("-shared"))
         else:
             model = weights
-        if key == "dspark" and policy in MTP_TREES:
-            self.refiner = MarkovTree(*MTP_TREES[policy])
+        if key == "dspark" and policy in TREE_SHAPES:
+            mode, width, _ = TREE_SHAPES[policy]
+            self.refiner = MarkovTree(mode, width)
         sample = model.fc.weight
         self.key, self.capacity = key, capacity
         self.pattern = pattern_for(key, policy, sample.device)
@@ -121,7 +122,7 @@ class GraphDraft(ParallelDraft):
         h = m.norm(x)
         if self.key in DEEP:
             base = m.compute_logits(h)
-            if self.policy in MTP_TREES:
+            if self.policy in TREE_SHAPES:
                 return self.refiner.select(m.markov_head, base, self.noise[:, 0])
             return decode_head(m, base, self.noise[:, 0])
         if self.key == "dspine":
