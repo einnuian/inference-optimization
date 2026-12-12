@@ -210,6 +210,15 @@ def read_compact(path, *, receipt=None):
             raise ValueError("Require final validated weights for an optimizer checkpoint")
     else:
         step = payload["best"]["step"]
+    if "update_by" in spec or spec.get("batch", 8) != 8:
+        from . import accumulation
+        from .train import MILESTONES
+        accumulation.verify(spec)
+        if step not in accumulation.schedule(spec["batch"], MILESTONES)[1]:
+            raise ValueError("Invalid validation checkpoint for this batch")
+        if "progress" in payload:
+            accumulation.check_counts(spec, payload["progress"])
+        name += f"-b{spec['batch']}"
     name += "-" + str(step)
     return name, model.bfloat16().eval().requires_grad_(False), sha_file(path)
 

@@ -20,6 +20,7 @@ from ..candidate_retention import sha_file, sync_dir, write_json
 from ..native_export_contract import TARGET
 from ..regenerated_rows import RegeneratedRows
 from ..refresh_warmup import sample_cuts
+from . import accumulation
 from .artifacts import device_info, digest, panel, read, snapshot, target_model
 from .compact import Compact, CompactDraft, Config
 from .overlap import OverlapDraft, backward_turn, sample_positions
@@ -30,7 +31,7 @@ from .supervision import distill, selection, validation_cut
 
 DATA_SHA = "396851d9209466a7e29e0ec9f8109e77cb5c21bdd7d6ea41a91f280dc9a0988e"
 SEED = 42
-BATCH = 8
+BATCH = accumulation.REFERENCE
 ANCHORS = 64
 STEPS = 2304
 MILESTONES = (0, 32, 128, 256, 512, 1024, 1536, 2048, STEPS)
@@ -151,6 +152,10 @@ def train(args, target, train, valid, identity, *, intervention=None):
     repeat = getattr(args, "revisit", None)
     visits = schedule(order, repeat, SEED) if repeat else None
     milestones = set(MILESTONES)
+    batch = getattr(args, "turns_per_update", BATCH)
+    scale = 1
+    if batch != BATCH:
+        scale, milestones = accumulation.schedule(batch, milestones)
     if visits:
         order = visits.order
         milestones.update(p*TURNS//BATCH for p in range(1, PASSES+1))
@@ -164,6 +169,9 @@ def train(args, target, train, valid, identity, *, intervention=None):
             raise ValueError("Use the original order for matched new runs")
         sig.update(anchors=args.anchors, sampler=args.sampler, selection=FEATURES,
                    gpu="cpu" if pilot else "A6000|l40|l40s", chunk=args.chunk)
+        if batch != BATCH:
+            sig.update(accumulation.signature(batch))
+            accumulation.verify(sig)
         panel_rows = selection_panel(args.features, valid, device)
     if intervention is not None:
         if intervention != train.provenance or not (args.out/"last.pt").is_file():
@@ -197,8 +205,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
                         # Publish the new candidate before replacing the resume pointer.
                         atomic_save(candidate(folder, progress["best"]), dict(
                             signature=sig, model=model.state_dict(), best=progress["best"]))
-                    if rollout and step in (256, 1024, 2048):
-                        # Preserve equal-update weights even if the selected step changes.
+                    if rollout and step * scale in (256, 1024, 2048):
+                        # Preserve the weights at 2,048, 8,192 and 16,384 consumed turns.
                         fixed = folder / f"fixed-{step:04d}.pt"
                         atomic_save(fixed, dict(signature=sig, model=model.state_dict(),
                                     best=dict(step=step, score=score, metrics=metrics)))
@@ -211,16 +219,16 @@ def train(args, target, train, valid, identity, *, intervention=None):
                 raise SystemExit(75)
             if step == args.limit:
                 break
-            if step and step % (32 if rollout else 128) == 0 and step not in milestones:
+            if step and (step*scale) % (32 if rollout else 128) == 0 and step not in milestones:
                 persist(folder / "last.pt", sig, progress, model, opt)
             model.train()
-            lr = learning_rate(step+1)
+            lr = learning_rate((step+1)*scale)
             opt.param_groups[0]["lr"] = lr
             opt.zero_grad(set_to_none=True)
             stats = []
             tokens = anchors = 0
             begin = time.perf_counter()
-            for cursor in range(step*BATCH, (step+1)*BATCH):
+            for cursor in range(step*batch, (step+1)*batch):
                 if STOP:
                     break
                 row = train[order[cursor]]
@@ -228,7 +236,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
                     length = len(row["completion_ids"])
                     cuts = (visits.cuts(cursor, length) if visits else
                             sample_positions(length, args.anchors, SEED, cursor, args.sampler))
-                    summary = backward_turn(model, target, row, cuts, BATCH, args.chunk,
+                    summary = backward_turn(model, target, row, cuts, batch, args.chunk,
                                             separate=args.mode == "detached")
                     anchors += len(cuts)
                 else:
@@ -237,7 +245,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
                     cuts = sample_cuts(len(row["completion_ids"]), cap, SEED, cursor)
                     with torch.autocast(device, dtype=torch.bfloat16):
                         loss, summary = distill(model, target, row, cuts, args.mode)
-                    (loss / BATCH).backward()
+                    (loss / batch).backward()
                 tokens += len(row["prompt_ids"]) + len(row["completion_ids"])
                 stats.append(summary)
             if STOP:  # No update occurred. Resume from the start of the interrupted batch.
@@ -245,13 +253,13 @@ def train(args, target, train, valid, identity, *, intervention=None):
             norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
             v = torch.stack(stats).sum(0)
             if overlap:
-                v[:5] /= BATCH
+                v[:5] /= batch
                 loss, ce, l1, bce, error, rows, mass = v.tolist()
                 metrics = dict(loss=loss, ce=ce, l1=l1, confidence_bce=bce, overlap_mae=error,
                                supervised=int(rows), weight=mass, anchors=anchors)
                 progress["anchors"] = progress.get("anchors", 0) + anchors
             else:
-                v[:2] /= BATCH
+                v[:2] /= batch
                 metrics = describe(v)
             if not math.isfinite(metrics["loss"]):
                 raise FloatingPointError("Nonfinite training loss")
@@ -263,9 +271,12 @@ def train(args, target, train, valid, identity, *, intervention=None):
                             tokens=progress["tokens"] + tokens)
             record = dict(step=step+1, train=metrics, lr=lr, norm=float(norm), tokens=tokens,
                           seconds=elapsed, max_bytes=None if pilot else torch.cuda.max_memory_allocated())
+            record["turns"] = (step+1)*batch
             append(log, record)
-            if step < 2 or (step+1) % 32 == 0:
+            if step < 2 or ((step+1)*scale) % 32 == 0:
                 print("UPDATE", record, flush=True)
+    if batch != BATCH:
+        accumulation.check_counts(sig, progress)
     if depth is not None:
         from .capacity import check_progress
         check_progress(depth["parent"], progress)
@@ -309,6 +320,10 @@ def evaluate(folder, target, model, path, identity):
 
 
 def validate_recipe(args):
+    if getattr(args, "turns_per_update", BATCH) != BATCH:
+        return accumulation.validate(args)
+    if args.limit not in (256, STEPS):
+        raise ValueError("Use the original update limit for batches of eight")
     if getattr(args, "capacity", None) is not None:
         from .capacity import OPTIONS, winner
         if (args.gpu == "cpu" or not args.features or args.limit != STEPS or args.chunk != 64
@@ -347,7 +362,8 @@ def entry():
     parser.add_argument("--sampler", choices=("matched", "assistant"), default="matched")
     parser.add_argument("--features", type=Path)
     parser.add_argument("--revisit", choices=RULES)
-    parser.add_argument("--limit", type=int, choices=(256, STEPS), required=True)
+    parser.add_argument("--turns-per-update", type=int, choices=(BATCH, *accumulation.BATCHES), default=BATCH)
+    parser.add_argument("--limit", type=int, required=True)
     args = parser.parse_args()
     try:
         if args.mode == "capacity":

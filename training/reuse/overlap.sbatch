@@ -15,7 +15,16 @@
 set -euo pipefail
 umask 077
 root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
-if [[ ${1:-} == --capacity ]]; then
+limit=2304
+revisit=""
+if [[ ${1:-} == --batch ]]; then
+    if (( $# != 3 )); then echo "Pass --batch, turns per update and panel folder" >&2; exit 2; fi
+    case "$2" in 64|512) ;; *) exit 2 ;; esac
+    limit=$((18432 / $2))
+    features=$3
+    label="overlap-matched-64-b$2"
+    args=(--mode overlap --turns-per-update "$2" --anchors 64 --sampler matched)
+elif [[ ${1:-} == --capacity ]]; then
     if (( $# != 3 )); then echo "Pass --capacity, panel folder and selection replay" >&2; exit 2; fi
     features=$2
     replay=$3
@@ -63,4 +72,4 @@ elif [[ -n "$revisit" ]]; then
 fi
 PYTHONPATH=".:tests" "$python" -B -u tests/check_overlap_reference.py --root "$root" --device cuda
 exec "$python" -B -u -m training.reuse.train --root "$root" --gpu "$gpu" --out "$out" \
-    --features "$features" --limit 2304 "${args[@]}"
+    --features "$features" --limit "$limit" "${args[@]}"
