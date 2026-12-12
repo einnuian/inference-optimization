@@ -57,7 +57,9 @@ def main():
     prompt = torch.tensor([[17, 10, 17, 28, 19, 10, 19, 28]])
     gold, _ = generate(net, prompt, None, 6, set())
     net.latency = [1+.025*i for i in range(16)]  # synthetic curve for exercising the control
-    for key, policies in (("peagle", ("fresh", "causal-15")), ("dspark", LENGTHS)):
+    for key, policies in (("peagle", ("fresh", "causal-15")),
+                          ("dflash-deepspec", ("fresh", "open-15-full", "stair-15-full")),
+                          ("dspark", LENGTHS)):
         ckpt, rev = resolve(root, key)
         if key == "peagle":
             model = load_peagle(ckpt, "cpu")

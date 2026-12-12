@@ -105,7 +105,8 @@ class WideDraft(ParallelDraft):
             raise ValueError(policy)
         if mode == "last" and (self.width == CORE or method != "full"):
             raise ValueError("The final-score control needs extra slots and a full head")
-        if method not in ("full", "index", "half", "schedule", "union") or model.markov_head is None:
+        if (method not in ("full", "index", "half", "schedule", "union")
+                or (method != "full" and model.markov_head is None)):
             raise ValueError(policy)
         self.allow_empty = method in ("half", "schedule")
         if method == "schedule" and (latency is None or len(latency) <= self.width):

@@ -101,7 +101,9 @@ def benchmark(args):
     groups = [
         ("target", ("hf", "graph", "serial", "block-control")),
         ("dspark", ("fresh", "supported", "agreement", "repair")),
-        ("dflash-deepspec", ("fresh",)), ("eagle3", ("fresh",))]
+        ("dflash-deepspec", (("fresh", "open-15-full", "stair-15-full")
+                              if args.lengths else ("fresh",))),
+        ("eagle3", ("fresh",))]
     if args.wide or args.lengths:
         from .wide import WIDE, LENGTHS
         groups[1] = ("dspark", LENGTHS if args.lengths else WIDE)
@@ -112,6 +114,10 @@ def benchmark(args):
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
     if args.compact:
         groups.append(("compact", ("fresh", "supported", "repair")))
+    if args.equal_weight:
+        if not args.compact:
+            raise ValueError("The paired control also requires the prefix-trained checkpoint")
+        groups.append(("compact-uniform", ("fresh",)))
     identity.update(groups=groups, scope="development", mode="greedy-bf16-static",
                     count=args.count, cap=args.cap, repeats=args.repeats, panel=PANEL_SHA)
     write_json(folder / "identity.json", identity)
@@ -138,11 +144,17 @@ def benchmark(args):
                                           (controlled, ["serial", "block-control"])]:
                     time_group(args, decoder, key, controls, cases, warm, eos, timed, checks, None)
                 continue
-            if key == "compact":
+            if key in {"compact", "compact-uniform"}:
                 from .compact import Compact
                 from .train import DATA_SHA
-                meta = read(args.compact / "trained.json")
-                ck = args.compact / "selected.pt"
+                directory = args.compact if key == "compact" else args.equal_weight
+                meta = read(directory / "trained.json")
+                ck = directory / "selected.pt"
+                if args.equal_weight:
+                    expected = "prefix" if key == "compact" else "uniform"
+                    if (meta["signature"]["mode"] != expected
+                            or meta["progress"]["step"] != 2304):
+                        raise ValueError("Expected a complete matched training run")
                 if meta["selected_sha256"] != sha_file(ck):
                     raise ValueError("Selected checkpoint changed")
                 weights[key] = meta["selected_sha256"]
@@ -189,6 +201,7 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--gpu", required=True, choices=["A6000", "L40S", "L40"])
     ap.add_argument("--compact", type=Path)
+    ap.add_argument("--equal-weight", type=Path)
     study = ap.add_mutually_exclusive_group()
     study.add_argument("--wide", action="store_true")
     study.add_argument("--lengths", action="store_true")
