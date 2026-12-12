@@ -10,6 +10,9 @@ Each A6000 file contains timing and verification counts for one GPU allocation. 
 | [a6000-14371104.csv](a6000-14371104.csv) | Draft length and attention pattern | `7104f29` | 440 | `076c65214e953397cb668647a5c0e072f7af44cd18ad24e01d5138de89a0751f` |
 | [a6000-14371301.csv](a6000-14371301.csv) | Compact model with early-token weighting at update 2,304 | `adcd651` | 80 | `a02e8f5b8de0d98eacaaa9c49e861e58e639e63ed3da77b85ad1c2df5c6f575b` |
 | [a6000-14371861.csv](a6000-14371861.csv) | First branching comparison with DSpine and xPress | `d5eaffe` | 360 | `d20c07fe6ad4d65cabe86cda14a47df4b15b26b7b6ae3c5392da48296c6915e3` |
+| [a6000-14371726.csv](a6000-14371726.csv) | Released models on all 30 prompts before the normalization fix | `0fb2255` | 1020 | `0b83317e5e7e40c9cb551dd38439e79f6e7beb3288185a64fcfa1e9935228504` |
+| [a6000-14371935.csv](a6000-14371935.csv) | Compact continuation with 1,407 matched substitutions | `c4b6dda` | 80 | `b3c688d30dd441d27e1fdceceadc85ea361d04a879e4e1f80b5f7737c34af06f` |
+| [a6000-14372201.csv](a6000-14372201.csv) | Fixed normalization and recorded chain graphs. Exclude tree timings. | `a9f9d8b` | 420 | `a407d8e379d8b6791780df55732e9ad617e5d2f9926dbddb3b6cd79d0a5bfe6c` |
 
 ## First reuse experiment
 
@@ -19,7 +22,7 @@ The first compact model reached 35.83 tokens per second against 30.89 for Qwen o
 
 ## Columns
 
-- `prompt` numbers the ten exposed prompts by their first appearance in the serial reference. `repeat` starts at zero. Pair on both columns.
+- `prompt` numbers the exposed prompts by their first appearance in the serial reference. The first ten cover one example per benchmark. Prompts 11 to 30 add two more per benchmark. `repeat` starts at zero. Pair on both columns.
 - `seconds` covers prompt processing through returned token IDs with GPU synchronization. Sum `output_tokens` and divide by summed seconds. The reciprocal times 1,000 gives GPU-seconds per thousand output tokens on the allocated card.
 - `verifier_steps` excludes prefill. Subtract the first token per request before computing tokens per verification. `accepted` excludes bonus and correction tokens.
 - `skipped_drafter_passes` counts reused suffixes. `reused_first_hits` counts those with at least one accepted guess. `full_seven` counts seven-position rounds where all guesses matched.
@@ -98,3 +101,40 @@ DSpine and xPress produced 130.61 and 135.34 tokens per second respectively. Bot
 The run with more weight on the early predictions finished 2,304 optimizer updates. It processed 18,432 turns and 8,105,875 valid training labels including overlapping windows. On the training card, greedy decoding with the selected drafter returned 46.88 tokens per second. It matched the native reference on ten of 20 requests. The run supplies a training diagnostic. A comparison of the objectives requires the same verifier, card and update count.
 
 [The final prefix-model replay](paired-14372197.csv) compares weights on 256 separate conversation groups. The mean number of consecutive matches was 1.230 at update 2,048 and 1.145 at update 2,304. The paired 95% interval for the earlier checkpoint's advantage runs from −0.008 to 0.191 tokens. The training rule selected the final checkpoint on the original 128 turns. At that checkpoint the model matched the first token in 155 cases and both initial tokens in 77 of 254 eligible cases. Released DSpark averaged 4.285 consecutive matches.
+
+## Recorded chains with the revised verifier
+
+[Job 14372201](a6000-14372201.csv) ran the ten original prompts twice. Each chain below reproduced all 2,146 tokens from the serial control. Five of the ten answers differed from ordinary Transformers. Each time includes prompt processing. The 128-token cap limits the comparison to short responses.
+
+| Method | Verification rounds | Tokens per second | GPU-seconds per 1,000 tokens |
+| --- | ---: | ---: | ---: |
+| Serial Qwen | 2,126 | 41.43 | 24.135 |
+| DFlash, original 15 positions | 600 | 107.22 | 9.327 |
+| DSpark, 7 positions | 454 | 137.73 | 7.261 |
+| DSpark, 11 positions | 416 | 145.59 | 6.869 |
+| DSpark, 15 positions | 414 | 142.98 | 6.994 |
+| DSpine, 15 positions | **408** | **151.40** | **6.605** |
+
+Adding four positions to DSpark saved 5.40% of GPU time. A paired bootstrap over the ten benchmarks gives a 95% interval of 1.12% to 11.86%. Adding four more positions saved only two more rounds across 20 requests and increased total time. DSpine led the eligible chains. The comparison uses our common verifier. A comparison with an optimized serving system requires a separate run.
+
+The earlier [30-prompt comparison](a6000-14371726.csv) used the original arithmetic. DSpine, xPress and DSpark each reproduced 54 of the 60 serial outputs. We retain that run for diagnosis. The tree graphs in job 14372201 also fail the agreement criterion because the verifier captured them before applying the normalization setting.
+
+## Branch selection and cache movement
+
+The [first ten prompts](frontier-14372308.csv) required 196 simulated rounds with the DSpine chain and 179 with a 15-node tree. On the [other twenty](frontier-14372307.csv), branching reduced the count from 374 to 345. Eleven prompts improved, eight tied and one regressed. At unchanged prefill time, the tree can spend up to 8.41% more per round before the saving disappears. These prompts already contributed to development.
+
+The restricted search permits one departure from the best choice along each path. It can take the second or third token at that departure. Independent best-first search reached the same total number of rounds on each prompt. The two policies advanced different distances at 19 of the 3,117 possible starting positions. A separate bound certifies that the restricted search retained the highest-scoring 15 prefixes at 2,913 of those positions under the draft probabilities. The target can favor a different set of tokens.
+
+Sorting the retained rows by path leaves the common prefix in place. On the [twenty-prompt replay](movements-14372372.csv), gathering every accepted row copies 1,915 rows over 325 cache updates. Under the original order, 147 rows change locations. Path order moves 126 rows across 61 updates. The [first ten](movements-14372371.csv) also include a temperature sweep. All comparisons here fix temperature at one.
+
+The [A6000 kernel test](tiles-14372314.csv) passed all 320 synthetic row checks. Sharing the common history across queries reduced the median time for one attention call from 26.21 to 15.10 microseconds at a prefix length of 512. At 48 tokens it fell from 12.85 to 12.24 microseconds. Packing a 15-node tree with two alternatives took 115.10 microseconds on a synthetic table. The full request also pays for obtaining the table, verifying the branches and updating the cache.
+
+## Training and the seven-position proposal
+
+The [public-data continuation](a6000-14371935.csv) replaces 1,407 of the final 2,856 training turns after update 1,947. We held the source, answer length and sampled offsets fixed for each substitution. The [paired replay](paired-14372236.csv) and [repeat on a common CPU worker](paired-14372413.csv) gave the same main result. Mean consecutive agreement moved from 1.145 to 1.156. The 95% interval for the change runs from −0.074 to 0.102. Both runs matched the first two tokens in 77 of 254 cases. Some earlier checkpoints showed small changes in ranks and conditional scores across CPU runs.
+
+[The within-answer comparison](exposure-14372224.csv) followed 188 training answers between updates 1,536 and 2,304. First-token agreement rose 14.89 percentage points at sampled positions and 2.66 points at unsampled positions. Sampled positions began 6.38 points lower. The difference in gains for consecutive matches was 0.133 tokens with a 95% interval from −0.043 to 0.298. These figures describe one training pass.
+
+[The readout check](readout-14372398.csv) grouped the 256 additional cases by how often the correct token appeared at the start of a sampled training window. The model matched 6 of 47 tokens seen at most 32 times and 149 of 209 more frequent tokens. Released DSpark matched 34 and 197 respectively. The frequency groups also differ in content and teacher confidence.
+
+[The compact tree comparison](compact-tree-14372411.csv) held the prediction depth at seven and reproduced every greedy proposal in the recursive control. Seven verification nodes raised mean consecutive matches from 1.145 to 1.430. Fifteen nodes raised the mean to 1.586, a gain of 0.441 tokens with a paired 95% interval of 0.348 to 0.543. Released DSpark still reached 4.285 with its original chain. The replay measures matches on fixed histories. It leaves the GPU cost of the extra work open.
