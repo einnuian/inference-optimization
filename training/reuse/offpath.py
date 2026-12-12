@@ -41,7 +41,7 @@ def copy_prefix(cache, end, make_cache):
     return new
 
 
-def reconstruct(net, cache, end, rejected):
+def reconstruct(net, cache, end, rejected, *, choose=top16):
     from transformers import DynamicCache
     branch = copy_prefix(cache, end, DynamicCache)
     if not 1 <= len(rejected) <= DEPTH:
@@ -49,7 +49,7 @@ def reconstruct(net, cache, end, rejected):
     out = net.model(input_ids=rejected[None], past_key_values=branch, use_cache=True)
     if out.past_key_values.get_seq_length() != end+len(rejected):
         raise ValueError("Incorrect rejected branch length")
-    return top16(net.get_output_embeddings()(out.last_hidden_state[0]))
+    return choose(net.get_output_embeddings()(out.last_hidden_state[0]))
 
 
 def candidates(core, context, known, rejected, rule):
