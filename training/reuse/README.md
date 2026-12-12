@@ -40,3 +40,68 @@ Each loss gives forward KL divergence from the teacher a coefficient of 0.75. Cr
 The uniform control gives each valid position equal weight, with the same initialization seed, turns, cuts, loss components and update schedule. Compare the two at step 256 on the same 128 fixed validation positions. The primary screening metric counts first-position matches. Also report second-position matches with a reference predecessor and unweighted mean KL. The control changes all weighting factors together. A win for the primary recipe would support the combined change.
 
 AdamW uses betas 0.9 and 0.95, weight decay 0.01 and a gradient norm limit of one. The learning rate rises linearly for 64 steps to 0.0004 and falls by cosine decay to 0.00004 at step 2,304. Validation selects by first-position matches, then second-position matches and then lower unweighted mean KL. Each completed run evaluates its selected checkpoint on the development prompts. Only a later comparison that loads the selected model alongside the released competitors on a shared card can rank them.
+
+## Secondary tests
+
+The A6000 screen reached all seven correct guesses in 134 of 442 fresh DSpark rounds. The second experiment asks whether a block trained for seven predictions can cover 15 at inference. The directed mask lets the extra queries read committed history and the seven original positions. Its first seven queries keep their original attention neighborhood. This property constrains the graph. The arithmetic can still drift.
+
+The `open` control gives every position full visibility within its own block. The `read` queries access only history and the original seven. The `stair` extension also sees earlier additional positions and itself. The `tail` extension lets the new queries read each other. In the offline simulation, the 11-position counters truncate drafts that used 15 queries. The GPU study uses actual widths seven and 15. The authors' original DFlash has a separate 16th row for the anchor.
+
+The `index` variant keeps the 64 highest base scores for each position. On those candidates, a first-order head defines a function from predecessor index to successor index. The parallel prefix algorithm composes adjacent functions in four doubling stages for 15 guesses. It returns the same path as greedy lookup on those fixed tables. Truncation, ties and lower-precision matrix products can change a draft. Qwen still verifies the resulting token IDs. Prior work includes [corrective prefix attention](https://arxiv.org/abs/2611.31112) and [ReAnchor](https://arxiv.org/abs/2610.26531).
+
+In the controlled experiment, `target/hf` is ordinary Transformers. `target/graph` uses standard PyTorch projections in a captured single-token decoder. `target/serial` uses a captured single-token decoder with the same fixed reduction order as the speculative verifier. The latter supplies the within-backend reference. Check `diagnosis.json` for per-width arithmetic and `receipt.json` for both native and controlled matches. Compare complete timing against every relevant serial reference.
+
+The original recipe comparison ended its equal-weight control at 256 updates. Equal weighting scored 43/128 first-token matches versus 40/128 for prefix weighting. The extension to 2,304 updates follows that observation. `continue_control.py` validates the full original signature and copies both the checkpoint and optimizer into a distinct run. It changes only the early stop limit. The primary and extended controls use the same sampling order. This follow-up is exploratory.
+
+## Run and verify
+
+Set `HPML_TRAIN_ROOT` to the existing directory with the approved teacher snapshot, released checkpoints, original source checkouts, `data/local-round1` and the `baselines-torch291-cu126` environment. Each script expects the frozen assets in [the catalog](../released_qwen3_8b.json). The CPU simulations also need the original greedy references identified by `trajectory.TRACE`. Keep this study separate from any active data writer.
+
+1. Stage a clean release from the repository root. Use a new, empty source directory for every revision.
+
+```bash
+set -euo pipefail
+export REUSE_COMMIT="$(git rev-parse HEAD)"
+study="$HPML_TRAIN_ROOT/research-reuse-dec12"
+mkdir -p "$study/source" "$study/logs"
+release="$study/source/$REUSE_COMMIT"
+mkdir "$release"
+git archive HEAD training tests | tar -x -C "$release"
+cd "$release"
+find . -type f ! -name release.sha256 -print0 | sort -z | xargs -0 sha256sum > release.sha256
+sha256sum --check --quiet release.sha256
+```
+
+2. Select one experiment at a time. The examples use one A6000 per GPU job. For L40S or L40, change the resource type to `l40s` or `l40` and the positional argument to `L40S` or `L40`. Use the batch scripts on the cluster under the applicable account and partition.
+
+```bash
+sbatch --gres=gpu:A6000:1 training/reuse/pilot.sbatch A6000
+sbatch --gres=gpu:A6000:1 training/reuse/train.sbatch A6000 prefix 2304
+sbatch --gres=gpu:A6000:1 training/reuse/train.sbatch A6000 uniform 256
+sbatch training/reuse/trajectory.sbatch
+sbatch training/reuse/extension.sbatch
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000
+```
+
+3. On a CPU node with verified weights, run `python -m training.reuse.check_wide --root "$HPML_TRAIN_ROOT"`. Once the compact model has a verified `trained.json` and `selected.pt`, pass its folder to the shared comparison.
+
+```bash
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --wide --compact "$compact"
+```
+
+4. When SLURM signals an approaching time limit, wait for the training process to save its last completed update and exit with code 75. Submit the original request from the same release with the same arguments. The trainer checks the signature, optimizer and random state before advancing. A completed `evaluated.json` ends that run.
+
+5. On a completed folder, regenerate the [compact research tables](../../measurements/results/qwen3-draft-reuse/README.md). Keep comparisons within each allocation.
+
+```bash
+python -m training.reuse.summarize "$folder"
+python -m training.reuse.export "$folder" > "$table"
+```
+
+Run the focused tests from the repository root in an environment with PyTorch. The pinned Transformers environment also exercises the Qwen3 cache test.
+
+```bash
+for name in compact continue_control extension greedy_reuse reuse_summary static_qwen trajectory wide; do
+    python -B -m unittest discover -s tests -p "test_${name}.py"
+done
+```

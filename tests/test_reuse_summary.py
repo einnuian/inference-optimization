@@ -1,6 +1,7 @@
 from copy import deepcopy
 import unittest
 
+from training.reuse.export import metrics
 from training.reuse.summarize import analyze, check, compare, parse
 
 
@@ -43,6 +44,15 @@ class TestSummary(unittest.TestCase):
         self.assertEqual(r["first_drift_zero_based"], 1)
         self.assertEqual(r["raw_rate_ratio"], 2)
         self.assertFalse(r["all_ids_match"])
+
+    def test_export(self):
+        rows = list(metrics(parse(self.rows, 4)))
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(set(x["prompt"] for x in rows), {1, 2})
+        self.assertEqual(sum(x["serial_same"] for x in rows), 12)
+        self.assertEqual(sum(x["reused_first_hits"] for x in rows), 4)
+        self.assertNotIn("ids", rows[0])
+        self.assertTrue(all(x["block_same"] is None for x in rows))
 
     def test_invalid(self):
         row = deepcopy(self.rows[-1])
