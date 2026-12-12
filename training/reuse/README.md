@@ -225,3 +225,14 @@ For the depth experiment, supply the original feature panel and a single replay 
 ```bash
 sbatch --job-name=hpml-depth-fit training/reuse/overlap.sbatch --capacity "$panel" "$selection_replay"
 ```
+
+Use the same two training directories and the same validation panel for the paired speed comparison. The timing job checks that the smaller model agrees with its selection replay and that both training runs consumed identical numbers of tokens and labels.
+
+```bash
+sbatch training/reuse/diagnostic.sbatch --compact "$small/last.pt" "$deep/last.pt" --replay "$panel"
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --mtp \
+       --recipe-runs "$small" "$deep" --recipe-panel "$panel" --count 30 \
+       --capacity-replay "$selection_replay" --final-replay "$paired_replay"
+```
+
+Use training revision `450fa67` for the deeper model. The second command takes the paired replay from the first command and the earlier replay used for selection. Report both the time to train and the elapsed request time on the same card for the two trained models.

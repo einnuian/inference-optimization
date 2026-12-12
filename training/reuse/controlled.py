@@ -88,6 +88,8 @@ def compare_methods(folder, methods):
 
 def require_ordered_verifier(args):
     """All comparisons of block widths use the tested, row-invariant operations."""
+    if getattr(args, "capacity_replay", None) and len(getattr(args, "recipe_runs", None) or []) != 2:
+        raise ValueError("Include the two training runs for a depth comparison")
     if getattr(args, "recipe_runs", None) or getattr(args, "recipe_panel", None):
         if (not args.recipe_runs or not args.recipe_panel or not args.final_replay or not args.mtp
                 or args.compact or args.equal_weight or args.matched_extra):
@@ -231,7 +233,8 @@ def benchmark(args):
     compact_rules = ("fresh", "graph-7", *MTP_TREES) if args.mtp else ("fresh", "supported", "repair")
     if args.recipe_runs:
         from .recipe_runs import POLICIES, training_set
-        step, runs = training_set(args.recipe_runs, args.recipe_panel, args.final_replay)
+        step, runs = training_set(args.recipe_runs, args.recipe_panel, args.final_replay,
+                                  selection_replay=args.capacity_replay)
         groups.extend((name, POLICIES) for name in runs)
         identity.update(fixed_update=step, validation_replay=sha_file(args.final_replay/"complete.json"),
                         training_sources={key: run[2]["signature"] for key, run in runs.items()})
@@ -406,6 +409,7 @@ def main():
     ap.add_argument("--matched-extra", type=Path)
     ap.add_argument("--final-replay", type=Path)
     ap.add_argument("--recipe-runs", type=Path, nargs="+")
+    ap.add_argument("--capacity-replay", type=Path)
     ap.add_argument("--recipe-panel", type=Path)
     study = ap.add_mutually_exclusive_group()
     study.add_argument("--wide", action="store_true")

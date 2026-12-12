@@ -16,6 +16,7 @@ from .supervision import selection
 from .train import BATCH, DATA_SHA, SEED, STEPS
 
 ORDER = ORIGINAL
+DEPTH = "450fa670914661481cd4e89725cf19d370439cc5"
 REVISIT = "44843100399887226bbdbc1c767225042540bcf4"
 PILOT = "fe87a3d5e11bd112d54303201dcc4ac45e433f57"
 FULL = "369152f4cc06bcf50f180e8a278440eb92fe1a9a"
@@ -56,7 +57,37 @@ def signatures(step, *, wide_control=False, detached=False, repeated=False):
     return specs
 
 
-def training_set(folders, panel, replay):
+def depth_signatures(plan):
+    """Only vary depth after selecting a final two-layer recipe."""
+    from .capacity import key_for, winner
+    name = winner(plan)
+    options = signatures(STEPS)
+    if name not in options:
+        options.update(signatures(STEPS, repeated=True))
+    control = options[name]
+    candidate = dict(control, release=DEPTH, capacity=plan, model=asdict(Config(layers=4)),
+                     sampler="matched", chunk=64, selection=FEATURES, gpu="A6000|l40|l40s")
+    return {name: control, key_for(name): candidate}
+
+
+def depth_pair(panel, selection_replay, rows, revisions):
+    """The same checkpoint must qualify in both the selection and timing replays."""
+    from .capacity import choose, winner
+    plan = choose(panel, selection_replay)
+    name = winner(plan)
+    if revisions.get(name) != plan["weights"]:
+        raise ValueError("Changed two-layer control after recipe selection")
+    before = load([panel, selection_replay])
+    def discrete(row):
+        metrics = row["models"][name]
+        return (row["id"], metrics["hits"], metrics["base_hits"], metrics["forced"], metrics["same_first"])
+
+    if [discrete(r) for r in rows] != [discrete(r) for r in before]:
+        raise ValueError("The two replays disagree on the selected checkpoint")
+    return depth_signatures(plan)
+
+
+def training_set(folders, panel, replay, *, selection_replay=None):
     """Verify the evidence before allocating a timing graph to each released state."""
     if sha_file(panel/"complete.json") != FEATURES:
         raise ValueError("Use the pinned validation panel")
@@ -65,8 +96,13 @@ def training_set(folders, panel, replay):
         raise ValueError("Missing selection or additional validation rows")
     revisions = read(replay/"complete.json")["revisions"]
     step = read(folders[0]/"trained.json")["signature"]["limit"]
-    specs = signatures(step, wide_control=len(folders) in (5, 6), detached=len(folders)==6,
-                       repeated=step == STEPS and len(folders)==4)
+    if selection_replay is not None:
+        if step != STEPS or len(folders) != 2:
+            raise ValueError("Match the two final depth checkpoints")
+        specs = depth_pair(panel, selection_replay, rows, revisions)
+    else:
+        specs = signatures(step, wide_control=len(folders) in (5, 6), detached=len(folders)==6,
+                           repeated=step == STEPS and len(folders)==4)
     if revisions.keys() != specs.keys() or len(folders) != len(specs):
         raise ValueError("Unpaired validation runs")
     by_hash = {digest(sig): name for name, sig in specs.items()}
@@ -77,12 +113,19 @@ def training_set(folders, panel, replay):
         name = by_hash.get(digest(meta["signature"]))
         if not name or name in runs or progress["step"] != step or progress["validated"] != step:
             raise ValueError("Duplicate, changed or unfinished training run")
+        if selection_replay is not None:
+            from .capacity import check_progress
+            check_progress(next(iter(specs)), progress)
         if "revisit" in specs[name]:
             check_pass(progress, BATCH)
         ck = folder/("fixed-0256.pt" if step == 256 else "last.pt")
         if sha_file(ck) != revisions[name]:
             raise ValueError("The timed weights must match the validation replay")
         runs[name] = ck, revisions[name], meta
+    if selection_replay is not None:
+        totals = {run[2]["progress"]["tokens"] for run in runs.values()}
+        if len(totals) != 1 or min(totals) <= 0:
+            raise ValueError("Training runs consumed different numbers of tokens")
     return step, {"compact-"+name: runs[name] for name in specs}
 
 
