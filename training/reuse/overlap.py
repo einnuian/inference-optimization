@@ -43,9 +43,12 @@ def slot_weights(valid):
     return valid.float() * torch.exp(-j / DECAY)
 
 
-def components(logits, target, ids, confidence, weights):
+def components(logits, target, ids, confidence, weights, *, native_precision=False):
     """Per-turn sums. The soft label has no gradient into the distributions."""
-    ce = F.cross_entropy(logits.float().flatten(0, 1), ids.flatten(), reduction="none").view_as(ids)
+    # DeepSpec passes the BF16 logits straight into cross-entropy. Mixed-precision
+    # training keeps the original FP32 cross-entropy on the same scores.
+    ce_scores = logits if native_precision else logits.float()
+    ce = F.cross_entropy(ce_scores.flatten(0, 1), ids.flatten(), reduction="none").view_as(ids)
     p = target.detach().float().softmax(-1)
     q = logits.float().softmax(-1)
     distance = (q - p).abs().sum(-1)
@@ -90,7 +93,8 @@ def backward_turn(model, target, row, cuts, batch, chunk=64, *, separate=False):
     if any(p.requires_grad for p in head.parameters()):
         raise ValueError("The output projection must remain frozen")
     device = next(model.parameters()).device.type
-    mixed = device == "cuda" or head.weight.dtype == torch.bfloat16
+    native = next(model.parameters()).dtype == torch.bfloat16
+    mixed = not native and (device == "cuda" or head.weight.dtype == torch.bfloat16)
     with torch.autocast(device, dtype=torch.bfloat16, enabled=mixed):
         pred, latent, teacher, actual, valid = prepare_turn(model, target, row, cuts)
     weights = slot_weights(valid)
@@ -108,7 +112,7 @@ def backward_turn(model, target, row, cuts, batch, chunk=64, *, separate=False):
             # blocking its gradient at both shared inputs.
             conf = (model.confidence_logits(x.detach(), z.detach()) if separate
                     else model.confidence_logits(x, z))
-            sums, error = components(logits, gold, actual[rows], conf, weights[rows])
+            sums, error = components(logits, gold, actual[rows], conf, weights[rows], native_precision=native)
             loss = objective(sums, mass)
         (loss / batch).backward()
         grad_pred[rows], grad_latent[rows] = x.grad, z.grad

@@ -17,7 +17,16 @@ umask 077
 root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
 limit=2304
 revisit=""
-if [[ ${1:-} == --batch ]]; then
+if [[ ${1:-} == --dspark-recipe ]]; then
+    if (( $# < 2 || $# > 3 )); then echo "Pass --dspark-recipe, panel folder and optional pause update" >&2; exit 2; fi
+    limit=360
+    features=$2
+    label="overlap-assistant-512-deepspec"
+    args=(--mode overlap --dspark-recipe --turns-per-update 512 --anchors 512 --sampler assistant)
+    if (( $# == 3 )); then
+        case "$3" in 4|36|72) args+=(--pause-after "$3") ;; *) exit 2 ;; esac
+    fi
+elif [[ ${1:-} == --batch ]]; then
     if (( $# != 3 )); then echo "Pass --batch, turns per update and panel folder" >&2; exit 2; fi
     case "$2" in 64|512) ;; *) exit 2 ;; esac
     limit=$((18432 / $2))
@@ -65,7 +74,9 @@ echo "Allocation $SLURM_JOB_ID on $(hostname), source $REUSE_COMMIT"
 nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv,noheader
 sha256sum --check --quiet release.sha256
 "$python" -B -m unittest discover -s tests -p 'test_overlap*.py'
-if [[ $1 == --capacity ]]; then
+if [[ $1 == --dspark-recipe ]]; then
+    PYTHONPATH=".:tests" "$python" -B -u tests/check_dspark_updates.py --repo "$root/sources/deepspec" --device cuda
+elif [[ $1 == --capacity ]]; then
     PYTHONPATH=".:tests" "$python" -B -m unittest test_capacity test_revisit
 elif [[ -n "$revisit" ]]; then
     PYTHONPATH=".:tests" "$python" -B -m unittest test_revisit

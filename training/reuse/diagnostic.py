@@ -210,7 +210,11 @@ def read_compact(path, *, receipt=None):
             raise ValueError("Require final validated weights for an optimizer checkpoint")
     else:
         step = payload["best"]["step"]
-    if "update_by" in spec or spec.get("batch", 8) != 8:
+    if "transfer" in spec or spec.get("update_by") == "deepspec":
+        from . import dspark_updates
+        dspark_updates.verify(spec, step)
+        name += "-deepspec"
+    elif "update_by" in spec or spec.get("batch", 8) != 8:
         from . import accumulation
         from .train import MILESTONES
         accumulation.verify(spec)

@@ -107,6 +107,33 @@ class TestOverlap(unittest.TestCase):
                     torch.testing.assert_close(p.grad, run.get_parameter(key).grad, atol=1e-7, rtol=1e-5)
             self.assertTrue(all(p.grad is None for p in self.target.parameters()))
 
+    def test_bfloat16_cross_entropy_follows_the_selected_recipe(self):
+        torch.manual_seed(489)
+        logits = torch.randn(2,7,17).bfloat16()
+        targets = torch.randn_like(logits)
+        ids = torch.arange(14).reshape(2,7)
+        weights = torch.ones_like(ids).float()
+        confidence = torch.randn_like(weights)
+        recorded = []
+        for native, scores in ((False, logits.float()), (True, logits)):
+            terms, _ = components(logits,targets,ids,confidence,weights,native_precision=native)
+            expected = F.cross_entropy(scores.flatten(0,1),ids.flatten(),reduction="none").float().sum()
+            torch.testing.assert_close(terms[0],expected,atol=0,rtol=0)
+            recorded.append(terms[0].item())
+        self.assertNotEqual(*recorded)
+
+    def test_direct_bf16_transfer_uses_the_unpromoted_token_scores(self):
+        student,target = self.model.bfloat16(), self.target.bfloat16()
+        row = dict(ROW, completion_ids=ROW["completion_ids"]*3)
+        cuts = [1,2,8]
+        x,z,h,y,valid = prepare_turn(student,target,row,cuts)
+        logits = target.head(x) + student.bias_out(z)
+        w = slot_weights(valid)
+        losses = F.cross_entropy(logits.flatten(0,1),y.flatten(),reduction="none").reshape_as(y)
+        expected = (w*losses.float()).sum()/(w.sum()+1e-6)
+        actual = backward_turn(student,target,row,cuts,512)
+        torch.testing.assert_close(actual[1],expected,atol=0,rtol=0)
+
     def test_invalid_chunk(self):
         with self.assertRaises(ValueError):
             backward_turn(self.model, self.target, ROW, [1], 8, 0)

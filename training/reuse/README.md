@@ -274,3 +274,20 @@ sbatch training/reuse/overlap.sbatch --batch 512 "$panel"
 ```
 
 With all three runs complete, replay their `last.pt` files together with `--trace-ranks` on the same panel. Use the three training directories and this replay with the `--recipe-runs` command. The timing script checks the training inputs, label counts, final updates and weight hashes. For these runs it records the common number of turns and each model's update count. The 256-turn evaluation falls inside the first 512-turn batch. The shared comparisons use completed batches only.
+
+## Transferring the DSpark settings together
+
+The compact transfer starts from random weights. It imports DeepSpec's anchor sampler and BF16 optimizer at revision `005e03b`. We keep the two-layer compact model, its seven predictions and our local Qwen turns. Each turn contains one answer and its prompt, including earlier conversation history. We keep the full token sequence as we did in the December 5–6 local DSpark run. DeepSpec's public input pipeline can train on multiple turns together and truncates each example at 4,096 tokens.
+
+The transfer follows the single-GPU order and per-turn seeds in `train_native.py`. Each pass shuffles 18,618 turns, uses the first 18,432 and leaves 186 out. The sampler selects at most 512 preceding tokens with an adjacent assistant target. We project 64 starts at a time and keep the whole turn's denominator. Cross-entropy uses BF16 scores in this arm. The existing mixed-precision runs continue to compute cross-entropy in FP32.
+
+We average the gradients of 512 turns per update. We clip the norm at one. AdamW uses the authors' FP32 master weights, zero weight decay and the 360-update schedule from the first step. The first 14 updates cover warmup. We evaluate consecutive matches at updates 4, 14 and each multiple of 36. The saved weights at 4, 36 and 72 make the early learning curve available for replay. The first four updates cover 2,048 turns. The earlier CPU pilots use a different permutation of the data.
+
+1. On a CPU with the checked source available, run `PYTHONPATH=.:tests python3 tests/check_dspark_updates.py --repo "$root/sources/deepspec"`.
+2. For the first 2,048 turns, run `sbatch training/reuse/overlap.sbatch --dspark-recipe "$panel" 4`.
+3. With the same source and output directory, run `sbatch training/reuse/overlap.sbatch --dspark-recipe "$panel" 36` to reach the first complete pass.
+4. For the second pass, use 72 as the final argument. For all ten passes, omit the update number.
+
+The optional stopping point changes only where execution pauses. A planned pause leaves a fixed checkpoint and the optimizer state. A Slurm interruption restarts the incomplete batch from the last full update. Only the completed ten-pass run writes `trained.json`. Each new allocation checks the imported code, sampler, loss, gradients and optimizer restart before training.
+
+We use these runs to test the settings in combination. The matched experiments above isolate the effects of the loss, coverage and number of turns per update.

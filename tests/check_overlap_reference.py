@@ -18,7 +18,8 @@ LOSS_SHA = "2e91efcaff780eec0748ef3f6f0a31374f119f609c664cc79289fdd922335328"
 def reference(model, target, row, cuts, batch, device):
     from deepspec.modeling.dspark.common import DSparkForwardOutput
     from deepspec.modeling.dspark.loss import compute_dspark_loss
-    with torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
+    mixed = device == "cuda" and next(model.parameters()).dtype != torch.bfloat16
+    with torch.autocast(device, dtype=torch.bfloat16, enabled=mixed):
         x, z, h, actual, valid = prepare_turn(model, target, row, cuts)
         head = target.get_output_embeddings()
         outputs = DSparkForwardOutput(

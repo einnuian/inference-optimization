@@ -20,7 +20,7 @@ from ..candidate_retention import sha_file, sync_dir, write_json
 from ..native_export_contract import TARGET
 from ..regenerated_rows import RegeneratedRows
 from ..refresh_warmup import sample_cuts
-from . import accumulation
+from . import accumulation, dspark_updates
 from .artifacts import device_info, digest, panel, read, snapshot, target_model
 from .compact import Compact, CompactDraft, Config
 from .overlap import OverlapDraft, backward_turn, sample_positions
@@ -146,16 +146,26 @@ def train(args, target, train, valid, identity, *, intervention=None):
         deepen(model)
     model = model.to(device)
     count = sum(p.numel() for p in model.parameters())
-    opt = torch.optim.AdamW(model.parameters(), lr=learning_rate(1), betas=(0.9, 0.95),
-                            weight_decay=0.01, fused=not pilot)
-    order = selection(train, STEPS * BATCH)
+    transfer = getattr(args, "dspark_recipe", False)
+    if transfer:
+        from .artifacts import source
+        sampler, factory = dspark_updates.components(source(args.root))
+        opt = dspark_updates.optimizer(factory, model.bfloat16())
+        order = dspark_updates.order()
+    else:
+        opt = torch.optim.AdamW(model.parameters(), lr=learning_rate(1), betas=(0.9, 0.95),
+                                weight_decay=0.01, fused=not pilot)
+        order = selection(train, STEPS * BATCH)
     repeat = getattr(args, "revisit", None)
     visits = schedule(order, repeat, SEED) if repeat else None
     milestones = set(MILESTONES)
     batch = getattr(args, "turns_per_update", BATCH)
     scale = 1
-    if batch != BATCH:
+    if transfer:
+        milestones = set(dspark_updates.MILESTONES)
+    elif batch != BATCH:
         scale, milestones = accumulation.schedule(batch, milestones)
+    fixed_steps = dspark_updates.KEEP if transfer else tuple(s//scale for s in (256, 1024, 2048))
     if visits:
         order = visits.order
         milestones.update(p*TURNS//BATCH for p in range(1, PASSES+1))
@@ -169,7 +179,12 @@ def train(args, target, train, valid, identity, *, intervention=None):
             raise ValueError("Use the original order for matched new runs")
         sig.update(anchors=args.anchors, sampler=args.sampler, selection=FEATURES,
                    gpu="cpu" if pilot else "A6000|l40|l40s", chunk=args.chunk)
-        if batch != BATCH:
+        if transfer:
+            fields = dspark_updates.signature()
+            if sig["order"] != fields["order"] or batch != fields["batch"]:
+                raise ValueError("Unexpected reference training order or accumulation length")
+            sig.update(fields)
+        elif batch != BATCH:
             sig.update(accumulation.signature(batch))
             accumulation.verify(sig)
         panel_rows = selection_panel(args.features, valid, device)
@@ -205,8 +220,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
                         # Publish the new candidate before replacing the resume pointer.
                         atomic_save(candidate(folder, progress["best"]), dict(
                             signature=sig, model=model.state_dict(), best=progress["best"]))
-                    if rollout and step * scale in (256, 1024, 2048):
-                        # Preserve the weights at 2,048, 8,192 and 16,384 consumed turns.
+                    if rollout and step in fixed_steps:
+                        # Preserve predeclared exposures in addition to the selected weights.
                         fixed = folder / f"fixed-{step:04d}.pt"
                         atomic_save(fixed, dict(signature=sig, model=model.state_dict(),
                                     best=dict(step=step, score=score, metrics=metrics)))
@@ -219,12 +234,19 @@ def train(args, target, train, valid, identity, *, intervention=None):
                 raise SystemExit(75)
             if step == args.limit:
                 break
-            if step and (step*scale) % (32 if rollout else 128) == 0 and step not in milestones:
+            if transfer and args.pause_after is not None and step >= args.pause_after:
+                print("PAUSED", step, "updates on the full DeepSpec schedule", flush=True)
+                raise SystemExit(0)
+            if step and (transfer or (step*scale) % (32 if rollout else 128) == 0) and step not in milestones:
                 persist(folder / "last.pt", sig, progress, model, opt)
             model.train()
-            lr = learning_rate((step+1)*scale)
-            opt.param_groups[0]["lr"] = lr
-            opt.zero_grad(set_to_none=True)
+            if transfer:
+                lr = opt.get_learning_rate()
+                model.zero_grad(set_to_none=True)
+            else:
+                lr = learning_rate((step+1)*scale)
+                opt.param_groups[0]["lr"] = lr
+                opt.zero_grad(set_to_none=True)
             stats = []
             tokens = anchors = 0
             begin = time.perf_counter()
@@ -234,8 +256,12 @@ def train(args, target, train, valid, identity, *, intervention=None):
                 row = train[order[cursor]]
                 if overlap:
                     length = len(row["completion_ids"])
-                    cuts = (visits.cuts(cursor, length) if visits else
-                            sample_positions(length, args.anchors, SEED, cursor, args.sampler))
+                    if transfer:
+                        cuts = dspark_updates.sample(sampler, row, cursor, device)
+                    elif visits:
+                        cuts = visits.cuts(cursor, length)
+                    else:
+                        cuts = sample_positions(length, args.anchors, SEED, cursor, args.sampler)
                     summary = backward_turn(model, target, row, cuts, batch, args.chunk,
                                             separate=args.mode == "detached")
                     anchors += len(cuts)
@@ -273,9 +299,9 @@ def train(args, target, train, valid, identity, *, intervention=None):
                           seconds=elapsed, max_bytes=None if pilot else torch.cuda.max_memory_allocated())
             record["turns"] = (step+1)*batch
             append(log, record)
-            if step < 2 or ((step+1)*scale) % 32 == 0:
+            if transfer or step < 2 or ((step+1)*scale) % 32 == 0:
                 print("UPDATE", record, flush=True)
-    if batch != BATCH:
+    if batch != BATCH and not transfer:
         accumulation.check_counts(sig, progress)
     if depth is not None:
         from .capacity import check_progress
@@ -320,6 +346,10 @@ def evaluate(folder, target, model, path, identity):
 
 
 def validate_recipe(args):
+    if getattr(args, "dspark_recipe", False):
+        return dspark_updates.validate(args)
+    if getattr(args, "pause_after", None) is not None:
+        raise ValueError("Only the DeepSpec transfer supports a planned pause")
     if getattr(args, "turns_per_update", BATCH) != BATCH:
         return accumulation.validate(args)
     if args.limit not in (256, STEPS):
@@ -364,6 +394,8 @@ def entry():
     parser.add_argument("--revisit", choices=RULES)
     parser.add_argument("--turns-per-update", type=int, choices=(BATCH, *accumulation.BATCHES), default=BATCH)
     parser.add_argument("--limit", type=int, required=True)
+    parser.add_argument("--dspark-recipe", action="store_true")
+    parser.add_argument("--pause-after", type=int, choices=dspark_updates.KEEP)
     args = parser.parse_args()
     try:
         if args.mode == "capacity":

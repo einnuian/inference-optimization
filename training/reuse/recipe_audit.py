@@ -10,12 +10,11 @@ import runpy
 import torch
 
 from ..candidate_retention import sha_file
+from .dspark_updates import OPT, RECIPE
 from .paired import load
 from .length_routes import table
 from .selection import FEATURES
 
-OPT = "ea75383106d5aba2412461fa800e1aa2ec19199499e31d5b9204744bf05cce3e"
-RECIPE = "d784afd88119f4228177be71e45a5e80c069a0eec7ab6077f89c99aff444ec84"
 LIMIT = 4096
 
 
