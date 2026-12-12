@@ -32,7 +32,7 @@ class TestRecipeRuns(unittest.TestCase):
                 require_ordered_verifier(NS(**{**vars(args), key: value}))
 
     def test_only_unchanged_matched_weights_reach_timing(self):
-        for step in (256, 2304):
+        for step, extra in ((256, False), (256, True), (2304, False)):
             with self.subTest(step=step), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 panel, replay = root/"panel", root/"replay"
@@ -41,7 +41,7 @@ class TestRecipeRuns(unittest.TestCase):
                 rows = [row(i, i, panel="selection" if i < 128 else "additional") for i in range(384)]
                 ref = write(panel, rows)
                 with patch("training.reuse.recipe_runs.FEATURES", ref):
-                    specs = signatures(step)
+                    specs = signatures(step, wide_control=extra)
                 for item in rows:
                     item["models"] = dict.fromkeys(specs, item["models"]["new"])
                 write(replay, rows, ref)

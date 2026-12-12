@@ -117,3 +117,24 @@ for name in compact continue_control extension greedy_reuse reuse_summary static
     python -B -m unittest discover -s tests -p "test_${name}.py"
 done
 ```
+
+## Compare trained drafters and search policies
+
+The early training comparison crosses the original and DSpark objectives with caps of 64 and 512 starting positions. A fifth arm samples a start only after an assistant token. All five use the first 2,048 turns and stop at update 256 of the original schedule. The CPU runs keep the same model size as the full fits.
+
+The timing script checks the weights against the validation replay. For a comparison at update 2,304, supply the original and two matched overlap training directories. At update 256, supply the four original directories or include the fifth directory with the 512-start prefix control. These directories contain the corresponding training receipts. Set `panel` to the registered validation folder and `replay` to the diagnostic output from those exact fixed checkpoints.
+
+```bash
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --mtp --count 30 \
+    --recipe-runs "${folders[@]}" --recipe-panel "$panel" --final-replay "$replay"
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --search-sweep --count 30
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --vocabulary --count 30
+```
+
+The search comparison holds the transition table fixed within a proposal. It tests best-first search at three depths and two widths. For eleven-position DSpark and fifteen-position DSpine, a paired control always gathers the cache after verification. The second implementation first checks whether it can leave a prefix in place. The vocabulary comparison packs frequent output rows once and times each request with all context updates included.
+
+To reproduce the ten-prompt [paired timing intervals](../../measurements/results/qwen3-draft-reuse/prompt-intervals.csv), run the following command from the repository root. Each of the 92,378 possible count vectors receives its exact multinomial weight.
+
+```bash
+python3 -m training.reuse.prompt_interval measurements/results/qwen3-draft-reuse
+```

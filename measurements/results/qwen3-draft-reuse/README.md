@@ -115,7 +115,7 @@ The run with more weight on the early predictions finished 2,304 optimizer updat
 | DSpark, 15 positions | 414 | 142.98 | 6.994 |
 | DSpine, 15 positions | **408** | **151.40** | **6.605** |
 
-Adding four positions to DSpark saved 5.40% of GPU time. A paired bootstrap over the ten benchmarks gives a 95% interval of 1.12% to 11.86%. Adding four more positions saved only two more rounds across 20 requests and increased total time. DSpine led the eligible chains. The comparison uses our common verifier. A comparison with an optimized serving system requires a separate run.
+Adding four positions to DSpark saved 5.40% of GPU time. We [enumerated the paired bootstrap](prompt-intervals.csv) over ten prompts, keeping both repeats together. The 95% interval spans 1.09% to 11.88%. Omitting any one prompt leaves a time saving between 3.38% and 6.46%. The comparison with DSpine goes in the other direction. Eleven-position DSpark used 3.99% more GPU time, with a 95% interval from 1.39% less to 13.39% more. These intervals measure variation across ten development examples. Adding four more positions saved only two more rounds across 20 requests and increased total time. DSpine led the eligible chains. The comparison uses our common verifier. A comparison with an optimized serving system requires a separate run.
 
 The earlier [30-prompt comparison](a6000-14371726.csv) used the original arithmetic. DSpine, xPress and DSpark each reproduced 54 of the 60 serial outputs. We retain that run for diagnosis. The tree graphs in job 14372201 also fail the agreement criterion because the verifier captured them before applying the normalization setting.
 
@@ -194,3 +194,29 @@ At an assumed 10% overhead, the corrected rule costs 1.37% more than the better 
 DSpark adds a position score and a correction that depends on the preceding token. We retain the top entries from both lists. Every excluded token scores at most the sum of the largest excluded score in each list. A winner strictly above that sum certifies the greedy choice for the recorded score matrices. A tie requires further work.
 
 The [first ten prompts](bounds-14373121.csv) and [other twenty](bounds-14373416.csv) give 4,669 decisions in 667 seven-position DSpark blocks along the visited routes. Keeping 64 tokens per list recovered 4,653 winners and certified 4,552. With 256 per list we recovered 4,667 and certified 4,663. With 1,024 we certified all 4,669. The CPU check computed the full scores before masking. A serving implementation would also pay for indexing, list construction and fallback.
+
+## What did search and cache maintenance cost?
+
+[Job 14372781](search-14372781.csv) ran on the RTX A6000 in ins091 with device identifier `ac6c35a4`. Revision `92dc52f` captured each search in a CUDA graph. The table records 24 paired blocks of 20 graph launches after warmup. Each launch uses a single synthetic transition table. The measured interval includes normalization and tree construction. Draft generation, verification and committing the result take place outside the interval.
+
+| Positions | Nodes | Fused best-first search (µs) | Restricted search (µs) |
+| ---: | ---: | ---: | ---: |
+| 7 | 7 | **5.68** | 102.55 |
+| 7 | 15 | **9.37** | 105.52 |
+| 15 | 15 | **9.42** | 130.25 |
+| 15 | 31 | **22.84** | 128.31 |
+
+Best-first search expands the most probable remaining prefix. Our restricted code permits one departure from the leading choice. The program sorts the resulting prefixes and lays out the winners by path. The timings compare two implementations. Fusion and search strategy both change.
+
+On DSpine's recorded scores the GPU program reproduced the [CPU results](best-14372847.csv) byte for byte. At 15 nodes both strategies needed 524 verification rounds. At 31 nodes the counts were 479 for best-first and 481 for restricted search. At 15 nodes the search times differed by 0.121 ms. A constant difference of that size would save about 63 ms across 524 rounds.
+
+We tested whether an unrestricted tree can also leave much of Qwen's key and value cache in place. The [cache replay](movement-14373870.csv) visits only the accepted rows that a later round needs. If the rows already occupy the next positions, we keep them. If the rows have one gap, we move the trailing segment. With two or more gaps we gather the path. The `copied` column counts destination rows. The `clone` column counts extra rows staged for overlapping writes.
+
+| Drafter | Nodes | Rounds | Already in place | One suffix | Full gather | Destination rows written |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DSpark, 11 | 15 | 547 | 334 | 153 | 30 | 415 of 2,995 |
+| DSpark, 11 | 31 | 516 | 253 | 170 | 63 | 721 of 3,003 |
+| DSpine, 15 | 15 | 524 | 380 | 95 | 19 | 301 of 2,943 |
+| DSpine, 15 | 31 | **479** | 260 | 145 | 44 | 699 of 2,945 |
+
+Each of the 30 answers has one final round that needs no later cache update. The number of rows written describes one operation in decoding. The same-device test compares the two cache policies under identical search and includes the full cost of returning each answer.

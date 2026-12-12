@@ -19,9 +19,9 @@ FULL = "369152f4cc06bcf50f180e8a278440eb92fe1a9a"
 POLICIES = ("graph-7", "graph-tree-recursive-15-segments")
 
 
-def signatures(step):
+def signatures(step, *, wide_control=False):
     """The early screen includes the authors' anchor rule. All final fits use matched starts."""
-    if step not in (256, STEPS):
+    if step not in (256, STEPS) or (wide_control and step != 256):
         raise ValueError("Unregistered update")
     pilot = step == 256
     shared = dict(model=asdict(Config()), teacher=TARGET, data=DATA_SHA, seed=SEED, order=ORDER,
@@ -32,6 +32,9 @@ def signatures(step):
     specs = {f"prefix-{step}": dict(control, mode="prefix", anchors=64)}
     for cap in (64, 512):
         specs[f"overlap-matched-{cap}-{step}"] = dict(common, mode="overlap", anchors=cap)
+    if wide_control:
+        specs["prefix-matched-512-256"] = dict(control, mode="prefix", anchors=512,
+                                               release="d259a58dcc671131beb2ff7dba35a1c60bd4a1b3")
     if pilot:
         specs["overlap-assistant-512-256"] = dict(common, mode="overlap", anchors=512, sampler="assistant")
     return specs
@@ -46,7 +49,7 @@ def training_set(folders, panel, replay):
         raise ValueError("Missing selection or additional validation rows")
     revisions = read(replay/"complete.json")["revisions"]
     step = read(folders[0]/"trained.json")["signature"]["limit"]
-    specs = signatures(step)
+    specs = signatures(step, wide_control=len(folders) == 5)
     if revisions.keys() != specs.keys() or len(folders) != len(specs):
         raise ValueError("Unpaired validation runs")
     by_hash = {digest(sig): name for name, sig in specs.items()}
