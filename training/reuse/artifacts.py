@@ -93,11 +93,11 @@ def device_info(expected):
                                                  "--format=csv,noheader"], text=True).splitlines()[0])
 
 
-def target_model(path):
+def target_model(path, device="cuda"):
     from transformers import AutoModelForCausalLM
     return AutoModelForCausalLM.from_pretrained(
         path, dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True,
-        trust_remote_code=False).to("cuda").eval().requires_grad_(False)
+        trust_remote_code=False).to(device).eval().requires_grad_(False)
 
 
 def panel(path, count, cap):

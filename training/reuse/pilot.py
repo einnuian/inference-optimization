@@ -70,7 +70,7 @@ def run_one(model, draft, policy, tokens, cap, eos, audit=False):
                 reused=sum(e[3] for e in events), accepted=sum(e[1] for e in events))
 
 
-def load_model(path, key):
+def load_model(path, key, device="cuda"):
     if key == "eagle3":
         from deepspec.modeling.eagle3.qwen3 import Qwen3Eagle3Model as Model
     else:
@@ -81,7 +81,7 @@ def load_model(path, key):
         raise ValueError(f"{key} failed to load all tensors: {info}")
     if key != "eagle3" and (model.block_size != 7 or (model.markov_head is None) != ("dflash" in key)):
         raise ValueError("Unexpected draft configuration")
-    return model.eval().requires_grad_(False).to("cuda")
+    return model.eval().requires_grad_(False).to(device)
 
 
 def make(model, key, policy):
