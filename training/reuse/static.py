@@ -42,12 +42,18 @@ def rotate(x, cos, sin):
     return x*cos + torch.cat([-b, a], -1)*sin
 
 
+def ancestry(slots, visible):
+    """A parent precedes its children. Sorting visible slots restores path order."""
+    ids = visible.index_select(1, slots)
+    return torch.where(ids, slots[None], visible.size(1)).sort(-1).values
+
+
 class StaticQwen:
     """Batch-one decoder for dense full-attention Qwen3. Calls must be serialized."""
 
     make_cache = Cursor
 
-    def __init__(self, target, capacity=1536, fixed=True):
+    def __init__(self, target, capacity=1536, fixed=True, *, ordered=False):
         c = target.config
         if (target.training or c.model_type != "qwen3" or c.attention_bias
                 or c.hidden_act != "silu" or c.num_hidden_layers != len(target.model.layers)
@@ -60,6 +66,7 @@ class StaticQwen:
         self.width = c.head_dim
         self.capacity = capacity
         self.fixed = fixed
+        self.ordered = ordered
         self.heads = c.num_attention_heads
         sample = target.get_input_embeddings().weight
         self.all_pos = torch.arange(capacity, dtype=torch.long, device=sample.device)
@@ -109,6 +116,9 @@ class StaticQwen:
             visible = self.all_pos[None] <= positions[:, None]
         else:
             slots, visible = layout
+        if self.ordered:
+            from .ordered import chronological
+            path = None if layout is None else ancestry(slots, visible)
         for i, layer in enumerate(target.layers):
             a, m = layer.self_attn, layer.mlp
             norm = layer.input_layernorm(x)
@@ -120,7 +130,12 @@ class StaticQwen:
             key, value = self.bank[i]
             key.index_copy_(2, slots, rotate(k, cos, sin))
             value.index_copy_(2, slots, v)
-            y = attention(rotate(q, cos, sin), key, value, visible).view(1, n, -1)
+            q = rotate(q, cos, sin)
+            if self.ordered:
+                y = chronological(q, key, value, positions, path)
+            else:
+                y = attention(q, key, value, visible)
+            y = y.view(1, n, -1)
             x = x + linear(y, a.o_proj)
             z = layer.post_attention_layernorm(x)
             y = m.act_fn(linear(z, m.gate_proj)) * linear(z, m.up_proj)

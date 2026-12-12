@@ -59,8 +59,8 @@ def audit_tree(events, ids, eos, cap):
 
 class TreeQwen(StaticQwen):
     """Use the same Qwen weights and matrix arithmetic for chains and trees."""
-    def __init__(self, target, capacity=1536, fixed=True):
-        super().__init__(target, capacity, fixed)
+    def __init__(self, target, capacity=1536, fixed=True, *, ordered=False):
+        super().__init__(target, capacity, fixed, ordered=ordered)
         # Pack the original layout so compaction takes one gather across all layers.
         kv = self.bank[0][0]
         self.storage = kv.new_zeros((len(self.bank), 2, *kv.shape))
