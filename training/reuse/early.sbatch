@@ -22,7 +22,7 @@ anchors=${2:?Pass the sampling cap}
 features=${3:?Pass the validation folder}
 sampler=${4:-matched}
 case "$mode-$anchors-$sampler" in
-    prefix-64-matched|overlap-64-matched|overlap-512-matched|overlap-512-assistant) ;;
+    prefix-64-matched|prefix-512-matched|overlap-64-matched|overlap-512-matched|overlap-512-assistant) ;;
     *) echo "Unknown early training comparison" >&2; exit 2 ;;
 esac
 out="$root/research-reuse-dec12/pilot/$REUSE_COMMIT/$mode-$sampler-$anchors"

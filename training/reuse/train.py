@@ -212,7 +212,9 @@ def train(args, target, train, valid, identity, *, intervention=None):
                     summary = backward_turn(model, target, row, cuts, BATCH, args.chunk)
                     anchors += len(cuts)
                 else:
-                    cuts = sample_cuts(len(row["completion_ids"]), ANCHORS, SEED, cursor)
+                    # CPU pilots cross the two objectives with the same nested starts.
+                    cap = args.anchors if pilot else ANCHORS
+                    cuts = sample_cuts(len(row["completion_ids"]), cap, SEED, cursor)
                     with torch.autocast(device, dtype=torch.bfloat16):
                         loss, summary = distill(model, target, row, cuts, args.mode)
                     (loss / BATCH).backward()
@@ -286,7 +288,9 @@ def evaluate(folder, target, model, path, identity):
 def validate_recipe(args):
     if args.gpu == "cpu":
         if (args.mode not in ("prefix", "overlap") or not args.features or args.limit != 256
-                or args.mode == "prefix" and (args.anchors != ANCHORS or args.sampler != "matched")):
+                or args.anchors not in (64, 512) or args.chunk != 64
+                or args.sampler != "matched" and (args.sampler != "assistant" or args.mode != "overlap"
+                                                   or args.anchors != 512)):
             raise ValueError("CPU pilots require a registered 256-step arm and a common validation panel")
     elif args.mode == "overlap":
         if not args.features or args.limit != STEPS:

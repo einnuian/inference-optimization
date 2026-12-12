@@ -155,6 +155,12 @@ def read_compact(path, *, receipt=None):
         model = OverlapDraft()
         name = f"overlap-{spec['sampler']}-{spec['anchors']}"
     else:
+        if spec.get("anchors", 64) != 64:
+            if (name != "prefix" or spec["anchors"] != 512 or spec.get("sampler") != "matched"
+                    or spec.get("selection") != FEATURES or spec.get("limit") != 256
+                    or spec.get("gpu") != "cpu" or "intervention" in spec):
+                raise ValueError("Unknown control sampling configuration")
+            name = "prefix-matched-512"
         model = Compact()
     model.load_state_dict(payload["model"], strict=True)
     if "intervention" in spec:
