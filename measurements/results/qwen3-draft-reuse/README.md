@@ -287,3 +287,35 @@ Extending the draft to eleven positions saved 0.842 seconds. Three math prompts 
 For each prompt we took the DSpark length with the smallest total time across both runs. We gave this choice access to all three measured times and charged nothing for choosing. The resulting rate of 146.92 tokens per second still trails DSpine at 151.40. The calculation bounds the benefit of choosing one of these lengths once per request on this panel. Choosing a length each round would change the sequence of verification steps.
 
 Run `python3 -m training.reuse.length_choice measurements/results/qwen3-draft-reuse` to reproduce the table.
+
+## What can an earlier round contribute?
+
+We tested two uses of earlier predictions on ten recorded answers. Both replays start with one token from Qwen and allow up to 127 more. Each policy reaches its own sequence of starting positions. The original seven-position proposals from jobs 14370841 and 14370998 advanced by the same amount at all 1,064 possible starts.
+
+### Carrying an extra branch
+
+We kept the fresh seven-token draft at every round. When a correction left unused guesses, we added one path to the next verification. We tried copying the unused guesses, applying the transition head again with the correction, and taking Qwen's predictions under the discarded inputs. We used only predictions for the remaining slots in the old draft. If the extra branch advanced farther, we discarded the other path and started the next round with a fresh draft alone.
+
+| Additional branch | Checks | Checks with two paths | Longer matches from extra path | Additional tokens on those checks |
+| --- | ---: | ---: | ---: | ---: |
+| None | 224 | 0 | 0 | 0 |
+| Copied guesses | 223 | 129 | 1 | 1 |
+| Repaired guesses | **221** | 122 | 6 | 7 |
+| Qwen predictions | 225 | 129 | 4 | 4 |
+
+With repaired guesses, the decoder would need to add a branch in 122 rounds to save three checks. If ordinary checks have a constant cost, the additional work per branched round has to cost less than 3/122, or 2.46% of that amount. Using Qwen's predictions gained four tokens locally and cost one check overall. A longer advance changes where the next draft begins.
+
+The [input advances](side-paths-14370841.csv) contain no token IDs. The [per-answer results](side-path-checks.csv) count each policy's own rounds. A separate column counts potential gains on the original trajectory. The [new tree built from current scores](depth-14373438.csv) used 203 checks at depth seven with 15 nodes. Its source run used separately computed scores, so this comparison describes the two replays.
+
+### Estimating how far the next draft will advance
+
+For each answer, we estimated the chance of matching each successive slot from the other nine answers. We updated those chances using the checks already completed for the current answer. A bonus token after seven matches tells us nothing about the eighth guess. The same principle applies at the end of an answer. Both the fixed and adaptive rules can shorten a draft when the known output limit is close.
+
+At assumed costs of 100, 103 and 106 units for seven, eleven and fifteen guesses, the best fixed rule used 20,876 units. Giving the initial estimate the weight of four observations per slot reduced the total to 20,763. Four prompts improved and six cost more. The [sensitivity analysis](length-history.csv) varies both the assumed costs and the weight of the initial estimate. At the same prices, weights of one and sixteen both increased cost. The simulation holds all fifteen predictions fixed and charges nothing for choosing. It gives little support for spending time on this decision during decoding.
+
+Run the following commands from the project root to reproduce the tables.
+
+```bash
+python3 -m training.reuse.side_path measurements/results/qwen3-draft-reuse
+python3 -m training.reuse.length_history measurements/results/qwen3-draft-reuse
+```
