@@ -84,7 +84,10 @@ def load_model(path, key, device="cuda", **kwargs):
     return model.eval().requires_grad_(False).to(device)
 
 
-def make(model, key, policy):
+def make(model, key, policy, target=None):
+    if key == "compact":
+        from .compact import CompactDraft
+        return CompactDraft(model, target, policy)
     if key == "target":
         return None
     if key == "eagle3":
@@ -101,7 +104,7 @@ def time_group(args, target, key, policies, cases, warm, eos, results, checks, m
     # Counterbalance every policy inside each prompt and reverse on repeat.
     for policy in policies:
         for label, prompt in warm:
-            out = run_one(target, make(model, key, policy), policy, prompt, min(40, args.cap), eos, True)
+            out = run_one(target, make(model, key, policy, target), policy, prompt, min(40, args.cap), eos, True)
             append(checks, dict(key=key, policy=policy, prompt=label, **out))
     for rep in range(args.repeats):
         for label, prompt in (cases if rep % 2 == 0 else reversed(cases)):
@@ -110,7 +113,7 @@ def time_group(args, target, key, policies, cases, warm, eos, results, checks, m
             if rep % 2:
                 order.reverse()
             for position, policy in enumerate(order):
-                row = run_one(target, make(model, key, policy), policy, prompt, args.cap, eos)
+                row = run_one(target, make(model, key, policy, target), policy, prompt, args.cap, eos)
                 append(results, dict(key=key, policy=policy, prompt=label, repeat=rep,
                                      order=position, prompt_tokens=prompt.size(1), **row))
         print("TIMED", key, rep, len(cases), "prompts", flush=True)
