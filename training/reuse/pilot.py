@@ -85,6 +85,9 @@ def load_model(path, key, device="cuda", **kwargs):
 
 
 def make(model, key, policy, target=None):
+    if key in {"xpress", "dspine"}:
+        from .rivals import RivalDraft
+        return RivalDraft(model, key, policy, target)
     if key == "peagle":
         from .peagle import PEagleDraft
         if policy not in {"fresh", "causal-15"}:

@@ -110,6 +110,13 @@ def benchmark(args):
         groups.insert(2, ("dflash-author", ("fresh",)))
     if args.lengths:
         groups.append(("peagle", ("fresh", "causal-15")))
+    if args.rivals:
+        from .peers import catalog
+        groups[1] = ("dspark", ("fresh", "stair-15-full"))
+        groups.insert(2, ("dflash-author", ("fresh",)))
+        groups.extend([("peagle", ("fresh", "causal-15")), ("xpress", ("fresh", "full")),
+                       ("dspine", ("fresh",))])
+        identity["peer_sources"] = catalog()["sources"]
     if args.include_local:
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
     if args.compact:
@@ -123,11 +130,11 @@ def benchmark(args):
     write_json(folder / "identity.json", identity)
     matrix = tiles(net)
     controlled = StaticQwen(net, fixed=True)
-    widths = [*range(1, 9), 12, 16] if args.wide else range(1, 9)
+    widths = [*range(1, 9), 12, 16] if args.wide or args.rivals else range(1, 9)
     controlled.capture(range(1, 17) if args.lengths else widths)
     graph = StaticQwen(net, fixed=False)
     graph.capture([1])
-    widths = [verify(net, controlled, x, 16 if args.wide or args.lengths else 8) for _, x in warm]
+    widths = [verify(net, controlled, x, 16 if args.wide or args.lengths or args.rivals else 8) for _, x in warm]
     diagnosis = dict(matrix=matrix, widths=widths)
     if args.lengths:
         from .schedule import profile_steps
@@ -168,6 +175,9 @@ def benchmark(args):
                 model.load_state_dict(state["model"], strict=True)
                 model.eval().requires_grad_(False).bfloat16().cuda()
                 del state
+            elif key in {"xpress", "dspine"}:
+                from .rivals import load_rival
+                model, weights[key] = load_rival(args.root, key, net)
             elif key == "peagle":
                 from .peagle import load_peagle
                 p, weights[key] = resolve(args.root, key)
@@ -205,6 +215,7 @@ def main():
     study = ap.add_mutually_exclusive_group()
     study.add_argument("--wide", action="store_true")
     study.add_argument("--lengths", action="store_true")
+    study.add_argument("--rivals", action="store_true")
     ap.add_argument("--include-local", action="store_true")
     ap.add_argument("--count", type=int, default=10, choices=[10, 20, 30])
     ap.add_argument("--cap", type=int, default=128, choices=[128, 256])
