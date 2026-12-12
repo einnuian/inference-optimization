@@ -106,6 +106,8 @@ def benchmark(args):
         from .wide import WIDE, LENGTHS
         groups[1] = ("dspark", LENGTHS if args.lengths else WIDE)
         groups.insert(2, ("dflash-author", ("fresh",)))
+    if args.lengths:
+        groups.append(("peagle", ("fresh", "causal-15")))
     if args.include_local:
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
     if args.compact:
@@ -154,6 +156,10 @@ def benchmark(args):
                 model.load_state_dict(state["model"], strict=True)
                 model.eval().requires_grad_(False).bfloat16().cuda()
                 del state
+            elif key == "peagle":
+                from .peagle import load_peagle
+                p, weights[key] = resolve(args.root, key)
+                model = load_peagle(p)
             elif key == "dflash-author":
                 from .wide import author
                 p, weights[key] = resolve(args.root, key)

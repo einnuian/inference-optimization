@@ -85,6 +85,11 @@ def load_model(path, key, device="cuda", **kwargs):
 
 
 def make(model, key, policy, target=None):
+    if key == "peagle":
+        from .peagle import PEagleDraft
+        if policy not in {"fresh", "causal-15"}:
+            raise ValueError(policy)
+        return PEagleDraft(model, 7 if policy == "fresh" else 15)
     if key == "dflash-author":
         from .wide import AuthorDraft
         return AuthorDraft(model, target)
