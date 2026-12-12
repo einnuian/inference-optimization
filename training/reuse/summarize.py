@@ -141,7 +141,9 @@ def analyze(rows, expected, count, reps, cap, checks=()):
         item = statistics_for(arm)
         item["vs_serial"] = compare(arm, serial)
         if not name.startswith("target/"):
-            item["vs_fresh"] = compare(arm, arms[name.split("/")[0]+"/fresh"])
+            fresh = name.split("/")[0]+"/fresh"
+            if fresh in arms:
+                item["vs_fresh"] = compare(arm, arms[fresh])
             for other in ("dspark/fresh", "dflash-deepspec/fresh"):
                 if other in arms:
                     item["vs_"+other.split("/")[0]] = compare(arm, arms[other])

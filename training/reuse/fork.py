@@ -50,7 +50,7 @@ def paths(scores, alternatives=1, temperature=1.):
     return lane, cumulative.masked_fill(slot[None] < fork[:, None], -torch.inf), fork
 
 
-def pack(scores, rows=15, *, alternatives=1, temperature=1., keep=0):
+def pack(scores, rows=15, *, alternatives=1, temperature=1., keep=0, path_order=False):
     """Choose the most probable distinct prefixes with stable parent-first ties."""
     lane, weight, fork = paths(scores, alternatives, temperature)
     _, d, _, _ = scores.size()
@@ -60,6 +60,10 @@ def pack(scores, rows=15, *, alternatives=1, temperature=1., keep=0):
     if keep:
         weight[:, 0, :keep] = 1.
     selected = weight.flatten(1).argsort(dim=-1, descending=True, stable=True)[:, :rows]
+    if path_order:
+        # Every retained path becomes a main prefix followed by at most one
+        # contiguous side interval, without changing the selected prefix set.
+        selected = selected.sort(dim=1).values
     winners = lane.flatten(1).gather(1, selected)
     depth = selected % d + 1
     branch = selected // d

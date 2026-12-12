@@ -86,7 +86,7 @@ def check_sequences(folder: Path, net, fixed, cases, eos, cap, identity):
 
 
 @torch.inference_mode()
-def routed_model_check(target, prompt):
+def routed_model_check(target, prompt, *, shared=False):
     """Compare every tree row, then the next query after a noncontiguous cache commit."""
     from .fork import Packed
     base = prompt.size(1)
@@ -111,7 +111,7 @@ def routed_model_check(target, prompt):
         truth.append(serial(nodes.index_select(1, path)))
     next_ref = serial(following)
     cache.crop(base)
-    values = capture(target.verify_tree(nodes, tree, cache))
+    values = capture(target.verify_tree(nodes, tree, cache, shared=shared))
     count = sum(all(torch.equal(ref, value[j:j+1]) for ref, value in zip(pair, values))
                 for j, pair in enumerate(truth))
     target.commit(cache, paths[-1])

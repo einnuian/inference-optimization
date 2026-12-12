@@ -88,7 +88,9 @@ def compare_methods(folder, methods):
 
 def require_ordered_verifier(args):
     """All comparisons of block widths use the tested, row-invariant operations."""
-    if args.lengths or args.wide:
+    if getattr(args, "segments", False) and not args.joint:
+        raise ValueError("Test shared prefix reads with interleaved methods")
+    if args.lengths or args.wide or getattr(args, "segments", False):
         args.ordered = args.check_order = args.uniform_norm = args.uniform_silu = True
 
 
@@ -120,7 +122,7 @@ def benchmark(args):
     if args.ordered:
         from .order_check import test_attention
         identity["attention"] = "chronological"
-        identity["attention_checks"] = test_attention()
+        identity["attention_checks"] = test_attention(shared=args.segments)
         print("Attention", identity["attention_checks"], flush=True)
     path = snapshot(args.root)
     warm, cases = panel(path, args.count, args.cap)
@@ -158,11 +160,12 @@ def benchmark(args):
                   ("dspine", ("fresh", "graph-15", "graph-tree-chain", "graph-tree-unit",
                               "graph-tree-half", "graph-tree-double"))]
     if args.joint:
-        from .joint import joint_groups, register, time_joint
+        from .joint import joint_groups, register, segment_groups, time_joint
         from .peers import catalog
         if not (args.ordered and args.uniform_norm and args.check_order):
             raise ValueError("The interleaved study requires the checked verifier")
-        groups = joint_groups()
+        groups = segment_groups() if args.segments else joint_groups()
+        identity["segment_study"] = args.segments
         identity.update(peer_sources=catalog()["sources"], interleaved=True)
     if args.include_local:
         groups.extend([("local-dspark", ("fresh",)), ("local-dflash", ("fresh",))])
@@ -197,6 +200,8 @@ def benchmark(args):
     controlled.uniform_silu = args.uniform_silu
     if args.trees or args.record_drafts or args.joint:
         controlled.capture_tree()
+        if args.segments:
+            controlled.capture_tree(shared=True)
     widths = [*range(1, 9), 12, 16] if args.wide or args.rivals or args.trees or args.record_drafts or args.joint else range(1, 9)
     if args.check_order:
         widths = sorted(set(widths) | {8, 12, 16})
@@ -210,6 +215,8 @@ def benchmark(args):
     if args.check_order and (args.trees or args.record_drafts or args.joint):
         from .order_check import routed_model_check
         diagnosis["branches"] = [routed_model_check(controlled, x) for _, x in warm]
+        if args.segments:
+            diagnosis["shared"] = [routed_model_check(controlled, x, shared=True) for _, x in warm]
     if args.lengths:
         from .schedule import profile_steps
         costs = profile_steps(controlled, warm[0][1])
@@ -312,6 +319,7 @@ def main():
     study.add_argument("--trees", action="store_true")
     study.add_argument("--record-drafts", action="store_true")
     study.add_argument("--joint", action="store_true")
+    ap.add_argument("--segments", action="store_true")
     ap.add_argument("--ordered", action="store_true")
     ap.add_argument("--check-order", action="store_true")
     ap.add_argument("--isolate", action="store_true")

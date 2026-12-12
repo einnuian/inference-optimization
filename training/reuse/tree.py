@@ -57,6 +57,37 @@ def audit_tree(events, ids, eos, cap):
         raise AssertionError("Visible response differs from tree audit")
 
 
+def segments(rows):
+    """Represent any one-deviation acceptance by at most two contiguous ranges."""
+    if not rows or rows[0] != 0:
+        raise ValueError("Missing anchor")
+    end = len(rows)
+    first = next((i for i, j in enumerate(rows) if i != j), end)
+    if first == end:
+        return first, first, 0
+    source = rows[first]
+    if source < first or any(j != source+i for i, j in enumerate(rows[first:])):
+        raise ValueError("Expected at most one gap in the accepted path")
+    return first, source, end-first
+
+
+def copy_segments(storage, start, pieces):
+    """Leave the main prefix in place. Only a noncontiguous suffix moves."""
+    first, src, tail = pieces
+    if tail:
+        x = storage[..., start+src:start+src+tail, :]
+        if first+tail > src:
+            x = x.clone()
+        storage[..., start+first:start+first+tail, :].copy_(x)
+
+
+def accepted_view(x, pieces):
+    first, src, tail = pieces
+    if not tail:
+        return x[:, :first]
+    return torch.cat([x[:, :first], x[:, src:src+tail]], dim=1)
+
+
 class TreeQwen(StaticQwen):
     """Use the same Qwen weights and matrix arithmetic for chains and trees."""
     def __init__(self, target, capacity=1536, fixed=True, *, ordered=False):
@@ -65,21 +96,23 @@ class TreeQwen(StaticQwen):
         kv = self.bank[0][0]
         self.storage = kv.new_zeros((len(self.bank), 2, *kv.shape))
         self.bank = {i: tuple(row.unbind(0)) for i, row in enumerate(self.storage.unbind(0))}
-        self.tree_graph = None
+        self.tree_graph = self.shared_graph = None
         self.captured_options = None
 
-    def tree_step(self, ids, physical, depth, ancestors):
+    def tree_step(self, ids, physical, depth, ancestors, *, shared=False):
         # The first physical row stores the anchor. Its relative depth is zero.
         position = torch.nn.functional.pad(depth, (1, 0))[0] + physical[0]
         view = torch.nn.functional.pad(ancestors[0], (1, 0, 1, 0))
         view[:, 0] = True
         mask = (self.all_pos[None] < physical[0]).expand(ids.size(1), -1).clone()
         mask.index_copy_(1, physical, view)
-        return self.step(ids, position, layout=(physical, mask))
+        return self.step(ids, position, layout=(physical, mask), shared=shared)
 
     @torch.inference_mode()
-    def capture_tree(self, k=15):
-        if not self.all_pos.is_cuda or self.tree_graph is not None or k != 15:
+    def capture_tree(self, k=15, *, shared=False):
+        current = self.shared_graph if shared else self.tree_graph
+        if (not self.all_pos.is_cuda or current is not None or k != 15 or (shared and not self.ordered)
+                or self.captured_options not in (None, (self.ordered, self.uniform_norm, self.uniform_silu))):
             raise ValueError("Expected one CUDA capture of 15 tree nodes")
         worker = torch.cuda.Stream()
         worker.wait_stream(torch.cuda.current_stream())
@@ -89,27 +122,33 @@ class TreeQwen(StaticQwen):
             depth = self.all_pos[1:k+1].clone()[None]
             visible = torch.ones((1, k, k), device=ids.device, dtype=torch.bool).tril()
             for _ in range(2):
-                self.tree_step(ids, physical, depth, visible)
+                self.tree_step(ids, physical, depth, visible, shared=shared)
             worker.synchronize()
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph, stream=worker):
-                out = self.tree_step(ids, physical, depth, visible)
-            self.tree_graph = (graph, ids, physical, depth, visible, out)
+                out = self.tree_step(ids, physical, depth, visible, shared=shared)
+            if shared:
+                self.shared_graph = (graph, ids, physical, depth, visible, out)
+            else:
+                self.tree_graph = (graph, ids, physical, depth, visible, out)
             self.captured_options = self.ordered, self.uniform_norm, self.uniform_silu
         torch.cuda.current_stream().wait_stream(worker)
 
-    def verify_tree(self, ids, tree, cache):
+    def verify_tree(self, ids, tree, cache, *, shared=False):
         start = cache.get_seq_length()
         k = ids.size(1)
         if (start < 1 or start+k > self.capacity or not 1 < k <= 16 or ids.shape != (1, k)
                 or tree.depth.shape != (1, k-1) or tree.visible.shape != (1, k-1, k-1)):
             raise ValueError("Invalid packed block geometry")
         physical = self.all_pos[start:start+k]
-        if self.tree_graph is None:
+        graph_data = self.shared_graph if shared else self.tree_graph
+        if graph_data is None:
+            if shared:
+                raise ValueError("Missing shared-history graph")
             return self.tree_step(ids, physical, tree.depth, tree.visible)
         if self.captured_options != (self.ordered, self.uniform_norm, self.uniform_silu):
             raise ValueError("The verifier changed after tree capture")
-        graph, dst, slots, depth, visible, out = self.tree_graph
+        graph, dst, slots, depth, visible, out = graph_data
         if dst.shape != ids.shape:
             raise ValueError("The tree width differs from the recorded graph")
         dst.copy_(ids)
@@ -149,11 +188,16 @@ class Proposal:
         raw = transition_scores(stash, b.norm, cand, ids, b.head, b.tg, b.tsv, b.bias)
         scores = (raw-raw.amax(-1, keepdim=True))/stash[1][1:, None, None].clamp_min(1e-6)
         self.tree = pack(scores[None], rows=15, **MODES[self.mode])
+        if self.mode == "tree-repair":
+            from .frontier import refine
+            self.tree = refine(self.tree, scores[None])
         return self.tree.tokens(cand[None])
 
 
 MODES = {"tree-unit": {}, "tree-half": {"temperature": .5},
-         "tree-double": {"alternatives": 2}, "tree-seven": {"keep": 7}}
+         "tree-double": {"alternatives": 2}, "tree-seven": {"keep": 7},
+         "tree-repair": {}, "tree-unit-segments": {"path_order": True},
+         "tree-double-segments": {"alternatives": 2, "path_order": True}}
 
 
 class TreeDraft(RivalDraft):
@@ -162,6 +206,7 @@ class TreeDraft(RivalDraft):
             raise ValueError(policy)
         model, bridge = parts
         super().__init__((model, Proposal(bridge, policy)), "dspine", "fresh", target)
+        self.policy = policy
 
     @torch.inference_mode()
     def generate_tree(self, target, prefix, cap, eos, *, audit=False):
@@ -184,7 +229,9 @@ class TreeDraft(RivalDraft):
             block, _ = self.propose(tokens, start)
             tree = self.refiner.tree
             submitted = torch.cat((tokens[:, start:start+1], block.ids), 1)
-            out = target.verify_tree(submitted, tree, cursor)
+            ordered = self.policy.endswith("-segments")
+            shared = ordered or self.policy.endswith("-shared")
+            out = target.verify_tree(submitted, tree, cursor, shared=shared)
             best = out.logits.argmax(-1)
             k = block.ids.size(1)
             trace = torch.cat([block.ids, tree.parent, best], 1)[0].tolist()
@@ -195,10 +242,19 @@ class TreeDraft(RivalDraft):
             rounds.append([k, hits, n, 0] + ([guesses, top, parents] if audit else []))
             if ids[-1] in eos or start+n+1 == end:
                 break
-            order = tokens.new_tensor(chosen)
-            tokens[:, start+1:start+1+n] = best.index_select(1, order)
-            target.commit(cursor, order)
-            history = [out.hidden_states[j+1].index_select(1, order) for j in self.model.target_layer_ids]
+            if ordered:
+                pieces = segments(chosen)
+                tokens[:, start+1:start+1+n] = accepted_view(best, pieces)
+                copy_segments(target.storage, start, pieces)
+                cursor.size += n
+                history = [accepted_view(out.hidden_states[j+1], pieces)
+                           for j in self.model.target_layer_ids]
+            else:
+                order = tokens.new_tensor(chosen)
+                tokens[:, start+1:start+1+n] = best.index_select(1, order)
+                target.commit(cursor, order)
+                history = [out.hidden_states[j+1].index_select(1, order)
+                           for j in self.model.target_layer_ids]
             self.slices.append(torch.cat(history, dim=-1))
             start += n
         return ids, rounds

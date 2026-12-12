@@ -9,6 +9,19 @@ from .graphdraft import prepare
 from .pilot import append, make, run_one
 
 
+def segment_groups():
+    return [
+        ("target", ("hf", "graph", "serial", "block-control")),
+        ("dspark", ("graph-7", "graph-11")),
+        ("dflash-author", ("graph-15",)),
+        ("dflash-deepspec", ("graph-7",)),
+        ("xpress", ("graph-512", "graph-full")),
+        ("dspine", ("graph-15", "graph-tree-chain", "graph-tree-double",
+                    "graph-tree-double-shared", "graph-tree-double-segments",
+                    "graph-tree-unit-segments", "graph-tree-repair-shared")),
+    ]
+
+
 def joint_groups():
     return [
         ("target", ("hf", "graph", "serial", "block-control")),

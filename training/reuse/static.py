@@ -106,7 +106,7 @@ class StaticQwen:
         cache.size = n
         return SimpleNamespace(logits=out.logits, hidden_states=out.hidden_states)
 
-    def step(self, ids, positions, *, layout=None, observe=None):
+    def step(self, ids, positions, *, layout=None, observe=None, shared=False):
         target = self.original.model
         linear = self.linear
         if self.uniform_norm:
@@ -147,7 +147,7 @@ class StaticQwen:
                 observe(i, norm=norm, query=qp, key=kp, query_norm=qn, key_norm=kn,
                         value=v.transpose(1, 2), query_rope=q.transpose(1, 2), key_rope=k.transpose(1, 2))
             if self.ordered:
-                y = chronological(q, key, value, positions, path)
+                y = chronological(q, key, value, positions, path, shared=shared)
             else:
                 y = attention(q, key, value, visible)
             hidden = y.view(1, n, -1)

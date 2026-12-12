@@ -37,7 +37,7 @@ def pattern_for(key, policy, device):
         return torch.ones((16, 16), dtype=torch.bool, device=device)
     if key == "dflash-author" and policy == "graph-15":
         return torch.ones((16, 16), dtype=torch.bool, device=device)
-    if key == "dspine" and (policy == "graph-15" or policy.removeprefix("graph-") in MODES
+    if key == "dspine" and (policy == "graph-15" or policy.removeprefix("graph-").removesuffix("-shared") in MODES
                             or policy == "graph-tree-chain"):
         return torch.ones((16, 16), dtype=torch.bool, device=device).tril()
     raise ValueError((key, policy))
@@ -49,7 +49,7 @@ class GraphDraft(ParallelDraft):
         if key in {"xpress", "dspine"}:
             model, self.refiner = weights
             if policy.startswith("graph-tree-"):
-                self.refiner = Proposal(self.refiner, policy.removeprefix("graph-"))
+                self.refiner = Proposal(self.refiner, policy.removeprefix("graph-").removesuffix("-shared"))
         else:
             model = weights
         sample = model.fc.weight
