@@ -45,7 +45,7 @@ def view(starts, n, width, mode):
     return pos, mask
 
 
-def scores(draft, features, tokens, starts, width, mode):
+def scores(draft, features, tokens, starts, width, mode, *, return_states=False):
     n = tokens.size(1)
     pos, mask = view(starts, n, width, mode)
     noise = tokens.new_full((len(starts), width), draft.mask_token_id)
@@ -54,7 +54,10 @@ def scores(draft, features, tokens, starts, width, mode):
         target_hidden_states=features, noise_embedding=draft.embed_tokens(noise.reshape(1, -1)),
         position_ids=torch.cat([torch.arange(n, device=tokens.device)[None], pos], 1),
         attention_mask=mask, use_cache=False, is_causal=False)
-    return draft.compute_logits(h).reshape(len(starts), width, -1)
+    base = draft.compute_logits(h).reshape(len(starts), width, -1)
+    if return_states:
+        return base, h.reshape(len(starts), width, -1)
+    return base
 
 
 def shortlist(model, base, anchor, k):

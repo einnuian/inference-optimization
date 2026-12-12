@@ -168,6 +168,7 @@ def generate(target, prefix, draft, cap, eos, *, audit=False, shape_control=0):
     if draft is not None:
         draft.begin(tokens, prefill, positions, start)
     del prefill
+    save_discarded = getattr(draft, "save_discarded", None)
     while start + 1 < end:
         if cache.get_seq_length() != start:
             raise RuntimeError("Verifier prefix length differs")
@@ -207,6 +208,10 @@ def generate(target, prefix, draft, cap, eos, *, audit=False, shape_control=0):
         if stopped or start + n + 1 == end:
             break
         draft.update(out, block, guesses, truth, n, tokens[:, start+1:start+1+n])
+        if save_discarded is not None:
+            # Row zero reads the committed anchor. Guess j is input to row j+1.
+            # The last committed row predicted Qwen's correction and is excluded.
+            save_discarded(block.ids[0, n-1:], best[0, n:])
         start += n
     if len(ids) > cap or (len(ids) < cap and ids[-1] not in eos):
         raise AssertionError("Invalid termination")

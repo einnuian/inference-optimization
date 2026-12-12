@@ -20,8 +20,9 @@ class Memory:
         self.x = self.x[:, :length]
 
 
-class Teacher:
+class Teacher(nn.Module):
     def __init__(self):
+        super().__init__()
         self.emb = nn.Embedding(41, 16).requires_grad_(False)
         self.lm = nn.Linear(16, 41, bias=False).requires_grad_(False)
 
@@ -81,8 +82,14 @@ class TestLearnability(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             a = run_arm(self.net, self.batches, "prefix", "stored", **opts)
             b = run_arm(self.net, self.batches, "uniform", "fit", **opts)
+            c = run_arm(self.net, self.batches, "overlap", "stored", **opts)
+            d = run_arm(self.net.bfloat16(), self.batches, "overlap", "fit", **opts)
+        self.assertLess(c[-1]["loss"], c[0]["loss"])
+        self.assertLess(d[-1]["loss"], d[0]["loss"])
+        self.net.float()
         for k in range(3):
             self.assertEqual(a[k]["consecutive"], b[k]["consecutive"])
+            self.assertEqual(a[k]["consecutive"], c[k]["consecutive"])
         self.assertLess(a[-1]["loss"], a[0]["loss"])
         self.assertLess(b[-1]["loss"], b[0]["loss"])
         with self.assertRaises(ValueError):

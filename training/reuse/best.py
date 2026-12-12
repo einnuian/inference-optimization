@@ -9,7 +9,7 @@ from .fork import Packed
 def reference(logp, rows=15):
     """Expand the highest-mass pending edge. Break ties by parent, then lane index."""
     if (logp.ndim != 4 or logp.shape[-2:] != (16, 16) or not 1 <= rows <= 31
-            or logp.size(0) < 1 or logp.size(1) not in (7, 15)
+            or logp.size(0) < 1 or logp.size(1) not in (7, 11, 15)
             or not torch.isfinite(logp).all() or (logp > 0).any()):
         raise ValueError("Expect a finite table of log probabilities")
     n, d = logp.shape[:2]
@@ -31,6 +31,14 @@ def reference(logp, rows=15):
         next_edge = logp[batch, step.clamp_max(d-1), token]
         todo[:, j] = (value[:, None]+next_edge).masked_fill(step[:, None] == d, -torch.inf)
     return Packed(lane[:, 1:], depth[:, 1:], ancestry[:, 1:, 1:], parent[:, 1:])
+
+
+def search_tree(scores, rows):
+    """Keep the same tie order for the GPU graph and the CPU reference."""
+    if scores.is_cuda:
+        from .best_kernel import search
+        return search(scores, rows=rows)
+    return reference(scores.float().log_softmax(-1), rows)
 
 
 def layout(parents):

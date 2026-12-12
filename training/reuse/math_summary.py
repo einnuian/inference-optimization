@@ -12,7 +12,7 @@ import numpy as np
 from ..candidate_retention import sha_file
 from .artifacts import read
 from .compare import ratio
-from .complete_math import GROUPS, SCRATCH
+from .complete_math import SCRATCH, study_groups
 from .joint import order_for
 from .math_panel import CAP
 from .paired import export
@@ -20,6 +20,25 @@ from .serving import ENGINES, comparison, plan
 from .summarize import checked_lines
 
 VALID = {"correct", "no_box", "invalid_box", "wrong", "capped"}
+
+
+def study_methods(identity, checks):
+    cap = identity.get("suffix_ids")
+    methods = [(key, p) for key, ps in study_groups(cap) for p in ps]
+    if cap is not None:
+        from .narrow import ORDER_SHA
+        count = checks.get("warmups", 0)
+        if identity.get("vocabulary") != ORDER_SHA or type(count) is not int or count < 1:
+            raise ValueError("Missing vocabulary provenance or warmup results")
+        expected = {(k,p,i) for k,p in methods if "vocab-" in p for i in range(count)}
+        for record in checks.get("projections", []):
+            key = (record["key"], record["policy"], record["warm"])
+            if key not in expected or not cap <= record["rows"] <= record["capacity"]:
+                raise ValueError("Invalid or repeated projection check")
+            expected.remove(key)
+        if expected:
+            raise ValueError("Incomplete suffix projection checks")
+    return methods
 
 
 def read_records(folder):
@@ -41,7 +60,7 @@ def read_records(folder):
         raise ValueError("Different cards, requests, revision or generation policy")
     if sha_file(base/"checks.json") != control["checks"]:
         raise ValueError("Missing verifier checks")
-    methods = [(key, p) for key, ps in GROUPS for p in ps]
+    methods = study_methods(control["identity"], read(base/"checks.json"))
     if "compact" in control["weights"]:
         methods.extend(("compact", p) for p in SCRATCH)
     if ["/".join(m) for m in methods] != control["methods"]:
@@ -84,7 +103,7 @@ def validate(rows, n, native):
     return seconds, answers
 
 
-def summarize(identity, records, trials=10000):
+def checked_tables(identity, records):
     n = identity["n"]
     if n not in (4, 8, 16, 32) or identity["cap"] != CAP:
         raise ValueError("Wrong math comparison length")
@@ -94,6 +113,12 @@ def summarize(identity, records, trials=10000):
         for (_, _, j), (h, count, outcome) in answers.items():
             if checksums.setdefault((j, h), (count, outcome)) != (count, outcome):
                 raise ValueError("Identical output received different scores")
+    return tables
+
+
+def summarize(identity, records, trials=10000):
+    n = identity["n"]
+    tables = checked_tables(identity, records)
     results = []
     for method in sorted(tables):
         native = method.startswith("vllm/")

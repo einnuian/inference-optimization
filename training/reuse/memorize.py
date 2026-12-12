@@ -19,6 +19,7 @@ from .artifacts import device_info, digest, read, snapshot, target_model
 from .compact import Compact, CompactDraft, Config
 from .decode import decode_head
 from .diagnostic import compact_score, read_compact
+from .overlap import OverlapDraft, components, objective, slot_weights
 from .paired import export, load
 from .readout import frames
 from .supervision import loss_and_stats, selection
@@ -72,6 +73,13 @@ class Batch:
         if turns <= 0 or len(h) % turns:
             raise ValueError("Expected equal counts per training turn")
         # The full study normalizes each turn before averaging gradients.
+        if mode == "overlap":
+            z = model.previous(target.get_input_embeddings()(self.previous))
+            confidence = model.confidence_logits(h, z)
+            pieces = [t.chunk(turns) for t in (draft, self.teacher, self.actual, confidence,
+                                               slot_weights(self.valid))]
+            return torch.stack([objective(components(*p)[0], p[-1].sum())
+                                for p in zip(*pieces)]).mean()
         parts = [t.chunk(turns) for t in (h, draft, self.hidden, self.teacher, self.actual, self.valid)]
         return torch.stack([loss_and_stats(*z, mode=mode)[0] for z in zip(*parts)]).mean()
 
@@ -161,7 +169,8 @@ def evaluate(model, target, batch):
 def run_arm(target, batches, mode, source, *, turns=BATCH, config=Config(), steps=(0, 16, 64, 128, 256)):
     device = batches["fit"].previous.device
     torch.manual_seed(SEED)
-    model = Compact(config).to(device)
+    model = (OverlapDraft(config) if mode == "overlap" else Compact(config)).to(device)
+    cast = device.type == "cuda" or target.get_output_embeddings().weight.dtype == torch.bfloat16
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate(1), betas=(.9, .95),
                                   weight_decay=.01, fused=device.type == "cuda")
     start, records = time.perf_counter(), []
@@ -170,14 +179,14 @@ def run_arm(target, batches, mode, source, *, turns=BATCH, config=Config(), step
             model.train()
             optimizer.param_groups[0]["lr"] = learning_rate(step)
             optimizer.zero_grad(set_to_none=True)
-            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=cast):
                 loss = batches[source].loss(model, target, mode, turns)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
             optimizer.step()
         if step in steps:
             model.eval()
-            with torch.no_grad(), torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+            with torch.no_grad(), torch.autocast(device.type, dtype=torch.bfloat16, enabled=cast):
                 value = float(batches[source].loss(model, target, mode, turns))
                 if not math.isfinite(value):
                     raise FloatingPointError("Nonfinite objective")

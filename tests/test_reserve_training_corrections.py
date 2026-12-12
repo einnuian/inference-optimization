@@ -264,6 +264,7 @@ class TrainerContinuationIntegrationTests(unittest.TestCase):
 
         class CpuTorch:
             cuda = SimpleNamespace(is_available=lambda: True, is_bf16_supported=lambda: True,
+                device_count=lambda: 1,
                 get_device_name=lambda *args: "NVIDIA H100 (CPU orchestration fixture)",
                 synchronize=lambda *args: None, max_memory_allocated=lambda: 0)
             device = staticmethod(lambda *args: torch.device("cpu"))

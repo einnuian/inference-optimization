@@ -57,8 +57,8 @@ def audit_tree(events, ids, eos, cap):
         raise AssertionError("Visible response differs from tree audit")
 
 
-def segments(rows):
-    """Represent any one-deviation acceptance by at most two contiguous ranges."""
+def contiguous_pair(rows):
+    """Return the two ranges for a simple path. A second gap requires a gather."""
     if not rows or rows[0] != 0:
         raise ValueError("Missing anchor")
     end = len(rows)
@@ -66,9 +66,19 @@ def segments(rows):
     if first == end:
         return first, first, 0
     source = rows[first]
-    if source < first or any(j != source+i for i, j in enumerate(rows[first:])):
-        raise ValueError("Expected at most one gap in the accepted path")
+    if source < first or any(b <= a for a, b in zip(rows[first:], rows[first+1:])):
+        raise ValueError("Expected increasing indices on a path")
+    if rows[-1] != source+end-first-1:
+        return None
     return first, source, end-first
+
+
+def segments(rows):
+    """The restricted path order guarantees at most one gap."""
+    pieces = contiguous_pair(rows)
+    if pieces is None:
+        raise ValueError("Expected at most one gap in the accepted path")
+    return pieces
 
 
 def copy_segments(storage, start, pieces):
@@ -183,6 +193,7 @@ class Proposal:
         self.base = bridge
         self.write_layer = bridge.write_layer
         self.mode = mode
+        self.divisor = 1.
         self.tree = None
 
     def select(self, scores, stash, ids):
@@ -197,12 +208,19 @@ class Proposal:
             cand = b.kernels.topk_ids(scores, 16)
         else:
             cand = scores.argsort(dim=-1, descending=True, stable=True)[:, :16].sort(-1).values
+        return self.select_candidates(cand, stash, ids)
+
+    def select_candidates(self, cand, stash, ids):
+        b = self.base
         raw = transition_scores(stash, b.norm, cand, ids, b.head, b.tg, b.tsv, b.bias)
         scores = (raw-raw.amax(-1, keepdim=True))/stash[1][1:, None, None].clamp_min(1e-6)
-        rows = 31 if self.mode in ("tree-best31", "tree-branch31-segments") else 15
-        if self.mode in ("tree-best", "tree-best31"):
-            from .best_kernel import search
-            self.tree = search(scores[None], rows=rows)
+        mode = self.mode.removesuffix("-flex")
+        rows = 31 if mode in ("tree-best31", "tree-branch31-segments") else 15
+        if mode in ("tree-best", "tree-best31"):
+            from .best import search_tree
+            self.last_grid = cand[None], scores[None]
+            ranking = scores if self.divisor == 1. else scores.float()/self.divisor
+            self.tree = search_tree(ranking[None], rows)
         else:
             self.tree = pack(scores[None], rows=rows, **MODES[self.mode])
         if self.mode == "tree-repair":
@@ -213,6 +231,7 @@ class Proposal:
 
 MODES = {"tree-unit": {}, "tree-half": {"temperature": .5},
          "tree-double": {"alternatives": 2}, "tree-seven": {"keep": 7},
+         "tree-best-flex": {}, "tree-best31-flex": {},
          "tree-best31": {}, "tree-branch31-segments": {"alternatives": 2, "path_order": True},
          "tree-best": {}, "tree-packed": {"alternatives": 2, "path_order": True},
          "tree-repair": {}, "tree-unit-segments": {"path_order": True},
@@ -261,8 +280,11 @@ class TreeDraft(RivalDraft):
             rounds.append([k, hits, n, 0] + ([guesses, top, parents] if audit else []))
             if ids[-1] in eos or start+n+1 == end:
                 break
-            if ordered:
-                pieces = segments(chosen)
+            pieces = segments(chosen) if ordered else None
+            if self.policy.endswith("-flex-shared"):
+                # Search can take any number of turns. Only the realized path matters.
+                pieces = contiguous_pair(chosen)
+            if pieces is not None:
                 tokens[:, start+1:start+1+n] = accepted_view(best, pieces)
                 copy_segments(target.storage, start, pieces)
                 cursor.size += n
@@ -274,6 +296,8 @@ class TreeDraft(RivalDraft):
                 target.commit(cursor, order)
                 def take(x):
                     return x.index_select(1, order)
+            if getattr(self, "short", None) is not None and self.short.mode == "verified":
+                self.short.accept(take(out.logits)[0])
             if hasattr(self, "append_raw"):
                 self.append_raw([take(out.hidden_states[j+1])[0, -self.model.c.window:] for j in self.model.c.taps], n)
             else:

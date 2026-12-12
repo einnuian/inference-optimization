@@ -42,10 +42,14 @@ sha256sum --check --quiet release.sha256
 n=${2:?Number of development questions}
 study=${3:?Path to the overlap receipt}
 scratch=${4:-}
+suffix=${5:-}
+if (( $# > 5 )); then exit 2; fi
+case "$suffix" in ""|8192|32768) ;; *) exit 2 ;; esac
 case "$n" in 4|8|16|32) ;; *) exit 2;; esac
 test -s "$study/panel.json"
 dev="$root/envs/baselines-torch291-cu126/bin/python"
 "$dev" -B -m unittest discover -s tests -p 'test_math_summary.py'
+"$dev" -B -m unittest discover -s tests -p 'test_task_cost.py'
 "$dev" -B -m unittest discover -s tests -p 'test_static_qwen.py'
 args=(--gpu "$gpu" --root "$root" --study "$study" --count "$n")
 # Separate interpreters release engine storage between methods. The
@@ -54,6 +58,7 @@ args=(--gpu "$gpu" --root "$root" --study "$study" --count "$n")
 function run_controlled_math() {
     local more=()
     if [[ -n "$scratch" ]]; then more+=(--compact "$scratch"); fi
+    if [[ -n "$suffix" ]]; then more+=(--suffix-ids "$suffix"); fi
     PYTORCH_ALLOC_CONF=expandable_segments:True "$dev" -B -u -m training.reuse.complete_math \
         "${args[@]}" --out "$out/controlled" "${more[@]}"
 }
@@ -69,4 +74,5 @@ run_native_math dflash-author || failed=1
 if ((failed)); then exit 1; fi
 run_native_math compare
 "$dev" -B -m training.reuse.math_summary "$out" > "$out/totals.csv"
+"$dev" -B -m training.reuse.task_cost "$out" > "$out/task-cost.csv"
 echo "Scored all development batches"

@@ -41,11 +41,23 @@ The uniform control gives each valid position equal weight, with the same initia
 
 AdamW uses betas 0.9 and 0.95, weight decay 0.01 and a gradient norm limit of one. The learning rate rises linearly for 64 steps to 0.0004 and falls by cosine decay to 0.00004 at step 2,304. Validation selects by first-position matches, then second-position matches and then lower unweighted mean KL. Each completed run evaluates its selected checkpoint on the development prompts. Only a later comparison that loads the selected model alongside the released competitors on a shared card can rank them.
 
+## Match the DSpark objective on Compact
+
+The new runs initialize the same two-layer model with seed 42. A linear head predicts the overlap between the Qwen and draft distributions from the slot state and predecessor features. The new head adds 4,225 trainable parameters. The shared weights initialize before that head.
+
+We use the [DeepSpec Qwen3-8B configuration](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/config/dspark/dspark_qwen3_8b.py) for the loss. Cross-entropy on the recorded token has weight 0.1. Full-vocabulary L1 distance has weight 0.9. Binary cross-entropy for the confidence prediction has weight one. Its target equals one minus half the detached L1 distance. The weight of slot j is exp(−j/4), starting at zero. Each turn contributes equally to the update. The projection runs in pieces, preserving the denominator across the whole turn.
+
+The matched runs keep the optimizer, eight-turn update, order and 2,304-step schedule above. The first caps each turn at 64 starts. The second nests these draws in a set of up to 512. The assistant-only variant requires two adjacent assistant tokens. The authors also used a larger model, a global batch of 512, ten epochs and a different optimizer schedule. The [reference check](../../tests/check_overlap_reference.py) tests the actual DeepSpec loss and parameter gradients on shared toy inputs.
+
+We select by the total consecutive greedy matches on 128 registered windows. Ties go to more two-token matches, then more first-token matches. The model supplies its own previous predictions. The 256 additional conversations stay outside selection. Keep the fixed checkpoints for comparisons at equal training progress. CPU pilots stop after 256 updates of the same schedule. Each pilot runs independently of the full GPU training.
+
+The depth study crosses DSpark proposal depths of 7, 11 and 15 with 15 and 31 verification nodes. Each graph must recover its own dense greedy chain before timing. The width replay also tests a decision based on the previous proposal after a correction. The vocabulary replay draws its frequent tokens only from the frozen training order. It can add the last 512 input tokens and the 16 leading alternatives at each of the last 32 verified positions. Qwen always uses its full vocabulary.
+
 ## Secondary tests
 
 The A6000 screen reached all seven correct guesses in 134 of 442 fresh DSpark rounds. The second experiment asks whether a block trained for seven predictions can cover 15 at inference. The directed mask lets the extra queries read committed history and the seven original positions. Its first seven queries keep their original attention neighborhood. This property constrains the graph. The arithmetic can still drift.
 
-The `open` control gives every position full visibility within its own block. The `read` queries access only history and the original seven. The `stair` extension also sees earlier additional positions and itself. The `tail` extension lets the new queries read each other. In the offline simulation, the 11-position counters truncate drafts that used 15 queries. The GPU study uses actual widths seven and 15. The authors' original DFlash has a separate 16th row for the anchor.
+The `open` control gives every position full visibility within its own block. The `read` queries access only history and the original seven. The `stair` extension also sees earlier additional positions and itself. The `tail` extension lets the new queries read each other. The earlier simulation in job 14370998 truncates the fifteen-position scores for its eleven-guess control. The subsequent depth experiment computes all three lengths separately. The `core_equal` field compares the first seven guesses across lengths. The `dense_matches` field compares the candidate table with the full chain at one length. The authors' original DFlash has a separate 16th row for the anchor.
 
 The `index` variant keeps the 64 highest base scores for each position. On those candidates, a first-order head defines a function from predecessor index to successor index. The parallel prefix algorithm composes adjacent functions in four doubling stages for 15 guesses. It returns the same path as greedy lookup on those fixed tables. Truncation, ties and lower-precision matrix products can change a draft. Qwen still verifies the resulting token IDs. Prior work includes [corrective prefix attention](https://arxiv.org/abs/2611.31112) and [ReAnchor](https://arxiv.org/abs/2610.26531).
 
@@ -105,3 +117,191 @@ for name in compact continue_control extension greedy_reuse reuse_summary static
     python -B -m unittest discover -s tests -p "test_${name}.py"
 done
 ```
+
+## Compare trained drafters and search policies
+
+The early training comparison crosses the original and DSpark objectives with caps of 64 and 512 starting positions. A fifth arm samples a start only after an assistant token. All five use the first 2,048 turns and stop at update 256 of the original schedule. The CPU runs keep the same model size as the full fits.
+
+The timing script checks the weights against the validation replay. For a comparison at update 2,304, supply the original and two matched overlap training directories. At update 256, supply the four original directories or include the fifth directory with the 512-start prefix control. These directories contain the corresponding training receipts. Set `panel` to the registered validation folder and `replay` to the diagnostic output from those exact fixed checkpoints.
+
+```bash
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --mtp --count 30 \
+    --recipe-runs "${folders[@]}" --recipe-panel "$panel" --final-replay "$replay"
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --search-sweep --count 30
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --vocabulary --count 30
+```
+
+The search comparison holds the transition table fixed within a proposal. It tests best-first search at three depths and two widths. For eleven-position DSpark and fifteen-position DSpine, a paired control always gathers the cache after verification. The second implementation first checks whether it can leave a prefix in place. The vocabulary comparison packs frequent output rows once and times each request with all context updates included.
+
+To reproduce the ten-prompt [paired timing intervals](../../measurements/results/qwen3-draft-reuse/prompt-intervals.csv), run the following command from the repository root. Each of the 92,378 possible count vectors receives its exact multinomial weight.
+
+```bash
+python3 -m training.reuse.prompt_interval measurements/results/qwen3-draft-reuse
+```
+
+The sixth CPU pilot uses the same 64 starts as the overlap run and stops the confidence gradient at the two shared inputs. The confidence head still learns from the overlap target. Include all six fixed checkpoints in a fresh validation replay to compare this pilot alongside the previous five. The receipt check identifies each model by its initialization, order, configuration and source revision.
+
+The history experiment gives the two drafters a list of 8,192 or 32,768 frequent tokens. Both can add the last 512 tokens of a request and the leading 16 predictions from each of 32 committed verifier rows. The wider history stores 48 committed rows. The alternative uses 32 committed rows plus the last verification's discarded predictions. The discarded predictions expire after a single round. Both policies have space for 1,280 additional identifiers. The timing interval includes selection, duplicate filtering, weight gathering and greedy verification. Greedy Qwen always scores all output tokens.
+
+Run the CPU checks before the paired timing comparison. To reproduce the discarded scores, run the first command on its own and again with `--transfer "$transfer"` for the other twenty answers. The one-round study also tests one, four and sixteen suggestions per row on both drafters. It uses the same two panels.
+
+```bash
+sbatch training/reuse/offpath.sbatch
+sbatch training/reuse/one_round.sbatch
+sbatch training/reuse/check_narrow.sbatch --history
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --history --count 30
+python3 -m training.reuse.history_summary measurements/results/qwen3-draft-reuse
+```
+
+The last command compares all 30 recorded answers with the full eleven-slot chain. It holds the three prompts in each benchmark together when resampling the ten benchmarks. The paired bootstrap counts Qwen calls. Only the device comparison measures elapsed time.
+
+### Which tokens survive a tie
+
+The CPU replay keeps the lowest token IDs when scores tie at the sixteenth place. The first version of the live projection used the device's choice among tied scores. On a constructed row with eleven higher scores and a tie for the last five places, the two paths selected different sets.
+
+The revised projection keeps every score above the cutoff and fills the remaining places in global token order. Each warmup checks the retained prompt predictions against the CPU rule. The timed path includes both selection steps. Jobs 14373751 and 14374061 use the earlier code. Keep those measurements separate when estimating the effect of the revised lists. The full-vocabulary baselines retain their own selection routines.
+
+## Repeated training on the same turns
+
+The nine-pass experiment uses the first 2,048 turns from the 64-start overlap run. Each model starts from seed 42 and sees the same order of turns. We reshuffle those turns at the start of each later pass. Every run uses eight turns per update, 256 updates per pass and the original 2,304-update learning-rate schedule. We keep the short windows at the end of each answer fixed. All three models therefore receive 129,260 starts and 897,637 valid token labels per pass.
+
+- The fixed sampler repeats every position from the first pass.
+- The redraw sampler draws a fresh set of full windows on each later pass. A new draw can include positions from earlier passes.
+- The cycle sampler follows one random permutation of eligible starts. It visits all of them before reusing a full window. Adjacent windows can share token labels, so we measure coverage of starts and tokens separately.
+
+The comparison between fixed and redraw isolates the effect of new starts. The comparison between redraw and cycle measures the effect of delaying repeat starts. The original one-pass fit covers 18,432 distinct turns. Comparing it with a nine-pass fit changes the diversity of the examples and how often we use them.
+
+For the three repeated runs, use training revision `4484310`. In its staged directory, check the coverage from the frozen data and submit each rule once.
+
+```bash
+python -B -m training.reuse.revisit --root "$root"
+for rule in fixed redraw cycle; do
+    sbatch training/reuse/overlap.sbatch 64 matched "$panel" "$rule"
+done
+```
+
+For the final comparison, replay the original 64-start overlap weights and the three new `last.pt` files at update 2,304. Use the same four training directories and the new replay with `--recipe-runs` in the timing command above. The timing code verifies the source revision, data order, supervision counts and validation weights for the repeated runs.
+
+## What information survives a rejected draft?
+
+The one-round comparison isolates the source of each stored token. Both policies reserve 16 extra places and expire the list after one round. The first keeps each discarded input token. The second keeps Qwen's prediction immediately after that input. Qwen has already selected those predictions during verification. Neither policy copies rejected states into the attention cache.
+
+We run the pair with two starting lists. The first combines frequent training tokens with the last 512 tokens of the request. The second adds 16 alternatives from each of 32 committed Qwen rows. Each list has its own control with zero carried tokens. The seventh variant keeps 16 candidates per discarded input in addition to the committed history.
+
+A proposed token already belonged to the previous list. While the list retains that token, copying it adds no candidate. Qwen scores the full vocabulary and can therefore suggest a new token. We count the identifiers that enter the list, the first correct tokens they make available and the accepted predictions that use them. The replay reconstructs a rejected path only after the proposal and the correction are fixed.
+
+[NanoSpec](https://arxiv.org/html/2605.26444v2) updates a running vocabulary with draft candidates and target predictions. [Token Recycling](https://arxiv.org/abs/2408.08696) stores target alternatives for later proposals. Our comparison measures the contribution of one token per discarded row for two fixed drafters. A reproduction of NanoSpec would also need its prefill selection, recency rule and GPU implementation.
+
+For each frequency cap, compare the same seven policies on both drafters. The CPU replay covers both caps in one job per panel. The real-model checks and the interleaved GPU measurements use one cap per allocation.
+
+```bash
+sbatch training/reuse/one_round.sbatch --suffix-ids
+sbatch training/reuse/one_round.sbatch --suffix-ids --transfer "$transfer"
+sbatch training/reuse/check_narrow.sbatch --suffix-ids 8192
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --suffix-ids 8192 --count 30
+```
+
+For the larger list, use 32768 in both the real-model check and the paired timing command.
+
+### Can the corrected draft use the discarded Qwen states?
+
+We keep the original eleven-token DSpark chain to identify the first error in each proposal. At that error, Qwen supplies a correction. The next draft starts from the corrected prefix. Each of its eleven queries can read the Qwen states from the discarded suffix once. The replay reconstructs those states on a private copy of the prefix. The first discarded token occupies the same position as the correction.
+
+We hold the sixteen candidate IDs at each position fixed. The model scores the candidates using a weighted sum of discarded states and the original output projection. Two coefficients scale the current scores and the contribution from the discarded states. Two more determine how position and similarity to the new query affect the weights. Qwen retains only the accepted prefix in its cache.
+
+We compare three scales for the original scores. We keep the original scale, halve it or fit a scale from data. Another control uses position alone to weight the discarded states. To test the source of the signal, we substitute an equal number of recent accepted states. To test the importance of matching keys to values, we reverse only the keys. [ReTrace](https://arxiv.org/abs/2608.29748) passes information from discarded states into the draft input. [Carryover](https://arxiv.org/abs/2609.14717) adds temporary context to the drafter. Our test measures how much information the discarded states contribute when the model can only reorder current candidates.
+
+Run `sbatch training/reuse/rejected_memory.sbatch "$transfer"` to fit the coefficients on ten development prompts and evaluate twenty others. Each fit uses the reference path up to the first missing candidate. The evaluation compares trees with 15 and 31 nodes at the same corrections. The output in `memory.csv` counts the tokens returned in the next round, including the correction or bonus from Qwen. The paired 95% intervals in `paired.csv` use 10,000 draws of two whole prompts per benchmark with replacement. Each draw keeps all the corrections for a prompt together.
+
+These measurements describe one round at a time. An end-to-end comparison also needs to follow the starts that each method visits and measure the cost of carrying and reading the states.
+
+## GPU time per correct answer
+
+The complete-answer comparison uses the screened GSM8K development questions in `$panel`. Each question appears twice, once in each order. The model can generate up to 2,048 tokens. The grader checks the number in the last box after Qwen emits its stop token. Time spent on wrong, unboxed, malformed and unfinished answers stays in the numerator. Each group of four in vLLM incurs one batch time.
+
+For a short check, run the first four questions. Use the measured time to set the requested duration for the full 32 questions on the same GPU type. The fourth argument accepts the original compact checkpoint. An empty argument leaves that model out. The fifth argument selects the number of frequent tokens. Omitting the fifth argument reproduces the original comparison.
+
+```bash
+sbatch --gres=gpu:A6000:1 training/reuse/solve.sbatch A6000 4 "$panel" "" 8192
+sbatch --gres=gpu:A6000:1 training/reuse/solve.sbatch A6000 32 "$panel" "" 8192
+```
+
+The `totals.csv` file reports exact speed ratios for matching outputs. The `task-cost.csv` file compares the fraction correct and GPU time per correct answer for each pair. A positive value for `saved_per_correct_pct` means that the first method spent less time per correct answer. Check the accuracy difference in percentage points, the gains and losses and the number of identical outputs alongside that value. These comparisons describe the development panel.
+
+The paired bootstrap draws 10,000 samples. Each draw keeps both repeats together. For single requests we resample questions within the four length groups. For batches of four we resample whole batches. Each batch contains one question from each length group. The four-question check has one batch, so we omit intervals. If either method gets zero answers right in any draw, the cost interval stays empty. The table reports how many draws had a defined comparison.
+
+## Comparing two and four layers
+
+The depth experiment starts two additional mixer layers at the identity. We initialize the entire two-layer model from seed 42. For each new mixer, we draw its weights from a separate random stream and set the two output projections to zero. The attention and feed-forward residuals therefore start at zero. The first optimizer update changes the output projections. The remaining weights in each added layer can then receive gradients.
+
+With the confidence head, the parameter count goes from 68,258,945 to 95,526,017. The number of predicted positions stays at seven. The two models share the same initial parameters wherever the shapes agree. The test compares the predicted states, predecessor corrections and confidence logits at full size on synthetic inputs in FP32 and mixed BF16. The extra parameters also change the norm used for gradient clipping. We record that norm at every update.
+
+The training recipe comes from the original 128 selection windows at update 2,304. Rank the models by the total number of consecutive matches. Break ties using the number of windows with two or more matches, then the number with any match. An exact tie follows the order in `capacity.PRIMARY` and then `revisit.RULES`. The replay includes the original objective and both matched overlap fits. A second comparison can also include all three repeated runs. The 256 additional windows stay outside the ranking.
+
+For the depth experiment, supply the original feature panel and a single replay of the eligible final weights. The run records the selected two-layer weight digest and initializes all four layers from scratch. Submit from the same release to resume an interrupted run.
+
+```bash
+sbatch --job-name=hpml-depth-fit training/reuse/overlap.sbatch --capacity "$panel" "$selection_replay"
+```
+
+Use the same two training directories and the same validation panel for the paired speed comparison. The timing job checks that the smaller model agrees with its selection replay and that both training runs consumed identical numbers of tokens and labels.
+
+```bash
+sbatch training/reuse/diagnostic.sbatch --compact "$small/last.pt" "$deep/last.pt" --replay "$panel"
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --mtp \
+       --recipe-runs "$small" "$deep" --recipe-panel "$panel" --count 30 \
+       --capacity-replay "$selection_replay" --final-replay "$paired_replay"
+```
+
+Use training revision `450fa67` for the deeper model. The second command takes the paired replay from the first command and the earlier replay used for selection. Report both the time to train and the elapsed request time on the same card for the two trained models.
+
+### Measuring the effect of one correction
+
+Add `--trace-ranks` to a compact validation replay with `--replay "$panel"`. After the draft is complete, the diagnostic holds its position scores fixed. It records the rank of each greedy Qwen token when the preceding token is correct. Rank ties favor the smaller token ID. The first rank greater than one must reproduce the original match length. The additional computation runs only during validation.
+
+Run `python3 -m training.reuse.on_path "$panel" --replay "$paired_replay"` to compare two hypothetical trees with fourteen nodes each. One tree follows both leading choices at the root for seven positions. The other places a single second choice at each of the seven positions along the main path. The summary also counts how far the model would advance with the opening token supplied or its first mistake corrected. A supplied token contributes to the total. The analysis leaves the checkpoint selection and the GPU timings unchanged.
+
+## How much weight should alternative paths receive?
+
+We compare the unmodified tree search with two versions that divide the transition scores by 1.5 or 2 before normalization. The divisor changes how many nodes the search assigns to competing paths. Each row keeps the same leading token. Qwen verifies the resulting tree with its ordinary greedy rule.
+
+We run all three settings at 15 and 31 nodes with DSpark at depths eleven and fifteen and with DSpine at depth fifteen. The same allocation also runs the original chains, DFlash, XPress and serial Qwen. The preflight check compares the candidate IDs and unscaled transition scores exactly within each family. It reconstructs each tree independently from the scaled probabilities. With two warmup prompts the comparison produces 36 checks across the 18 trees.
+
+1. Run `sbatch training/reuse/check_narrow.sbatch --tree-temperature` to check the loaded weights and token histories on a CPU node.
+2. Run `sbatch --gres=gpu:1 --constraint='A6000|l40|l40s' training/reuse/controlled.sbatch auto --joint --tree-temperature --count 30` to measure complete requests on one RTX A6000, L40 or L40S.
+
+Report the results of all three settings for each drafter. Pair each change with the unmodified search at the same width and depth. The timed portion includes the division, tree construction, Qwen verification and cache updates.
+
+## How many turns contribute to each update?
+
+The 64-start overlap comparison uses the same 18,432 turns in the same order. We draw each turn's windows using its position in that order. We average the per-turn gradients before clipping and apply AdamW after 8, 64 or 512 turns. The corresponding runs finish at updates 2,304, 288 and 36. All three runs use 1,167,256 starting positions and 8,105,875 labels.
+
+The learning rate follows the number of turns consumed. Every run reaches 0.0004 at turn 512 and finishes at 0.00004. A batch of 512 reaches the peak on its first update. Changing the batch size also changes the number of times AdamW updates its moments and clips the gradient. The experiment measures that combined effect at a fixed amount of training data. The DSpark configuration uses 512 examples per update and ten passes over a larger collection.
+
+Use the original 64-start overlap run for the eight-turn reference. The two additional training runs use revision `711f5f847f719dd994b5150bfc7f40fccaa9ef6c`. Set `panel` to the pinned feature directory.
+
+```bash
+sbatch training/reuse/overlap.sbatch --batch 64 "$panel"
+sbatch training/reuse/overlap.sbatch --batch 512 "$panel"
+```
+
+With all three runs complete, replay their `last.pt` files together with `--trace-ranks` on the same panel. Use the three training directories and this replay with the `--recipe-runs` command. The timing script checks the training inputs, label counts, final updates and weight hashes. For these runs it records the common number of turns and each model's update count. The 256-turn evaluation falls inside the first 512-turn batch. The shared comparisons use completed batches only.
+
+## Transferring the DSpark settings together
+
+The compact transfer starts from random weights. It imports DeepSpec's anchor sampler and BF16 optimizer at revision `005e03b`. We keep the two-layer compact model, its seven predictions and our local Qwen turns. Each turn contains one answer and its prompt, including earlier conversation history. We keep the full token sequence as we did in the December 5–6 local DSpark run. DeepSpec's public input pipeline can train on multiple turns together and truncates each example at 4,096 tokens.
+
+The transfer follows the single-GPU order and per-turn seeds in `train_native.py`. Each pass shuffles 18,618 turns, uses the first 18,432 and leaves 186 out. The sampler selects at most 512 preceding tokens with an adjacent assistant target. We project 64 starts at a time and keep the whole turn's denominator. Cross-entropy uses BF16 scores in this arm. The existing mixed-precision runs continue to compute cross-entropy in FP32.
+
+We average the gradients of 512 turns per update. We clip the norm at one. AdamW uses the authors' FP32 master weights, zero weight decay and the 360-update schedule from the first step. The first 14 updates cover warmup. We evaluate consecutive matches at updates 4, 14 and each multiple of 36. The saved weights at 4, 36 and 72 make the early learning curve available for replay. The first four updates cover 2,048 turns. The earlier CPU pilots use a different permutation of the data.
+
+1. On a CPU with the checked source available, run `PYTHONPATH=.:tests python3 tests/check_dspark_updates.py --repo "$root/sources/deepspec"`.
+2. For the first 2,048 turns, run `sbatch training/reuse/overlap.sbatch --dspark-recipe "$panel" 4`.
+3. With the same source and output directory, run `sbatch training/reuse/overlap.sbatch --dspark-recipe "$panel" 36` to reach the first complete pass.
+4. For the second pass, use 72 as the final argument. For all ten passes, omit the update number.
+
+The optional stopping point changes only where execution pauses. A planned pause leaves a fixed checkpoint and the optimizer state. A Slurm interruption restarts the incomplete batch from the last full update. Only the completed ten-pass run writes `trained.json`. Each new allocation checks the imported code, sampler, loss, gradients and optimizer restart before training.
+
+We use these runs to test the settings in combination. The matched experiments above isolate the effects of the loss, coverage and number of turns per update.
+
+The four-way timing comparison uses the transfer at revision `83ca3846848d0933598eb38fb2ca81d6d24acc0c` and the three one-pass controls at update 2,304. Replay all four `last.pt` files together after training finishes. Supply the four directories to `--recipe-runs` with the same panel and replay. The receipt records updates and consumed turns separately for every model. The ten-pass model sees ten times as many turns as each control.
