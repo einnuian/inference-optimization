@@ -41,11 +41,11 @@ def copy_prefix(cache, end, make_cache):
     return new
 
 
-def reconstruct(net, cache, end, rejected, *, choose=top16):
+def reconstruct(net, cache, end, rejected, *, choose=top16, depth=DEPTH):
+    if depth not in (DEPTH, 15) or rejected.ndim != 1 or not 1 <= len(rejected) <= depth:
+        raise ValueError("Empty or excessive discarded block for the selected drafter")
     from transformers import DynamicCache
     branch = copy_prefix(cache, end, DynamicCache)
-    if not 1 <= len(rejected) <= DEPTH:
-        raise ValueError("Empty or excessive discarded block")
     out = net.model(input_ids=rejected[None], past_key_values=branch, use_cache=True)
     if out.past_key_values.get_seq_length() != end+len(rejected):
         raise ValueError("Incorrect rejected branch length")

@@ -92,6 +92,10 @@ def require_ordered_verifier(args):
         if (not args.recipe_runs or not args.recipe_panel or not args.final_replay or not args.mtp
                 or args.compact or args.equal_weight or args.matched_extra):
             raise ValueError("Supply the paired training runs, reference panel and replay for --mtp")
+    if getattr(args, "suffix_ids", None) is not None:
+        if args.suffix_ids not in (8192, 32768) or getattr(args, "history", False):
+            raise ValueError("Use one registered list size in a separate suffix comparison")
+        args.history = True
     if getattr(args, "history", False):
         if getattr(args, "vocabulary", False):
             raise ValueError("Run the request history control separately")
@@ -212,7 +216,7 @@ def benchmark(args):
             import time
             from .joint import history_groups, vocabulary_groups
             from .narrow import training_ids, ORDER_SHA
-            groups = history_groups() if args.history else vocabulary_groups()
+            groups = history_groups(args.suffix_ids) if args.history else vocabulary_groups()
             start = time.perf_counter()
             vocab = training_ids(args.root)
             identity.update(vocabulary=ORDER_SHA, ranking_seconds=time.perf_counter()-start)
@@ -416,6 +420,7 @@ def main():
     ap.add_argument("--search-sweep", action="store_true")
     ap.add_argument("--vocabulary", action="store_true")
     ap.add_argument("--history", action="store_true")
+    ap.add_argument("--suffix-ids", type=int, choices=(8192, 32768))
     ap.add_argument("--segments", action="store_true")
     ap.add_argument("--ordered", action="store_true")
     ap.add_argument("--check-order", action="store_true")

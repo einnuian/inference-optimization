@@ -12,6 +12,12 @@ from .vocabulary import CONTEXT, WINDOW, frequency_order
 ORDER_SHA = "46a04ab3210990008aed492ef2fc6bc4dda73c98218fda8c62bf84434dfa5b08"
 
 
+# Each row of the discarded suffix contributes at most one token identifier.
+# Compare two sources with and without alternative tokens from accepted rows.
+SINGLE_IDS = ("proposal", "prediction", "verified-proposal", "verified-prediction")
+ID_STUDY = ("context", "verified", "rejected", *SINGLE_IDS)
+
+
 def training_ids(root):
     order = frequency_order(root)
     if len(order) != 67214 or digest(order.tolist()) != ORDER_SHA:
@@ -30,7 +36,7 @@ class Readout:
 
     def __init__(self, head, order, k, mode, transition=None):
         if (
-            mode not in ("fixed", "context", "verified", "longer", "rejected")
+            mode not in ("fixed", "context", "verified", "longer", "rejected", *SINGLE_IDS)
             or not 16 <= k <= len(order)
             or order.device.type != "cpu"
             or order.ndim != 1
@@ -58,9 +64,12 @@ class Readout:
                 raise ValueError("Require DSpark's first-order correction")
             self.shift = transition.markov_w2.weight.index_select(0, self.core).contiguous()
             self.bytes += self.shift.numel() * self.shift.element_size()
-        self.history = 0 if mode in ("fixed", "context") else WINDOW + 16 * (mode == "longer")
+        simple = mode in ("fixed", "context", "proposal", "prediction")
+        self.history = 0 if simple else WINDOW + 16 * (mode == "longer")
         self.boundary = CONTEXT + 16 * self.history
         extra = 0 if mode == "fixed" else self.boundary + 16 * 16 * (mode == "rejected")
+        if mode in SINGLE_IDS:
+            extra += 16
         self.extra = self.core.new_full((extra,), self.pad)
         self.offset = torch.arange(extra, device=head.device)
         self.first = self.core.new_full((len(head),), extra)
@@ -95,6 +104,18 @@ class Readout:
         if len(rows) < self.history:
             right[: -len(rows)].copy_(right[len(rows) :].clone())
         right[-len(rows) :].copy_(selected)
+
+    def save_discarded(self, proposal, prediction):
+        """Copy one identifier per discarded input from the original GPU tensors."""
+        if (self.mode not in SINGLE_IDS or proposal.shape != prediction.shape
+                or proposal.ndim != 1 or len(proposal) > 15
+                or proposal.dtype != self.core.dtype or prediction.dtype != self.core.dtype
+                or proposal.device != self.core.device or prediction.device != self.core.device):
+            raise ValueError("Expected paired token IDs for a single discarded suffix")
+        ids = proposal if self.mode.endswith("proposal") else prediction
+        buffer = self.extra[self.boundary:]
+        buffer[:len(ids)].copy_(ids)
+        buffer[len(ids):].fill_(self.pad)
 
     def prefix(self, tokens, start):
         if not 0 <= start < tokens.size(1) or tokens.size(0) != 1:
@@ -209,5 +230,15 @@ def history_variants(key):
     }
 
 
+def suffix_variants(key, cap):
+    if cap not in (8192, 32768):
+        raise ValueError("Use an existing frequency list")
+    if key not in ("dspark", "dspine"):
+        return {}
+    control = "graph-11" if key == "dspark" else "graph-15"
+    return {f"graph-vocab-{mode}-{cap}": (control, cap, mode) for mode in ID_STUDY}
+
+
 def projection(key, policy):
-    return (variants(key) | history_variants(key))[policy]
+    return (variants(key) | history_variants(key)
+            | suffix_variants(key, 8192) | suffix_variants(key, 32768))[policy]

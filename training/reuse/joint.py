@@ -71,14 +71,16 @@ def vocabulary_groups():
     ]
 
 
-def history_groups():
-    from .narrow import history_variants
+def history_groups(suffix_ids=None):
+    from .narrow import history_variants, suffix_variants
+    def choices(key):
+        return history_variants(key) if suffix_ids is None else suffix_variants(key, suffix_ids)
     return [
         ("target", ("hf", "graph", "serial", "block-control")),
-        ("dspark", ("graph-7", "graph-11", *history_variants("dspark"))),
+        ("dspark", ("graph-7", "graph-11", *choices("dspark"))),
         ("dflash-author", ("graph-15",)),
         ("xpress", ("graph-512", "graph-full")),
-        ("dspine", ("graph-15", *history_variants("dspine"))),
+        ("dspine", ("graph-15", *choices("dspine"))),
     ]
 
 

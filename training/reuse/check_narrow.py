@@ -30,6 +30,7 @@ def main():
     group_args = parser.add_mutually_exclusive_group()
     group_args.add_argument("--search", action="store_true")
     group_args.add_argument("--history", action="store_true")
+    group_args.add_argument("--suffix-ids", type=int, choices=(8192, 32768))
     args = parser.parse_args()
     root = args.root
     source(root)
@@ -40,8 +41,11 @@ def main():
         qwen.vocabulary_order = training_ids(root)
     prompt = torch.tensor([[17, 10, 17, 28, 19, 10, 19, 28]])
     answer, _ = generate(qwen, prompt, None, 14, set())
-    group = search_groups if args.search else history_groups if args.history else vocabulary_groups
-    for key, policies in group():
+    if args.suffix_ids is not None or args.history:
+        groups = history_groups(args.suffix_ids)
+    else:
+        groups = search_groups() if args.search else vocabulary_groups()
+    for key, policies in groups:
         if key not in ("dspark", "dspine"):
             continue
         if key == "dspine":

@@ -175,3 +175,24 @@ done
 ```
 
 For the final comparison, replay the original 64-start overlap weights and the three new `last.pt` files at update 2,304. Use the same four training directories and the new replay with `--recipe-runs` in the timing command above. The timing code verifies the source revision, data order, supervision counts and validation weights for the repeated runs.
+
+## What information survives a rejected draft?
+
+The one-round comparison isolates the source of each stored token. Both policies reserve 16 extra places and expire the list after one round. The first keeps each discarded input token. The second keeps Qwen's prediction immediately after that input. Qwen has already selected those predictions during verification. Neither policy copies rejected states into the attention cache.
+
+We run the pair with two starting lists. The first combines frequent training tokens with the last 512 tokens of the request. The second adds 16 alternatives from each of 32 committed Qwen rows. Each list has its own control with zero carried tokens. The seventh variant keeps 16 candidates per discarded input in addition to the committed history.
+
+A proposed token already belonged to the previous list. While the list retains that token, copying it adds no candidate. Qwen scores the full vocabulary and can therefore suggest a new token. We count the identifiers that enter the list, the first correct tokens they make available and the accepted predictions that use them. The replay reconstructs a rejected path only after the proposal and the correction are fixed.
+
+[NanoSpec](https://arxiv.org/html/2605.26444v2) updates a running vocabulary with draft candidates and target predictions. [Token Recycling](https://arxiv.org/abs/2408.08696) stores target alternatives for later proposals. Our comparison measures the contribution of one token per discarded row for two fixed drafters. A reproduction of NanoSpec would also need its prefill selection, recency rule and GPU implementation.
+
+For each frequency cap, compare the same seven policies on both drafters. The CPU replay covers both caps in one job per panel. The real-model checks and the interleaved GPU measurements use one cap per allocation.
+
+```bash
+sbatch training/reuse/one_round.sbatch --suffix-ids
+sbatch training/reuse/one_round.sbatch --suffix-ids --transfer "$transfer"
+sbatch training/reuse/check_narrow.sbatch --suffix-ids 8192
+sbatch --gres=gpu:A6000:1 training/reuse/controlled.sbatch A6000 --joint --suffix-ids 8192 --count 30
+```
+
+For the larger list, use 32768 in both the real-model check and the paired timing command.

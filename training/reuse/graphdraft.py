@@ -214,12 +214,14 @@ def prepare(weights, key, policies, target, *, capture=True):
         else:
             cls = GraphTree if p.startswith("graph-tree-") else GraphDraft
             if "vocab-" in p:
-                from .narrow import Readout, projection
+                from .narrow import Readout, SINGLE_IDS, projection
                 control, cap, rule = projection(key, p)
                 g = cls(weights, key, control, target, target.capacity)
                 head = g.model.lm_head if key == "dspark" else g.head
                 markov = g.model.markov_head if key == "dspark" else None
                 g.short = Readout(head.weight, target.vocabulary_order, cap, rule, markov)
+                if rule in SINGLE_IDS:
+                    g.save_discarded = g.short.save_discarded
             else:
                 g = cls(weights, key, p, target, target.capacity)
         if capture:

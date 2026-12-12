@@ -18,5 +18,5 @@ export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK" PYTHONUNBUFFERED=1 PYTHONDONTWRITE
 export REUSE_COMMIT=${REUSE_COMMIT:-$(basename "$PWD")}
 out="$root/research-reuse-dec12/offline/$REUSE_COMMIT/$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
 sha256sum --check --quiet release.sha256
-PYTHONPATH=.:tests "$python" -B -m unittest test_vocabulary test_offpath test_one_round test_narrow
+PYTHONPATH=.:tests "$python" -B -m unittest test_vocabulary test_offpath test_one_round test_narrow test_suffix_ids
 exec "$python" -B -u -m training.reuse.one_round --root "$root" --out "$out" "$@"
