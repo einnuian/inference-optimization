@@ -74,7 +74,7 @@ def evaluate(table, sweep=False):
     return {k: len(visits(v)) for k, v in arms.items()}
 
 
-def export(folder, sweep=False):
+def tables(folder, sweep=False):
     m = read(folder/"study.json")
     exploratory = m["reference"] == TRACE_SHA
     if (m["reference"] not in (TRACE_SHA, PASS_SHA) or m["panel"] != PANEL_SHA
@@ -89,10 +89,14 @@ def export(folder, sweep=False):
         if path.name != r["file"] or sha_file(path) != r["sha256"]:
             raise ValueError("Changed table")
         data = torch.load(path, weights_only=True, map_location="cpu")
-        result = evaluate(data, sweep)
-        if result["chain"] != r["rounds"] or len(data["chain"]) != r["anchors"]:
+        if len(visits(data["chain"])) != r["rounds"] or len(data["chain"]) != r["anchors"]:
             raise ValueError("Different reference")
-        yield dict(prompt=r["prompt"], anchors=r["anchors"], **result)
+        yield r, data
+
+
+def export(folder, sweep=False):
+    for r, data in tables(folder, sweep):
+        yield dict(prompt=r["prompt"], anchors=r["anchors"], **evaluate(data, sweep))
 
 
 def main():
