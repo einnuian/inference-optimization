@@ -117,9 +117,11 @@ def summarize(rows, reference="dspark", trials=4000, seed=20261211):
                 counts[idx] += 1
             n = len(cases)
             sums = totals.sum(axis=0)
-            sampled_n = weights @ counts
+            sampled_n = np.einsum("ig,g->i", weights, counts)
             valid = sampled_n > 0
-            means = (weights[valid] @ totals) / sampled_n[valid, None]
+            means = np.einsum("ig,gj->ij", weights[valid], totals) / sampled_n[valid, None]
+            if not np.isfinite(means).all():
+                raise ValueError("Non-finite bootstrap estimate")
             delta = means - means[:, ref:ref+1]
             low, high = np.quantile(delta, [.025, .975], axis=0)
             for j, name in enumerate(names):

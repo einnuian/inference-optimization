@@ -1,11 +1,12 @@
 # Qwen3-8B development measurements
 
-Each CSV contains the timing and verification counts for one GPU allocation. The rows preserve prompt pairing within the file. The export omits prompt text, token IDs and device identifiers.
+Each A6000 file contains timing and verification counts for one GPU allocation. The rows preserve prompt pairing within the file. The export omits prompt text, token IDs and device identifiers.
 
 | File | Experiment | Commit | Timing records | SHA-256 of the full timing file on the cluster |
 | --- | --- | --- | ---: | --- |
 | [a6000-14370654.csv](a6000-14370654.csv) | Same-card pilot | `6905069` | 240 | `30749ff7db4ce0a2a43bfd3444e8606b3423ac9bfa400cfd746cb9a2e883869a` |
 | [a6000-14370714.csv](a6000-14370714.csv) | New compact model at update 256, uniform weighting | `adcd651` | 80 | `11bbaf5738312b4e755adcbf6a1aed7976de838fca71715967392936bdbaf589` |
+| [a6000-14370945.csv](a6000-14370945.csv) | Fixed-order Qwen | `8717816` | 200 | `8d030dff11b2c8cb56a0675aba05d2fc14f7f2829f1e170906206be25ba7acdd` |
 
 ## Main result
 
@@ -19,7 +20,7 @@ The first compact model reached 35.83 tokens per second against 30.89 for Qwen o
 - `seconds` covers prompt processing through returned token IDs with GPU synchronization. Sum `output_tokens` and divide by summed seconds. The reciprocal times 1,000 gives GPU-seconds per thousand output tokens on the allocated card.
 - `verifier_steps` excludes prefill. Subtract the first token per request before computing tokens per verification. `accepted` excludes bonus and correction tokens.
 - `skipped_drafter_passes` counts reused suffixes. `reused_first_hits` counts those with at least one accepted guess. `full_seven` counts seven-position rounds where all guesses matched.
-- `native_same`, `serial_same` and `block_same` indicate exact output matches to Transformers, the run's serial reference and the eight-row dummy control. In both files the first two references coincide. An empty block field means that the allocation lacked the dummy control. `native_first_difference` uses zero-based positions and stays empty for a match.
+- `native_same`, `serial_same` and `block_same` indicate exact output matches to Transformers, the run's serial reference and the eight-row dummy control. In the first two allocations the first two references coincide. Job 14370945 uses a separate fixed-order serial reference. An empty block field means that the allocation lacked the dummy control. `native_first_difference` uses zero-based positions and stays empty for a match.
 
 See the [experiment protocol](../../../training/reuse/README.md) for the models, limitations and regeneration commands.
 
@@ -30,3 +31,17 @@ See the [experiment protocol](../../../training/reuse/README.md) for the models,
 Repeating the last score vector for the remaining steps needed 212 calls. The extra queries must beat that cheap extension. Restricting the candidate set to 64 per position increased the 198 calls to 213. The GPU comparison therefore includes the full head and a separate restricted version. The primary follow-up compares `stair-15-full` against `fresh`. Compare also with `open-15-full`, `read-15-full`, `tail-15-full`, `last-15-full` and `stair-11-full`. These choices follow the CPU evidence. A separate panel must confirm any discovery.
 
 The file identifies each prompt by public source. The variant columns count simulated calls. The final three columns give the original token count and the two numbers of retained predictions. The study assumes fixed answers. Only the GPU timing can establish whether longer rounds improve speed.
+
+## Can reuse reduce GPU time when every method gives the same answer?
+
+Job 14370945 runs Qwen with a fixed order for the operations that depend on the number of rows. Each of the six speculative methods returned the same token sequence as this serial Qwen on 20 of 20 requests. All six also agreed with the eight-row control. The serial reference agreed with Transformers on seven of ten prompts, each repeated twice. The paired speed comparison applies to the fixed-order implementation.
+
+Fresh DSpark used 464 drafter calls and 464 verification rounds. The two checks allowed reuse in 18 of 468 rounds, so the drafter ran 450 times. Reuse therefore saved 14 calls across the same answers and required four more verifications. Fresh DSpark used 8.644 GPU-seconds per 1,000 tokens. Selective reuse used 8.654. Resampling whole prompts gives a 95% interval of 0.985 to 1.014 for the throughput ratio. We found no measurable gain.
+
+## Where does the compact model first lose tokens?
+
+[The validation comparison](paired-14371435.csv) uses commit `cee8f2a`. The selection sample has 128 cuts from 119 conversation groups. An additional sample has one cut from each of 256 other groups. The CPU run fed every model the same prefix. Qwen supplied the greedy continuation after the cut. For the separate forced prediction score, Qwen and the drafter both saw the preceding tokens from the stored answer.
+
+At update 1,024 the compact model predicted the first token correctly on 148 of the 256 additional cuts. DSpark matched 231. The compact model matched both initial tokens on 65 of 254 eligible cuts. Given the stored history, the model matched Qwen’s choice at the second position on 99 of 254 cuts. The two measures use different histories. DSpark scored 201 and 220. The compact model needs a stronger prediction at each position even when we supply the preceding token. Training the two objectives for the same number of updates will let us compare the objectives.
+
+Each row gives one model and metric. `matched_prefix` counts consecutive greedy matches, with a maximum of seven. `base_prefix` uses the scores before the previous-token adjustment. `prefix_j` requires j consecutive matches. `forced_j` measures the prediction at j given the stored history. Each denominator counts eligible cuts for that metric. `rank_le_k` counts ties at the best possible rank. The last four columns give the mean difference from the reference, its 95% interval and the number of paired group resamples.
