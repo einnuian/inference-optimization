@@ -293,6 +293,29 @@ The comparison with the 512-start model gave a difference of 0.004 matches per w
 
 To reproduce the CSV, pass the original and replay directories to `training.reuse.paired.load` in that order. Call `summarize` with `reference="prefix-256"` and `trials=10000`, then call `export`. The direct comparisons use `prefix-matched-512-256` and `prefix-same-row-64-256` as references.
 
+### First-token coverage on 256 new conversation groups
+
+Compact proposes up to seven tokens after Qwen confirms a prefix. A tree can use several candidates for the first token. The [development study](compact-width-effects-14394204.csv) suggested that reading earlier Qwen states helps Compact choose those candidates. We fixed an eight-choice test before scoring the next 256 groups. The [protocol](../../../training/reuse/README.md#test-first-token-coverage-on-further-conversation-groups) describes the sampling rule, checksums and commands.
+
+Job 14394607 traced 20,717 turns to 55 generation exports. Training and validation draw from 27 of the same exports. The exact turn, conversation, group and tokenized prompt checks found zero intersections between the two splits. We excluded the 439 distinct groups in 448 earlier examples. The new sample spans seven sources and retains short continuations. These checks establish separation by identity within the local collection. Related problems can still share wording.
+
+Job 14394646 on ins019 tested twelve checkpoints at update 256. All used the same 2,048 training turns. The original and the two models with extra parameters sampled up to 64 starts per turn. The dense control used up to 512. A current-state adapter matches the parameter count of the learned history read. Each cell counts how often the list includes Qwen's first continuation token across the same 256 groups and three initializations.
+
+| Model | One choice | Two | Four | Eight | Sixteen |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original Compact | 276 | 348 | 406 | 462 | 502 |
+| Current-state adapter | 269 | 347 | 399 | 447 | 502 |
+| Dense training | 311 | 375 | 441 | 496 | 533 |
+| Learned history read | 311 | 406 | 490 | 562 | 625 |
+
+With eight choices, the history model covered 73.18% of first tokens and dense training covered 64.58%. The primary difference was 8.59 percentage points. The paired 95% interval spans 4.30 to 13.02 points. At seeds 42, 43 and 44, the history model covered 185, 188 and 189 out of 256. Dense training covered 172, 163 and 161. Averaging over those fixed initializations, 48 groups improved, 24 declined and 184 tied. We drew 10,000 samples of whole groups with replacement. The interval describes variation across groups for these fitted models.
+
+The unrestricted 31-candidate tree can choose its own number of first tokens. The history model gained 66 matches at position one and 20 at position two. Dense training gained 25 across the remaining five positions. The average path length rose from 1.329 to 1.409. The estimated difference was 0.079 matches per start with an interval from −0.016 to 0.176. The result supports broader first-token coverage. A GPU test must measure how often these gains save Qwen calls and how much the read costs per answer.
+
+Recomputing Qwen's history and generating the reference one token at a time changed nine of the 256 continuations. The eight-choice counts were 560 and 493. The difference of 8.72 percentage points had a 95% interval from 4.43 to 13.15 points. Both protocols use the same examples.
+
+The [per-window data](compact-confirm-windows-14394646.csv) reproduce the input to the [paired estimates](compact-confirm-effects-14394646.csv), [seed totals](compact-confirm-seeds-14394646.csv) and [reference agreement](compact-confirm-references-14394646.csv). Job 14394646 ran revision `ab9ff81`. The SHA-256 of `matches.csv` is `b459ee3b6c644f1a8006c498a13c5532651d3c4d1032c7bcc05b995b987a54f6`.
+
 ### What the learned retrieval contributes at inference
 
 [Job 14392564](retrieval-ablation-14392564.csv) changes the history read while holding the trained weights fixed at update 256. For each of the five models we reproduced the original chain and base match counts on all 256 additional windows. The base prediction omits the correction for the preceding token. We then ranked paths in trees with 15 and 31 candidates.
