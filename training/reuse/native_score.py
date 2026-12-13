@@ -12,7 +12,8 @@ from .artifacts import digest, read
 from .joint import order_for
 from .math_panel import grade, verified
 from .native_engine import sgl_options, sgl_usage, vllm_config
-from .native_panel import (CACHE_PROFILES, DEPTH_PROFILES, MIXED, PLUGIN, RETRIEVAL_PROFILES, ROUTE_PROFILES,
+from .native_panel import (CACHE_PROFILES, DEPTH_PROFILES, FORECAST_PROFILES, MIXED, PLUGIN,
+                           RETRIEVAL_PROFILES, ROUTE_PROFILES,
                            WIDTH_PROFILES, controlled_methods, engines, groups, make_record, question_block,
                            requests, schedule)
 from .paired import export
@@ -64,6 +65,9 @@ def validate_run(data, method, info, checks, *, two_slots=False, warm=None):
             validate_checks(checks)
         if data["profile"] in WIDTH_PROFILES:
             from .width_benchmark import validate_checks
+            validate_checks(checks)
+        if data["profile"] in FORECAST_PROFILES:
+            from .forecast_benchmark import validate_checks
             validate_checks(checks)
         if data["profile"] in ROUTE_PROFILES:
             from .route_benchmark import validate_checks
@@ -233,6 +237,9 @@ def collect(folder, data):
         validate_records(records, data["count"])
     if data["profile"] in WIDTH_PROFILES:
         from .width_benchmark import validate_records
+        validate_records(records, data["count"])
+    if data["profile"] in FORECAST_PROFILES:
+        from .forecast_benchmark import validate_records
         validate_records(records, data["count"])
     if data["profile"] in ROUTE_PROFILES:
         from .route_benchmark import validate_records

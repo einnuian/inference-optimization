@@ -1,6 +1,7 @@
 """Audit packed DSpine against full scores on identical, forced confirmed histories."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 import math
 
@@ -20,14 +21,16 @@ POLICIES = {f"graph-tree-best31-d23-{rule}-{k}-flex-shared": (rule, k)
             for k in CORE for rule in RULES}
 
 
-def prepare(parts, target, capacity, order, *, capture):
-    control = VocabularyPass(parts, "dspine", LONG, target, capacity)
-    control.pack = None
-    if capture:
-        control.capture()
+def prepare(parts, target, capacity, order, *, capture, scope=lambda _: nullcontext()):
+    with scope(LONG):
+        control = VocabularyPass(parts, "dspine", LONG, target, capacity)
+        control.pack = None
+        if capture:
+            control.capture()
     runners = {}
     for policy, (rule, k) in POLICIES.items():
-        v = RequestVocabulary(parts, target, capacity, order, k, rule, capture=capture)
+        with scope(policy):
+            v = RequestVocabulary(parts, target, capacity, order, k, rule, capture=capture)
         if v.policy != policy:
             raise ValueError("Unexpected DSpine policy name")
         runners[policy] = v

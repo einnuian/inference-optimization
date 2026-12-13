@@ -20,11 +20,12 @@ from .peers import resolve_peer
 CACHE_PROFILES = ("cache", "dspine-cache")
 DEPTH_PROFILES = ("depth", "dspine-depth")
 ROUTE_PROFILES = ("adaptive", "dspine-adaptive")
+FORECAST_PROFILES = ("forecast", "dspine-forecast")
 WIDTH_PROFILES = ("width", "dspine-width")
 RETRIEVAL_PROFILES = ("retrieval-256", "retrieval-2304", "retrieval-width-42", "retrieval-width-43",
                       "retrieval-width-44")
 PROFILES = ("dspine", "dspark", "joint", "serving", "compact", "fold", "scores", *CACHE_PROFILES, *DEPTH_PROFILES,
-            *ROUTE_PROFILES, *WIDTH_PROFILES, *RETRIEVAL_PROFILES)
+            *ROUTE_PROFILES, *WIDTH_PROFILES, *FORECAST_PROFILES, *RETRIEVAL_PROFILES)
 TARGET = ("serial", "hf")
 DSPINE = ("graph-15", "graph-tree-best-flex-shared", "graph-tree-best31-flex-shared",
           "graph-tree-best31-t20-flex-shared")
@@ -45,7 +46,7 @@ def groups(profile):
     if profile in WIDTH_PROFILES:
         from .width_benchmark import ARMS
         return [("target", ("serial",)), ("dspine", ARMS)]
-    if profile in ROUTE_PROFILES:
+    if profile in ROUTE_PROFILES+FORECAST_PROFILES:
         from .route_benchmark import FIXED
         return [("target", ("serial",)), ("dspine", FIXED)]
     if profile in DEPTH_PROFILES:
@@ -68,6 +69,9 @@ def controlled_methods(profile):
     if profile == "serving":
         return []
     names = [(k, p) for k, arms in groups(profile) for p in arms]
+    if profile in FORECAST_PROFILES:
+        from .forecast_checks import POLICIES
+        return names + [("dspine", p) for p in POLICIES] + [("transformers", "generate")]
     if profile in ROUTE_PROFILES:
         from .adaptive_depth import POLICY
         return names + [("dspine", POLICY), ("transformers", "generate")]
@@ -98,7 +102,8 @@ def engines(profile):
     if profile not in PROFILES:
         raise ValueError(profile)
     result = []
-    if profile in ("joint", "dspine", "dspine-cache", "dspine-depth", "dspine-adaptive", "dspine-width"):
+    if profile in ("joint", "dspine", "dspine-cache", "dspine-depth", "dspine-adaptive", "dspine-width",
+                   "dspine-forecast"):
         result += ["sglang/target", "sglang/dspine"]
     if profile in ("joint", "dspark", "serving"):
         result += ["vllm/target", "vllm/dspark", "vllm/dspark-open-11"]
@@ -156,6 +161,8 @@ def requests(root, study, count, profile, *, mirrored=False):
         raise ValueError("Use dspine-depth to compare the two SGLang process orders")
     if profile == "width" and mirrored:
         raise ValueError("Use dspine-width for the mirrored SGLang comparison")
+    if profile == "forecast" and mirrored:
+        raise ValueError("Use dspine-forecast for both SGLang orders")
     if profile == "adaptive" and mirrored:
         raise ValueError("Use dspine-adaptive to compare both SGLang process orders")
     if profile in ("compact", "fold"):
@@ -335,6 +342,9 @@ def controlled(args):
     if profile in WIDTH_PROFILES:
         from .width_benchmark import bind
         bind(methods, checks, net, warm)
+    if profile in FORECAST_PROFILES:
+        from .forecast_benchmark import bind, evidence
+        bind(args.root, methods, checks, net, warm)
     if profile in ROUTE_PROFILES:
         from .route_benchmark import bind, evidence
         bind(methods, checks, net, warm)
@@ -398,12 +408,13 @@ def controlled(args):
                         result = run_one(target, draft, p, cases[i], data["cap"], set(eos))
                     counts = {key: result[key] for key in ("rounds", "accepted", "proposed")
                               if key in result}
-                    if (profile in CACHE_PROFILES+DEPTH_PROFILES+ROUTE_PROFILES+WIDTH_PROFILES+RETRIEVAL_PROFILES+("fold", "scores")
+                    if (profile in CACHE_PROFILES+DEPTH_PROFILES+ROUTE_PROFILES+WIDTH_PROFILES
+                            +FORECAST_PROFILES+RETRIEVAL_PROFILES+("fold", "scores")
                             and k != "transformers"):
                         counts["trace"] = digest(result["events"])
                     if profile in WIDTH_PROFILES and k == "dspine":
                         counts["verification"] = result["events"]
-                    if profile in ROUTE_PROFILES and k == "dspine":
+                    if profile in ROUTE_PROFILES+FORECAST_PROFILES and k == "dspine":
                         counts.update(evidence(p, draft, result["events"]))
                     append(out, make_record(k+"/"+p, rep, i, pos, result["seconds"], result["ids"],
                                            data, **counts))

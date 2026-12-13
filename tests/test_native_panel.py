@@ -69,6 +69,16 @@ class NativePanelTests(unittest.TestCase):
                 for label in ARMS:
                     self.assertIn(("dspine", label), controlled)
                 continue
+            if profile in ("forecast", "dspine-forecast"):
+                from training.reuse.forecast_benchmark import FIXED, POLICIES
+                expected = [] if profile == "forecast" else ["sglang/target", "sglang/dspine"]
+                self.assertEqual(official, expected)
+                self.assertEqual(len(controlled), 17)
+                for label in (*FIXED, *POLICIES):
+                    self.assertIn(("dspine", label), controlled)
+                self.assertIn(("dspine", "graph-15"), controlled)
+                self.assertIn(("dspine", "graph-tree-best31-d23-flex-shared"), controlled)
+                continue
             if profile in ("adaptive", "dspine-adaptive"):
                 from training.reuse.adaptive_depth import POLICY, SHORT, LONG
                 from training.reuse.route_benchmark import DEEP
