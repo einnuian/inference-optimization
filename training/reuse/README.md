@@ -645,6 +645,17 @@ done
 3. Within each drafter, compare each rule with the unscaled 31-candidate tree. The `suffix` and `branch` rules query earlier text at the current position and along the first four ranked paths, respectively. The `frontier` rule waits for a path that reaches the final prediction. If its last three or more tokens occurred earlier, the rule can append up to four previously observed tokens. Every copied token displaces one lower-ranked node. All variants keep 31 candidates.
 4. Within `dspine-long`, compare depths 15, 23 and 31 for each score divisor using the same 31-position computation. Use `dspine/original` to check the effect of computing a shorter draft. Each policy follows its own sequence of verification calls. The counts exclude lookup, drafting and verification time.
 
+5. Set `math_run`, `even_run` and `odd_run` to the three replay directories. Export the check counts and paired comparisons.
+
+```bash
+python3 -m training.reuse.transfer_summary "$math_run"
+python3 -m training.reuse.transfer_summary --contrasts "$math_run"
+python3 -m training.reuse.transfer_summary "$even_run" "$odd_run"
+python3 -m training.reuse.transfer_summary --contrasts "$even_run" "$odd_run"
+```
+
+The exporter checks the prompt and answer hashes, token counts, stop flags and order against the earlier experiments. It verifies every advance of the five previously measured conversation controls. For each contrast, it divides the total number of new calls by the number in the control. A positive saving means that the change removes calls. Each of the 10,000 draws keeps the compared methods together for a given answer. The math comparison resamples within question-length quartiles. The conversation comparison resamples the 64 groups.
+
 ## Reduce the time Qwen spends verifying a proposal
 
 Grouping the query, key and value projections lets the GPU compute all three in one launch. The same operation groups the gate and up projections in each feed-forward layer. Each weight stays at its original address. The grouped kernel keeps the original matrix tiles and the order of the partial sums. The second change combines query and key normalization, rotary position encoding and cache writes. It preserves the separate BF16 rounding of each product.

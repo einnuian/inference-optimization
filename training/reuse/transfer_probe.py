@@ -121,7 +121,14 @@ def replay(name, draft, prompt, answer, hidden, cap):
 
 
 def check(row, index, prompt, cap):
-    if (row["index"] != index or row["prompt"] != digest(prompt) or len(row["answer"]) != 64
+    check_paths(row, index, cap)
+    if row["prompt"] != digest(prompt):
+        raise ValueError("Changed prompt")
+
+
+def check_paths(row, index, cap):
+    if (row["index"] != index or len(row["prompt"]) != 64 or len(row["answer"]) != 64
+            or type(row["stopped"]) is not bool or type(row["length"]) is not int
             or not 1 <= row["length"] <= cap or row["length"] < cap and not row["stopped"]
             or set(row["paths"]) != set(DEPTH)):
         raise ValueError("Unexpected replay input or output")
