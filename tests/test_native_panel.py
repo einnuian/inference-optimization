@@ -61,6 +61,14 @@ class NativePanelTests(unittest.TestCase):
                 self.assertEqual(len(controlled), 8)
                 continue
             self.assertIn(("transformers", "generate"), controlled)
+            if profile in ("width", "dspine-width"):
+                from training.reuse.width_benchmark import ARMS
+                expected = [] if profile == "width" else ["sglang/target", "sglang/dspine"]
+                self.assertEqual(official, expected)
+                self.assertEqual(len(controlled), 11)
+                for label in ARMS:
+                    self.assertIn(("dspine", label), controlled)
+                continue
             if profile in ("adaptive", "dspine-adaptive"):
                 from training.reuse.adaptive_depth import POLICY, SHORT, LONG
                 from training.reuse.route_benchmark import DEEP

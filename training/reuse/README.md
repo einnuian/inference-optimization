@@ -707,6 +707,25 @@ python3 -m training.reuse.transfer_summary --contrasts "$even_run" "$odd_run"
 
 The exporter checks the prompt and answer hashes, token counts, stop flags and order against the earlier experiments. It verifies every advance of the five previously measured conversation controls. For each contrast, it divides the total number of new calls by the number in the control. A positive saving means that the change removes calls. Each of the 10,000 draws keeps the compared methods together for a given answer. The math comparison resamples within question-length quartiles. The conversation comparison resamples the 64 groups.
 
+### Time additional DSpine candidates at fixed depth
+
+The [eight-question replay](../../measurements/results/qwen3-draft-reuse/math-depth-routes-14392481.csv) motivates a comparison at depths 23 and 31. At depth 31 the wider tree reduced the number of calls from 121 to 110. Equal prefill times would let a 63-candidate call cost up to 10% more than a 31-candidate call before losing that gain. At depth 23 the corresponding allowance is 3.39%.
+
+The primary exploratory comparison for width holds depth 31 fixed and compares 63 candidates against 31. The 47-candidate tree tests an intermediate point. The depth-23 pair tests how the benefit of width depends on depth. These comparisons are secondary to the registered depth-23 versus depth-15 test on the remaining 24 questions. Run the eight-question screen and the mixed prompts first. Measure total GPU-seconds per correct answer on arithmetic and per 1,000 output tokens on the mixed prompts. Keep both repeats of a question together in the paired bootstrap.
+
+1. From a checked release, compile the search, attention and matrix kernels on a CPU node with the first command. Check both architectures in the job log.
+2. With the frozen math panel and the verified SGLang wheel, run the controlled and native comparisons. Change `8` to `30` for the mixed prompts. Each GPU allocation times all its controls.
+3. In the output directory, inspect `controlled/checks.json`. The validation compares each row of the wider trees to serial Qwen at two prefix lengths. It also verifies the first query after committing a branch. The scorer requires identical raw scores within each depth on the warmup prompts, nested paths and the same tokens as serial Qwen during controlled generation.
+4. In `comparisons.csv`, compare each wider tree with its own 31-candidate tree, the released chain in the same decoder, native DSpine and the corresponding ordinary generations. Check both the exact output agreement and the fraction of naturally completed correct answers before interpreting the speed ratios.
+
+```bash
+sbatch training/reuse/compile_ordered.sbatch --projections
+sbatch training/reuse/native.sbatch width 8 "$panel"
+sbatch training/reuse/native.sbatch --mirrored dspine-width 8 "$panel" "$kernel"
+```
+
+Each ranked token occupies a verification row. Qwen also needs one row for the current token. Trees with 47 and 63 candidates therefore require 48 and 64 rows. The larger projection tile keeps the same reduction order along each dot product. A 64-bit integer records each candidate's ancestors. Bits 0 through 62 identify the nodes, and the sign bit stays clear. The attention kernel reads keys in sequence order along the selected path. Candidate rows from other branches remain invisible.
+
 ### Choose the next DSpine depth from the previous advance
 
 A short proposal can return 15 matches and one Qwen token. Begin at depth 15. When the last check advances at least 16 tokens, use 23 positions for the next proposal. Otherwise use 15. Both computations share the same stored history. Every tree gives Qwen 31 candidate nodes.

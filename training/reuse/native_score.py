@@ -13,7 +13,8 @@ from .joint import order_for
 from .math_panel import grade, verified
 from .native_engine import sgl_options, sgl_usage, vllm_config
 from .native_panel import (CACHE_PROFILES, DEPTH_PROFILES, MIXED, PLUGIN, RETRIEVAL_PROFILES, ROUTE_PROFILES,
-                           controlled_methods, engines, groups, make_record, question_block, requests, schedule)
+                           WIDTH_PROFILES, controlled_methods, engines, groups, make_record, question_block,
+                           requests, schedule)
 from .paired import export
 from .serving import ENGINES
 from .summarize import checked_lines
@@ -51,6 +52,9 @@ def validate_run(data, method, info, checks):
             validate_checks(checks)
         if data["profile"] in DEPTH_PROFILES:
             from .depth_benchmark import validate_checks
+            validate_checks(checks)
+        if data["profile"] in WIDTH_PROFILES:
+            from .width_benchmark import validate_checks
             validate_checks(checks)
         if data["profile"] in ROUTE_PROFILES:
             from .route_benchmark import validate_checks
@@ -216,6 +220,9 @@ def collect(folder, data):
         validate_records(records, data["count"])
     if data["profile"] in DEPTH_PROFILES:
         from .depth_benchmark import validate_records
+        validate_records(records, data["count"])
+    if data["profile"] in WIDTH_PROFILES:
+        from .width_benchmark import validate_records
         validate_records(records, data["count"])
     if data["profile"] in ROUTE_PROFILES:
         from .route_benchmark import validate_records

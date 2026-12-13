@@ -20,9 +20,10 @@ from .peers import resolve_peer
 CACHE_PROFILES = ("cache", "dspine-cache")
 DEPTH_PROFILES = ("depth", "dspine-depth")
 ROUTE_PROFILES = ("adaptive", "dspine-adaptive")
+WIDTH_PROFILES = ("width", "dspine-width")
 RETRIEVAL_PROFILES = ("retrieval-256", "retrieval-2304")
 PROFILES = ("dspine", "dspark", "joint", "serving", "compact", *CACHE_PROFILES, *DEPTH_PROFILES,
-            *ROUTE_PROFILES, *RETRIEVAL_PROFILES)
+            *ROUTE_PROFILES, *WIDTH_PROFILES, *RETRIEVAL_PROFILES)
 TARGET = ("serial", "hf")
 DSPINE = ("graph-15", "graph-tree-best-flex-shared", "graph-tree-best31-flex-shared",
           "graph-tree-best31-t20-flex-shared")
@@ -40,6 +41,9 @@ def groups(profile):
         raise ValueError(profile)
     if profile == "serving":
         return [("target", ()), ("dspark", ()), ("dflash-author", ())]
+    if profile in WIDTH_PROFILES:
+        from .width_benchmark import ARMS
+        return [("target", ("serial",)), ("dspine", ARMS)]
     if profile in ROUTE_PROFILES:
         from .route_benchmark import FIXED
         return [("target", ("serial",)), ("dspine", FIXED)]
@@ -87,7 +91,7 @@ def engines(profile):
     if profile not in PROFILES:
         raise ValueError(profile)
     result = []
-    if profile in ("joint", "dspine", "dspine-cache", "dspine-depth", "dspine-adaptive"):
+    if profile in ("joint", "dspine", "dspine-cache", "dspine-depth", "dspine-adaptive", "dspine-width"):
         result += ["sglang/target", "sglang/dspine"]
     if profile in ("joint", "dspark", "serving"):
         result += ["vllm/target", "vllm/dspark", "vllm/dspark-open-11"]
@@ -128,8 +132,9 @@ def requests(root, study, count, profile, *, mirrored=False):
         workload, cap, receipt = "gsm8k", CAP, sha_file(study/"panel.json")
     else:
         raise ValueError("Expected the mixed panel or a frozen GSM8K comparison")
+    width = 64 if profile in WIDTH_PROFILES else 32
     if (len(rows) != count or len(warm_ids) != 2 or len(set(k for k, _ in rows)) != count
-            or any(not ids or len(ids)+cap+32 > LIMIT for _, ids in rows)):
+            or any(not ids or len(ids)+cap+width > LIMIT for _, ids in rows)):
         raise ValueError("Invalid panel length, duplicate ID or missing tree capacity")
     checkpoints = {"target": str(path)}
     for key, _ in groups(profile)[1:]:
@@ -142,6 +147,8 @@ def requests(root, study, count, profile, *, mirrored=False):
         raise ValueError("Use dspine-cache to compare the two SGLang process orders")
     if profile == "depth" and mirrored:
         raise ValueError("Use dspine-depth to compare the two SGLang process orders")
+    if profile == "width" and mirrored:
+        raise ValueError("Use dspine-width for the mirrored SGLang comparison")
     if profile == "adaptive" and mirrored:
         raise ValueError("Use dspine-adaptive to compare both SGLang process orders")
     if profile == "compact":
@@ -313,6 +320,9 @@ def controlled(args):
     if profile in DEPTH_PROFILES:
         from .depth_benchmark import bind
         bind(methods, checks, net, warm)
+    if profile in WIDTH_PROFILES:
+        from .width_benchmark import bind
+        bind(methods, checks, net, warm)
     if profile in ROUTE_PROFILES:
         from .route_benchmark import bind, evidence
         bind(methods, checks, net, warm)
@@ -365,9 +375,11 @@ def controlled(args):
                         result = run_one(target, draft, p, cases[i], data["cap"], set(eos))
                     counts = {key: result[key] for key in ("rounds", "accepted", "proposed")
                               if key in result}
-                    if (profile in CACHE_PROFILES+DEPTH_PROFILES+ROUTE_PROFILES+RETRIEVAL_PROFILES
+                    if (profile in CACHE_PROFILES+DEPTH_PROFILES+ROUTE_PROFILES+WIDTH_PROFILES+RETRIEVAL_PROFILES
                             and k != "transformers"):
                         counts["trace"] = digest(result["events"])
+                    if profile in WIDTH_PROFILES and k == "dspine":
+                        counts["verification"] = result["events"]
                     if profile in ROUTE_PROFILES and k == "dspine":
                         counts.update(evidence(p, draft, result["events"]))
                     append(out, make_record(k+"/"+p, rep, i, pos, result["seconds"], result["ids"],

@@ -36,7 +36,8 @@ def split_timings(folder, profile):
 
 class EngineScheduleTests(unittest.TestCase):
     def test_balanced_orders(self):
-        for profile in ("serving", "dspine", "dspark", "joint", "dspine-cache", "dspine-depth", "dspine-adaptive"):
+        for profile in ("serving", "dspine", "dspark", "joint", "dspine-cache", "dspine-depth",
+                        "dspine-adaptive", "dspine-width"):
             native = engines(profile)
             order = schedule(profile)
             self.assertEqual(order[:len(native)], [(n, 0) for n in native])
@@ -52,7 +53,8 @@ class EngineScheduleTests(unittest.TestCase):
                 validate_schedule(profile, times)
 
     def test_reject_wrong_device_order_and_engine(self):
-        for profile in ("serving", "joint", "dspine", "dspark", "dspine-cache", "dspine-depth", "dspine-adaptive"):
+        for profile in ("serving", "joint", "dspine", "dspark", "dspine-cache", "dspine-depth",
+                        "dspine-adaptive", "dspine-width"):
             with TemporaryDirectory() as directory:
                 folder = Path(directory)
                 data = split_timings(folder, profile)
