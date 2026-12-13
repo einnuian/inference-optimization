@@ -969,3 +969,26 @@ The timing experiment replays a single Qwen call with the same prompt history an
 3. In `comparisons.csv`, read each pair within the same proposal rule. Each timing includes the prompt, draft, verification, token selection and cache updates. The runner interleaves the 16 combinations for each prompt. The second repeat reverses the prompt and method orders. The script checks that every method returns the same tokens. It also checks that changing only the verifier preserves the number and outcome of each verification round.
 
 Each of the ten development sources contributes one prompt. The limit is 128 tokens. The two repeats count as one observation per prompt. The last two columns recompute the change in GPU time per token after removing each source in turn. The range describes sensitivity to the sources in this sample. The native comparison uses a separate run with SGLang.
+
+## Verify two requests together
+
+Qwen reads the same weight matrices for both requests. Joining rows lets one matrix multiplication handle both sets of tokens. Each request keeps its own attention history, positions and draft state. The two requests arrive together. The controlled decoder reads their prompts in sequence. The timer ends after both answers finish. The measurement includes both prompt passes, the drafts, verification, decisions and cache updates. The inputs arrive as token IDs. Each process warms up before timing. Model loading, graph capture, tokenization and scoring fall outside the timer.
+
+1. From the release directory, check both requests on a CPU node. Set `answers` to the verified L40S run from job 14391272. The CPU check uses the first two question IDs and a 512-token limit.
+
+```bash
+answers="$study/native-runs/a357127bd1ce73ac86a7b3aaa772e6e090876150/L40S-14391272-0"
+sbatch --output="$study/logs/%x-%j.log" --mem=72G --time=04:30:00 training/reuse/ranking_probe.sbatch pair "$answers" 512
+```
+
+2. For the first eight GSM8K development questions, run the comparison on one A6000, L40 or L40S. Use the same frozen panel and kernel wheel as the single-request comparison. The shorter command measures all controls in one process. The second command adds two independent SGLang processes per native method. The native order reverses around the controlled timings.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --pairs width 8 "$panel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --pairs --mirrored dspine-width 8 "$panel" "$kernel"
+```
+
+3. Before interpreting a timing, check the arithmetic records in `scored.json`. The test compares logits, intermediate states and every new cache entry across 196 rows. The prefix lengths are 63 and 511 tokens for one pair of tests and 2,047 and 64 tokens for another. The test also overwrites the cache entries before replay to expose missed writes. The CPU implementation uses ordinary PyTorch arithmetic. Its token sequences can change with the number of rows in a matrix.
+4. In `comparisons.csv`, check `joint/depth31` against `separate/depth31` first. Both paths advance two requests in the same loop. Separate verification reads the Qwen weights once for each active request. Joint verification shares that work while both requests remain active. Check `same_advances` and `identical_answers` for every pair. A change in either quantity complicates attribution. The successive control finishes one request before beginning the next with the original single-request kernels.
+5. Compare both methods with ordinary serial Qwen, the released DSpine chain, ordinary Transformers and the native SGLang controls. Read `joint/expand` against `joint/clipped` to isolate the effect of using 63 candidates once the other answer finishes. Both methods construct the larger proposal on each call. During overlap, both verify 31 candidates per request.
+6. In `groups.csv`, count each elapsed duration once. Both answers contribute tokens and grades. Divide total elapsed time by all generated tokens or all correct answers. An empty cost per correct answer means the method got zero answers right. Repeats reverse the order of the four pairs and the order of the methods within each pair. The two sensitivity columns give the smallest and largest speedup after omitting both repeats of one pair at a time. These limits describe dependence on the four pairs. A count of `24` selects the remaining development questions.
