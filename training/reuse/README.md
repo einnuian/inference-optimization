@@ -1157,6 +1157,12 @@ python3 -m training.reuse.slot_cpu "${args[@]}" --view checks
 3. In the totals, multiply each `active_k` count by its number of active requests. Sum the products to recover the number of individual checks. Sum the original counts to recover the number of Qwen calls. Each active request uses one row for its last confirmed token and one for each candidate.
 4. In the answers, compare each response with ordinary generation. A zero in `first_difference` means that all tokens matched. In the checks, compare individual and joint verification at the same prefixes. Each row records agreement on the hidden states, final scores, selected tokens and attention cache.
 
+The three files under `measurements/results/qwen3-draft-reuse` that contain `14393770` in their names come from those exports. All nine methods returned eight correct numerical answers. Four of eight response sequences changed between two and four slots at 15 candidates. Both configurations used 164 drafts and 2,624 rows, with 89 and 51 joint calls. Only two questions followed identical sequences of accepted lengths and token counts across the two schedules.
+
+To measure the effect of using idle rows, compare `four15` with `four_expand`. Both schedules produced identical tokens and followed the same steps through call 32. For the remaining 395 tokens, the fixed tree used 19 calls and 576 rows. The wider tree used 15 calls and 960 rows. In that interval, a shorter elapsed time requires an average expanded step below 19/15 of the fixed step. Compare total queue time separately. The CPU check measures work and leaves elapsed time for the GPU test.
+
+On the 260 controlled row comparisons, the joint and separate CPU calculations chose the same token 258 times. Both disagreements occurred when two trees used 32 rows each. Keep the row comparisons separate from the answer grades.
+
 ### Compare one, two and four active requests on the same GPU
 
 1. In the pinned release directory, set `panel` to the arithmetic panel and `kernel` to the verified SGLang wheel directory. After the CPU test completes, run the controlled comparison. Use an A6000, L40 or L40S. The arithmetic panel allows 2,048 output tokens per question.
