@@ -8,6 +8,7 @@ import numpy as np
 
 from ..candidate_retention import sha_file
 from ..native_export_contract import TARGET
+from . import discount
 from .artifacts import digest, read
 from .compact_probe import CHECKPOINT
 from .paired import export
@@ -52,21 +53,46 @@ def part(folder, label):
             raise ValueError("Unregistered math replay")
     elif info["inputs"] != EXPECTED_INPUTS or info["evidence"]["sample"] != EXPECTED_ROWS:
         raise ValueError("Changed conversation sample")
+    if "ranking" in info and info["ranking"] != list(discount.RULES):
+        raise ValueError("Unexpected path ranking rules")
     rows = checked_lines(folder/"progress.jsonl", receipt["sha256"])
     for row, i in zip(rows, expected, strict=True):
-        check_paths(row, i, cap)
+        check_paths(row, i, cap, ranking="ranking" in info)
     if (digest([r["answer"] for r in rows]) != EXPECTED[label] or
             receipt["answers"] != EXPECTED[label] or receipt["same_answers"] is not True):
         raise ValueError("Changed reference answers")
     return rows, {k: v for k, v in info.items() if k not in ("part", "indices")}
 
 
-def pair(rows):
+# Jobs 14392260, 14392263 and 14392264 contain the same chain of advances
+# for four original trees and the DSpine depth-31 half-score control.
+REPLAY = {
+    8: "bf415084d303e222b6a81b3d5bad17fe9c906ced64738f57490e5f55ce1d2059",
+    64: "f7a6a04eb672f72d2cd2bc9ba9e9f3f12d4dfb0255114df97a590b9c436aa58c",
+}
+MATH23 = "904cd02284276c3a5c2497afe779b95320bd72fb4763e702fe6745bff3e19976"
+
+
+def ranking_counts(rows):
+    shared = [(m, "original") for m in ("compact", "dspark", "dspine", "dspine-long")]
+    shared.append(("dspine-long", "half"))
+    if digest([[r["paths"][m][k] for r in rows] for m, k in shared]) != REPLAY[len(rows)]:
+        raise ValueError("Ranking experiment changed a reference trajectory")
+    if len(rows) == 8 and digest([r["paths"]["dspine-23"]["original"] for r in rows]) != MATH23:
+        raise ValueError("Depth 23 differs from job 14392481")
+    return [dict(case=r["index"]+1, output_tokens=r["length"], stopped=int(r["stopped"]),
+                 **{model+"-"+rule: len(r["paths"][model][rule]) for model in discount.DEPTHS
+                    for rule in ("chain", *discount.RULES)}) for r in rows]
+
+
+def pair(rows, *, ranking=False):
     n = len(rows)
     signature = [[r[k] for k in ("prompt", "answer", "length", "stopped")] for r in rows]
     if (n not in IDENTITY or [r["index"] for r in rows] != list(range(n))
             or digest(signature) != IDENTITY[n]):
         raise ValueError("Changed input, output, termination or order")
+    if ranking:
+        return ranking_counts(rows)
     if n == SIZE:
         for (model, rule), expected in CONTROLS.items():
             if digest([r["paths"][model][rule] for r in rows]) != expected:
@@ -76,9 +102,9 @@ def pair(rows):
                     for model, depth in DEPTH.items() for rule in limits(depth)}) for r in rows]
 
 
-def load(folders):
+def load(folders, *, ranking=False):
     if len(folders) == 1:
-        rows, _ = part(folders[0], "math")
+        rows, a = part(folders[0], "math")
     elif len(folders) == 2:
         even, a = part(folders[0], "even")
         odd, b = part(folders[1], "odd")
@@ -87,10 +113,12 @@ def load(folders):
         rows = [r for both in zip(even, odd, strict=True) for r in both]
     else:
         raise ValueError("Use one math replay or the even and odd conversation replays")
-    return pair(rows)
+    if ranking != ("ranking" in a):
+        raise ValueError("Select the experiment recorded in the input receipts")
+    return pair(rows, ranking=ranking)
 
 
-def contrasts(rows):
+def contrasts(rows, *, ranking=False):
     n = len(rows)
     if n == SIZE:
         w = np.random.default_rng(20261213).multinomial(n, [1/n]*n, size=10000)
@@ -102,6 +130,10 @@ def contrasts(rows):
                    for p in ("suffix", "branch", "frontier")]
     comparisons.extend(("dspine-long-d%d-t%d" % (a, t), "dspine-long-d%d-t%d" % (b, t))
                        for t in (1, 2) for a, b in ((15, 23), (15, 31), (23, 31)))
+    if ranking:
+        comparisons = [(m+"-"+a, m+"-"+b) for m in discount.DEPTHS
+                       for i, b in enumerate(("chain", *discount.RULES))
+                       for a in ("chain", *discount.RULES)[:i]]
     out = []
     for base, arm in comparisons:
         x, y = (np.array([r[m] for r in rows]) for m in (base, arm))
@@ -118,6 +150,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("runs", type=Path, nargs="+")
     parser.add_argument("--contrasts", action="store_true")
+    parser.add_argument("--ranking", action="store_true")
     args = parser.parse_args()
-    counts = load(args.runs)
-    print(export(contrasts(counts) if args.contrasts else counts), end="")
+    counts = load(args.runs, ranking=args.ranking)
+    print(export(contrasts(counts, ranking=args.ranking) if args.contrasts else counts), end="")

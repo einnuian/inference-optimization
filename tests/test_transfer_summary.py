@@ -70,6 +70,34 @@ class TransferSummaryTests(unittest.TestCase):
         with patch.object(s, "part", side_effect=parts), self.assertRaisesRegex(ValueError, "versions"):
             s.load(["even", "odd"])
 
+    def test_rank_checks_each_advance_and_every_same_depth_comparison(self):
+        rows = [example(i) for i in range(8)]
+        for r in rows:
+            r["paths"] = {m: {k: [1, 2] for k in ("chain", *s.discount.RULES)}
+                          for m in s.discount.DEPTHS}
+            r["paths"]["compact"]["fixed"] = [3]
+        original = [[1, 2]]*8
+        with patch.dict(s.IDENTITY, {8: identity(rows)}), \
+                patch.dict(s.REPLAY, {8: s.digest([original]*5)}), \
+                patch.object(s, "MATH23", s.digest(original)):
+            counts = s.pair(rows, ranking=True)
+            self.assertEqual(len(counts[0]), 28)
+            pairs = s.contrasts(counts, ranking=True)
+            self.assertEqual(len(pairs), 50)
+            record = next(r for r in pairs if r["reference"] == "compact-original"
+                          and r["method"] == "compact-fixed")
+            self.assertEqual((record["fewer"], record["saved_pct"]), (8, 50.))
+            for model in ("dspine", "dspine-23", "dspark", "compact", "dspine-long"):
+                row = rows[1]["paths"][model]
+                row["original"].reverse()
+                with self.assertRaises(ValueError):
+                    s.pair(rows, ranking=True)
+                row["original"].reverse()
+            with patch.object(s, "part", return_value=(rows, {"ranking": list(s.discount.RULES)})):
+                self.assertEqual(len(s.load(["math"], ranking=True)), 8)
+                with self.assertRaises(ValueError):
+                    s.load(["math"])
+
     def test_denominator_and_panel_errors(self):
         with self.assertRaises(ValueError):
             s.contrasts([{}])

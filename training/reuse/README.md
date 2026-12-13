@@ -839,6 +839,19 @@ done
 
 The replay measures verification calls on fixed answers. For a speed comparison, time full requests alongside ordinary Qwen, each drafter's native implementation and its chain and original tree in the same verifier.
 
+### Verify the paths before comparing score adjustments
+
+1. Set `math_run`, `even` and `odd` to the three output directories from the discount experiment.
+2. From the repository root, export each set of counts. Add `--contrasts` for the paired estimates.
+
+```bash
+python3 -m training.reuse.transfer_summary --ranking "$math_run"
+python3 -m training.reuse.transfer_summary --ranking "$even" "$odd"
+```
+
+3. Inspect the paired changes at each depth. The checks include the original 31-candidate trees for all three drafters. At depth 31 they also include the DSpine tree with halved scores. Each sequence of advances must match the earlier replay on the same answers. At depth 23 the arithmetic control must match job 14392481.
+4. Keep each question intact when estimating uncertainty. For arithmetic we sample two questions with replacement from each length quartile. For the 64 conversations we sample the groups with replacement. The export reports the central 95% interval from 10,000 draws. We treat the multiple comparisons as exploratory.
+
 ### Time additional DSpine candidates at fixed depth
 
 The [eight-question replay](../../measurements/results/qwen3-draft-reuse/math-depth-routes-14392481.csv) motivates a comparison at depths 23 and 31. At depth 31 the wider tree reduced the number of calls from 121 to 110. Equal prefill times would let a 63-candidate call cost up to 10% more than a 31-candidate call before losing that gain. At depth 23 the corresponding allowance is 3.39%.
