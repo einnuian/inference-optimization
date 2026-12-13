@@ -19,7 +19,11 @@ out="$root/research-reuse-dec12/offline/$REUSE_COMMIT/$SLURM_JOB_ID-${SLURM_REST
 sha256sum --check --quiet release.sha256
 "$python" -B -m unittest discover -s tests -p 'test_mtp_*.py'
 module=training.reuse.mtp_replay
-if [[ ${1:-} == --retrieval ]]; then
+if [[ ${1:-} == --compare ]]; then
+    shift
+    PYTHONPATH=.:tests "$python" -B -m unittest test_tree_comparison test_retrieval_probe test_gated test_initialization
+    module=training.reuse.tree_comparison
+elif [[ ${1:-} == --retrieval ]]; then
     shift
     PYTHONPATH=.:tests "$python" -B -m unittest test_retrieval_probe test_continuation
     module=training.reuse.retrieval_probe

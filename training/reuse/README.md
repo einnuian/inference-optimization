@@ -393,6 +393,24 @@ For a query $x$, let $Q$ and $K$ denote the two $128\times1024$ matrices. The co
 4. To repeat the capacity comparison, use `same-row-seed-43`, `adapter-seed-43`, `same-row-seed-44` and `adapter-seed-44` as the final argument to `early.sbatch` with 64 starts. These runs vary only the initial weights within each model. The data seed stays at 42.
 5. Check that `initial_sha256` matches between retrieval and adapter within each pair and differs across seeds. Replay each `fixed-0256.pt` together with the original Compact at the corresponding seed. Keep the 256 additional groups paired across all models. Report the difference in mean consecutive matches for each seed. Repeated observations of one group across seeds count as one group when resampling.
 
+### Check whether training gains transfer from a chain to a tree
+
+For a fixed search rule, we measure the additional matches from a change to training. We then measure the same gain on the original single path. Subtracting the chain gain from the tree gain describes how much the search changes the advantage of the trained model. For example, gaining ten matches on a chain and two in a tree gives a difference of −8 across the same windows.
+
+1. Set `panel` to the original feature directory from job 14371435. Set `replay` to the diagnostic output from the corresponding fixed-update experiment.
+2. Set `study_name` to `gates`, `coverage` or `history`. Put all checkpoint paths used by that diagnostic in the Bash array `weights`. The gates experiment uses original Compact, the token gate and the context gate at seed 42. The coverage experiment uses both sampling caps at each of seeds 42, 43 and 44. The history experiment uses the original, the adapter and same-position retrieval at those three seeds.
+3. From the verified source directory, repeat the comparison on a CPU with the same arithmetic as the diagnostic.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --compare \
+    --panel "$study_name" --features "$panel" --replay "$replay" --compact "${weights[@]}"
+```
+
+4. In `windows.csv`, check that each of the 256 additional groups contributes one row per model. The same ordinal across models refers to the same history. The code checks each checkpoint digest, the feature receipt, all original chain match lengths and all match lengths with the preceding-token correction disabled.
+5. In `comparisons.csv`, read `difference` as the candidate mean minus the reference mean. The primary history comparison uses `same-row` against `adapter` at `tree31`. Additional comparisons report the original chain, 15 candidates and the change in each model's advantage between policies.
+
+The two trees use the original scores and 16 shortlisted tokens per position. The smaller tree contains the first 15 paths of the larger one. The reference continuation enters only when scoring the proposed paths. The 95% intervals use 10,000 paired draws with seed 20261213. Each draw keeps all methods, widths and initializations for a group together. The mean over seeds describes these fitted models. The intervals describe variation across the development conversations.
+
 ### Measure what the trained retrieval path contributes
 
 1. Set `panel` to the original features from 14371435 and `replay` to the five-model comparison from 14390027. Put all five fixed checkpoints in the Bash array `models`.
