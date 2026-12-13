@@ -47,6 +47,31 @@ At fixed depth the 31-candidate tree saves 8.75% of GPU time per token for DSpar
 
 All drafter timings in these tables use the project decoder. The `native_same` column checks agreement with Transformers. Native DSpine requires a separate measurement with Tencent's plugin in SGLang. The DSpark comparison uses DeepSpec and vLLM. Use the [native evaluation protocol](../../../training/reuse/README.md#compare-each-change-with-the-released-implementation-and-ordinary-qwen) to measure those implementations.
 
+## Cost of writing the Qwen attention cache
+
+The attention cache holds vectors for the tokens Qwen has processed. Qwen reads those vectors when it checks the next proposals. We combine normalization, positional rotation and storage in one GPU kernel. We also test whether scheduling several matrix products together saves time. Crossing the two changes lets us measure each separately.
+
+[Job 14389766](l40-14389766.csv) times one Qwen verification step on an L40. Each row gives the mean time for five repetitions of the same step. Each prefix has six orders of the three implementations. For each prefix we take the median of the six measurements. The six prefixes range from 19 to 1,212 tokens. For the 31-candidate tree with halved scores, the mean of these medians fell from 25.939 to 24.997 ms. This comparison includes both implementation changes. The SHA-256 of `complete.json` is `8f6b4023fbf82f541f182b7b3f53352079f6b097dfb924095d60361816f8eb75` at revision `8358cc4`.
+
+[Job 14391128](l40-14391128.csv) measures the whole request on the same L40. Each method generated 2,146 tokens across ten prompts and two repeats. Six prompts reached 128 tokens. The second repeat reverses both prompt and method order. The controlled serial answers match every method. Both repeats and all four implementations agree on each accepted path for a given proposal rule. The SHA-256 of `requests.jsonl` is `4f4cd34a1bc77a35536cd1103b23d63a4dbc3d6b3868ce62e14de204adff07eb` at revision `1998275`.
+
+| Method | Original GPU-s per 1,000 tokens | Grouped projections | Fused cache writes | Both changes |
+| --- | ---: | ---: | ---: | ---: |
+| Serial Qwen | 24.485 | 24.417 | 23.739 | **23.683** |
+| DSpine, 15 proposals | 6.440 | 6.461 | **6.276** | 6.292 |
+| DSpine, 31 candidates | 5.624 | 5.634 | **5.484** | 5.486 |
+| DSpine, 31 candidates with halved scores | 5.362 | 5.363 | **5.219** | 5.222 |
+
+For the last row, fusing cache writes alone raises throughput from 186.50 to 191.60 tokens per second. GPU time falls by 2.66%. Grouping projections alone raises GPU time by 0.012%. All ten prompts benefit from the fused cache writes. Omitting any single prompt gives savings between 2.63% and 2.70%.
+
+With the same fused cache writes, serial Qwen produces 42.12 tokens per second, the chain reaches 159.35 and the unscaled tree reaches 182.34. Halving the scores reaches 191.60 on prompts used to develop the ranking rule. The same-card comparisons measure the project decoder. We assess completion quality and time per correct answer on a separate scored workload.
+
+The `scheme` column uses `original`, `grouped`, `cache` and `fused` in table order. The `fused` label denotes both changes. In the policy names, `t20` divides the scores by two before ranking branches. The `order` column records the zero-based position of a method within a repeat. The export removes device identifiers, tokens and output digests.
+
+```bash
+python3 -m training.reuse.export_verifier "$verification_directory"
+```
+
 ## First reuse experiment
 
 On the shared RTX A6000, fresh DSpark delivered 112.11 tokens per second. The two-check reuse policy delivered 112.47. All 20 pairs matched each other, and both approaches matched ordinary greedy Qwen on 10 of 20 pairs. Resampling ten prompts with repeats together gives a 95% interval of 0.990 to 1.014 for the rate ratio. The sample supports a tie. The rule skipped eight drafter calls in 442 verification steps.
