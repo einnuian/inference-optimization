@@ -157,6 +157,8 @@ def verify_warm(checks):
 @torch.inference_mode()
 def controlled(args):
     data, dest, info = begin(args, "controlled")
+    info.setdefault("phase", None)
+    info.setdefault("begin_ns", time.monotonic_ns())
     source(args.root)
     torch.manual_seed(42)
     torch.backends.cuda.matmul.allow_tf32 = False
