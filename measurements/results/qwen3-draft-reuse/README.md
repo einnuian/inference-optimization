@@ -821,21 +821,42 @@ Suppose one answer requires nine checks and another requires fourteen. Both star
 
 The [schedule comparison](two-slot-schedules.csv) uses the recorded [arithmetic](math-depth-routes-14392481.csv) and [mixed](mixed-depth-routes-14392482-14392483.csv) paths. Each entry counts calls to the verifier after prefill. All requests arrive at time zero. The projection assumes that each request keeps its original sequence of advances under either schedule.
 
-| Prompts and DSpine depth | Fixed pairs | Best fixed split | Refill in order | Refill in reverse | Best assignment |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Arithmetic, 15 | 82 | 82 | 78 | 78 | 74 |
-| Arithmetic, 23 | 72 | 70 | 66 | 66 | 61 |
-| Arithmetic, 31 | 72 | 71 | 65 | 64 | 61 |
-| Mixed, 15 | 303 | 291 | 240 | 246 | 240 |
-| Mixed, 23 | 298 | 289 | 234 | 241 | 233 |
-| Mixed, 31 | 296 | 286 | 232 | 239 | 231 |
+| Prompts and DSpine depth | Fixed pairs | Best pairing | Best fixed split | Refill in order | Refill in reverse | Best assignment |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Arithmetic, 15 | 82 | 77 | 82 | 78 | 78 | 74 |
+| Arithmetic, 23 | 72 | 66 | 70 | 66 | 66 | 61 |
+| Arithmetic, 31 | 72 | 65 | 71 | 65 | 64 | 61 |
+| Mixed, 15 | 303 | 247 | 291 | 240 | 246 | 240 |
+| Mixed, 23 | 298 | 241 | 289 | 234 | 241 | 233 |
+| Mixed, 31 | 296 | 239 | 286 | 232 | 239 | 231 |
+
+The best pairing assumes the scheduler knows the number of checks for every answer in advance. Sort the answers by that count and pair neighbors. Each pair costs as much as the longer answer. The longest answer sets one cost regardless of its partner. Pairing it with the second longest removes both from the remaining work. Repeating this argument gives the minimum total.
 
 The best fixed split tests three allocations for each original pair. The two requests receive 15 and 47 candidates, 31 and 31, or 47 and 15. We record the fewest calls. Each request keeps its width until completion. The best assignment computes the shortest possible schedule at width 31 by dividing the known work between two slots. Both calculations use future information. Refilling in order only needs to know which slots have finished.
 
-On 30 mixed answers at depth 31, the original paths require 461 individual checks. Immediate admission shares 229 calls across both slots and uses three more for a single request. The fixed pairs require 296 calls. The reduction of 21.62% is a projection. Prefill, scheduling work, changes in output and the cost per call all affect wall time. The CPU replays use the original recorded answers. The later L40 run produced different arithmetic answers.
+On 30 mixed answers at depth 31, the original paths require 461 individual checks. Immediate admission shares 229 calls across both slots and uses three more for a single request. The fixed pairs require 296 calls. Refilling in input order saves 21.62% of calls against these pairs. The best pairing with advance knowledge needs 239 calls, so the saving falls to 2.93% against that comparison. Reversing the queue gives 239 calls for immediate admission. The best possible assignment to slots takes 231. All five counts describe a fixed replay. Prefill, scheduling work, changes in output and the cost per call all affect wall time. The CPU replays use the original recorded answers. The later L40 run produced different arithmetic answers.
 
 ```bash
 python3 -m training.reuse.admission measurements/results/qwen3-draft-reuse
+```
+
+#### How the input order changes the comparison
+
+We hold the questions and the recorded advances fixed. For each order, we compute the percentage of fixed-pair calls that refill saves. The [order comparison](two-slot-orders.csv) enumerates all 40,320 orders of the eight arithmetic questions. For the 30 mixed prompts it draws 100,000 uniform permutations with seed 20261213. All depths use the same orders within a panel. The endpoints below are the 2.5th and 97.5th percentiles across orders. They describe variation in this queue. Generalization to other prompts requires separate data.
+
+| Prompts and DSpine depth | Mean saving | Lower percentile | Upper percentile | Ties |
+| --- | ---: | ---: | ---: | ---: |
+| Arithmetic, 15 | 6.33% | 0.00% | 13.79% | 2,936 |
+| Arithmetic, 23 | 8.37% | 0.00% | 16.22% | 1,376 |
+| Arithmetic, 31 | 8.36% | 0.00% | 16.44% | 1,760 |
+| Mixed, 15 | 23.95% | 17.06% | 29.41% | 0 |
+| Mixed, 23 | 24.99% | 17.83% | 30.65% | 0 |
+| Mixed, 31 | 25.01% | 17.83% | 30.63% | 0 |
+
+For mixed prompts at depth 31, 84,270 orders reach or exceed the original 21.62% saving. Each distinct pair has probability 1/29 of appearing together. Adding the larger count in every possible pair and dividing by 29 gives 315.276 expected calls. The sampled pair mean is 315.267. For refill, keep the difference between slot finish times. A new request with $x$ checks changes the gap from $d$ to $|d-x|$ because the earlier slot takes that request. Half the sum of total checks and the final gap gives the completion count. The mean across the sampled orders is 236.008 calls. The mean percentage uses each order’s own denominator.
+
+```bash
+python3 -m training.reuse.admission_order measurements/results/qwen3-draft-reuse
 ```
 
 ## How far does the published training configuration transfer?
