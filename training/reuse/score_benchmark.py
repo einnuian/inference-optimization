@@ -66,6 +66,37 @@ def registered(root):
     return data
 
 
+SOURCES = {**{v: k for k, v in NAMES.items()}, FOLDED: "compact", REUSE: "scores"}
+
+
+def policy(name, p, model, decoder, net, *, projection=None):
+    """Build the same policy for interleaved and single-policy comparisons.
+
+    A shared readout provides immutable weights. Each accelerated score
+    runner owns its own circular history, including during graph capture.
+    """
+    if (name, p) not in methods() or (projection is not None and name not in (FOLDED, REUSE)):
+        raise ValueError("Unknown score policy or extra projection")
+    key = SOURCES[name]
+    if key in BASES:
+        pair, = methods_for(model, decoder, net, capture=False, policies=(p,)).values()
+        if name == FOLDED:
+            if projection is not None and (type(projection) is not Folded or projection.model is not model):
+                raise ValueError("Different folded model")
+            pair[1].readout = (projection if projection is not None
+                               else Folded(model, decoder.get_output_embeddings()))
+        return pair
+    if model.arm != key:
+        raise ValueError("Different history model")
+    if p in ("fresh", "native"):
+        engine = net if p == "native" else decoder
+        return engine, EagerScores(model, engine)
+    options = dict(cached=name == REUSE, projection=projection)
+    if p == CHAIN:
+        return decoder, GraphScores(model, decoder, **options)
+    return decoder, TreeScores(model, decoder, 31, **options)
+
+
 def prepare(models, decoder, net, *, capture):
     """Expose all direct controls and two faster implementations of fixed weights."""
     if set(models) != set(MODELS):
@@ -84,24 +115,9 @@ def prepare(models, decoder, net, *, capture):
     stop = time.perf_counter()
     info = dict(base_seconds=middle-start, score_seconds=stop-middle,
                 projection_bytes=cached.nbytes, history_bytes=cached.cache_bytes)
-    runners = {}
-    for name, key in NAMES.items():
-        m = models[name]
-        if name in BASES:
-            group = methods_for(m, decoder, net, capture=False, policies=ORIGINAL)
-            runners.update({(key, p): pair for (_, p), pair in group.items()})
-        else:
-            runners[key, "native"] = net, EagerScores(m, net)
-            runners[key, "fresh"] = decoder, EagerScores(m, decoder)
-            runners[key, CHAIN] = decoder, GraphScores(m, decoder)
-            runners[key, TREE] = decoder, TreeScores(m, decoder, 31)
-    other = methods_for(models["compact"], decoder, net, capture=False, policies=GRAPH)
-    for (_, p), (engine, draft) in other.items():
-        draft.readout = base
-        runners[FOLDED, p] = engine, draft
-    kwargs = dict(cached=True, projection=cached)
-    runners[REUSE, CHAIN] = decoder, GraphScores(models["scores"], decoder, **kwargs)
-    runners[REUSE, TREE] = decoder, TreeScores(models["scores"], decoder, 31, **kwargs)
+    shared = {FOLDED: base, REUSE: cached}
+    runners = {(name, p): policy(name, p, models[SOURCES[name]], decoder, net, projection=shared.get(name))
+               for name, p in methods()}
     if list(runners) != methods():
         raise ValueError("Unexpected Compact comparison")
     if capture:

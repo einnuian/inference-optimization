@@ -61,6 +61,44 @@ class ScoreBenchmarkTests(TestCase):
             with self.assertRaises(ValueError):
                 bench.validate(dict(info, **{key: wrong}), TOY)
 
+    @torch.inference_mode()
+    def test_one_policy_and_shared_trial_use_the_same_models_and_proposals(self):
+        torch.manual_seed(28)
+        net = ModelWithLast().eval().bfloat16()
+        decoder = deepcopy(net)
+        models = {"compact": Compact(TOY), "compact-read": Continuation("same-row", TOY)}
+        models.update({key: ScoreMemory(key, TOY) for key in ARMS})
+        models["scores"].gate.weight.normal_()
+        for m in models.values():
+            m.bfloat16().eval().requires_grad_(False)
+        full, _ = bench.prepare(models, decoder, net, capture=False)
+        warm = [("a", torch.tensor([[3, 9, 4, 2, 8]]))]
+        prefix = warm[0][1]
+        n = prefix.shape[1]
+        reference = decoder(prefix, decoder.all_pos[None, :n], decoder.make_cache(), True, True, logits_to_keep=1)
+        ids = torch.cat([prefix, reference.logits[:, -1].argmax(-1, keepdim=True)], 1)
+        for (name, p), (engine, existing) in full.items():
+            source = models[bench.SOURCES[name]]
+            target, single = bench.policy(name, p, source, decoder, net)
+            self.assertIs(target, engine)
+            self.assertIs(single.model, existing.model)
+            self.assertIs(type(single), type(existing))
+            if name == bench.REUSE:
+                self.assertNotEqual(single.cache.scores.data_ptr(), existing.cache.scores.data_ptr())
+            results = []
+            for runner in (existing, single):
+                runner.begin(ids, reference, None, n)
+                block, _ = runner.propose(ids, n)
+                results.append(bench.explicit(block.ids, runner.refiner.tree) if p == bench.TREE
+                               else block.ids[0].tolist())
+            self.assertEqual(*results, msg=(name, p))
+        for key, p, src in ((bench.FOLDED, "native", "compact"), (bench.REUSE, bench.TREE, "original"),
+                            (bench.NAMES["original"], "fresh", "scores")):
+            with self.assertRaises(ValueError):
+                bench.policy(key, p, models[src], decoder, net)
+        with self.assertRaises(ValueError):
+            bench.policy("compact", bench.CHAIN, models["compact"], decoder, net, projection=object())
+
     def test_checkpoint_and_check_receipts(self):
         labels = controlled_methods("scores")
         weights = {k: bench.EARLY[k][-1] for k in bench.BASES}
