@@ -1181,3 +1181,35 @@ python3 -m training.reuse.stream_export --folder "$allocation" --root "$root" --
 
 5. In `comparisons.csv`, compare each method with ordinary generation and the released DSpine chain. In the mirrored measurements, also check both native engines. The `exact_output_speedup` field requires identical tokens. Each throughput ratio uses the actual output lengths. Each arithmetic cost includes the duration of every attempt. The mixed panel has no answer grades.
 6. In `allocations.csv`, compare `four15` with `two15` to vary the number of active requests at a fixed width. Compare `two15` with `two31` to vary the width at fixed concurrency. Compare `four_expand` with `four15` to isolate the use of spare rows. These methods all rank 63 candidates before retaining a prefix. Each response time starts when the full queue arrives. The controlled comparisons use the instant the host sees the last token. Transformers reports a batch return and SGLang reports a queue return.
+
+### Test reuse of Qwen's vocabulary scores
+
+The original Compact predicts from three intermediate Qwen layers. Our history model adds a weighted average of earlier states to each of seven predicted vectors. The score experiment separates two changes to that model. The first change applies the learned channel weights only to the current prediction. The second reads Qwen's final state at each earlier position. Since Qwen has already projected each final state into vocabulary scores, the second change permits reuse of those scores during generation.
+
+1. From the pinned source directory for each stage, verify `release.sha256`. Set `features` to the frozen validation folder from job 14371435. Set `panel` to the arithmetic panel from job 14372867. Use the source revisions below to reproduce the existing run. The paths in `score_benchmark.py` identify the exact CPU runs for this comparison.
+2. At revision `c9e911b`, compute the three intermediate states and the final state for the last 32 tokens before each anchor. Job 14393909 records how often the intermediate states match the previous feature extraction exactly.
+
+```bash
+sbatch training/reuse/ranking_probe.sbatch score-context "$features"
+```
+
+3. At revision `dfe9782`, set `contexts` to the resulting folder containing `contexts.json`. Train the three students together on one CPU allocation. A separate optimizer updates each student. Check the common initialization, 2,048 training replies, 129,260 starts, 897,637 valid labels and 256 updates in the final record. Job 14393943 writes `original.pt`, `separate.pt`, `scores.pt` and `trained.json`.
+
+```bash
+sbatch training/reuse/shortlist.sbatch --scores "$features" "$contexts"
+```
+
+4. At revision `402bfe8`, set `models` to the training folder. Run the comparison from job 14393959. The program reconstructs every training start and checks all five source checkpoints. It evaluates the score model twice, once with the direct projection and once with the cached scores.
+
+```bash
+sbatch training/reuse/ranking_probe.sbatch score-replay "$features" "$contexts" "$models"
+```
+
+5. In `paired.csv`, separate the 128 selection windows from the 256 additional conversation groups. Compare `separate` with `original` to isolate channel scaling. Compare `scores` with `separate` to isolate the historical value. Compare `cached` with `scores` to measure changes in proposals from reduced precision. The 15-node and 31-node trees each use the same seven positions as the chain. The two external controls use the original Compact checkpoint and our previous learned history model at the same update.
+6. At revision `eafe610`, verify the CPU receipts before measuring full responses on an A6000, L40 or L40S. Job 14393971 uses the following command. For an independent rerun, update the context, training and replay locations in `score_benchmark.py` with the new job identifiers. Stage the change in a new release. Preserve the checkpoint, training and panel checks.
+
+```bash
+sbatch training/reuse/native.sbatch scores 8 "$panel"
+```
+
+7. For each model, compare its native chain with ordinary Qwen in the same implementation. Use `target/serial` for the accelerated verifier. Compare `compact-cached` with `compact-scores` for the same weights and search rule. Compare `compact-folded` with `compact` to measure the narrower projection on its own. Each timed request includes prompt processing, construction of its private history and all accepted-row updates. The run records one-time matrix construction and storage separately in `controlled/checks.json`. Each paired sample consists of one question with both repeats across every method.
