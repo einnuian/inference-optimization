@@ -829,6 +829,24 @@ At depth 31, the confidence penalty saved two checks on question 2 and tied on s
 
 The replay uses `e2b0b74`. The exporter verifies every prompt, answer, stop decision and the earlier sequences of advances for the original trees. The count file has SHA-256 `c2378e2a11a1499c3a74922197e07403c24382343e306fa80f477bfcc7147648`. The comparison file has SHA-256 `e9a30e8df13ce47733bf80f0619cd176272f7e21b44973e4b048fed3c372817c`.
 
+### What ranking changes on 64 mixed conversations
+
+Jobs 14393324 on ins003 and 14393325 on ins024 replayed 8,061 output tokens. The [counts by conversation](mixed-ranking-14393324-14393325.csv) measure Qwen calls after processing the prompt. Only three conversations reached an end token. The other 61 reached the limit of 128 tokens.
+
+| Drafter and positions | Chain | Original tree | Half scores | Fixed penalty | Confidence penalty |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Compact, 7 | 3,886 | 2,900 | 2,986 | 2,892 | 2,890 |
+| DSpark, 11 | 1,412 | 1,201 | 1,216 | 1,182 | 1,182 |
+| DSpine, 15 | 1,303 | 1,064 | 1,044 | 1,054 | 1,052 |
+| DSpine, 23 | 1,251 | 1,026 | 1,011 | 1,039 | 1,008 |
+| DSpine, 31 | 1,239 | 1,020 | 1,002 | 1,032 | 1,000 |
+
+The confidence penalty saved 20 calls for DSpine at depth 31. Eighteen conversations improved, five required more calls and 41 tied. The saving was 1.96% with a paired 95% interval from 0.84% to 2.99%. Compact saved ten calls with that penalty. The interval ranges from a 0.14% loss to a 0.84% gain. Halving scores cost Compact 86 checks. The ranking rule matters less than the choice between a chain and a tree in this experiment.
+
+The strict comparison to jobs 14392263 and 14392264 detected [one difference](mixed-ranking-reference.csv) among 320 shared trajectories. All output tokens matched. On conversation 21, the original DSpark tree needed 34 calls in the earlier replay and 35 in the later one. At call 25, the two paths advanced four tokens and three tokens. Another one-token step brought the second path to the same position. Job 14393664 on ins003 tested [six cache schedules](dspark-schedules-14393664.csv) at that position. Each advanced four tokens. All six produced identical cached states, candidate scores, token IDs and trees. The original cause remains unknown.
+
+The [paired changes](mixed-ranking-14393324-14393325-changes.csv) compare rules within the same ranking jobs. DSpark's confidence penalty saved 19 of 1,201 calls, or 1.58%. Removing conversation 21 from both methods changed the saving to 17 of 1,166 calls, or 1.46%. The analysis checks all four receipts and the exact failed replication. We use 10,000 resamples of whole conversations with seed 20261213. These comparisons are exploratory. Speed and GPU cost require a separate live test.
+
 ### How much verification work two active requests can share
 
 Suppose one answer requires nine checks and another requires fourteen. Both start in the same round. The first slot becomes available after nine checks. Waiting for the pair to finish leaves it empty for five rounds. A queue can admit the next request immediately. Each active request keeps one slot with 31 candidate positions and one confirmed token.

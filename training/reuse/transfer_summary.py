@@ -80,6 +80,11 @@ def ranking_counts(rows):
         raise ValueError("Ranking experiment changed a reference trajectory")
     if len(rows) == 8 and digest([r["paths"]["dspine-23"]["original"] for r in rows]) != MATH23:
         raise ValueError("Depth 23 differs from job 14392481")
+    return count_ranking(rows)
+
+
+def count_ranking(rows):
+    """Count calls after the experiment-specific reference checks pass."""
     return [dict(case=r["index"]+1, output_tokens=r["length"], stopped=int(r["stopped"]),
                  **{model+"-"+rule: len(r["paths"][model][rule]) for model in discount.DEPTHS
                     for rule in ("chain", *discount.RULES)}) for r in rows]
@@ -134,6 +139,11 @@ def contrasts(rows, *, ranking=False):
         comparisons = [(m+"-"+a, m+"-"+b) for m in discount.DEPTHS
                        for i, b in enumerate(("chain", *discount.RULES))
                        for a in ("chain", *discount.RULES)[:i]]
+    return changes(rows, comparisons, w)
+
+
+def changes(rows, comparisons, w):
+    """Resample whole trajectories, comparing sums over the same draws."""
     out = []
     for base, arm in comparisons:
         x, y = (np.array([r[m] for r in rows]) for m in (base, arm))

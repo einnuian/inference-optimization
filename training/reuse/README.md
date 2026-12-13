@@ -909,6 +909,30 @@ python3 -m training.reuse.transfer_summary --ranking "$even" "$odd"
 3. Inspect the paired changes at each depth. The checks include the original 31-candidate trees for all three drafters. At depth 31 they also include the DSpine tree with halved scores. Each sequence of advances must match the earlier replay on the same answers. At depth 23 the arithmetic control must match job 14392481.
 4. Keep each question intact when estimating uncertainty. For arithmetic we sample two questions with replacement from each length quartile. For the 64 conversations we sample the groups with replacement. The export reports the central 95% interval from 10,000 draws. We treat the multiple comparisons as exploratory.
 
+### Locate a change in one DSpark trajectory
+
+For the two conversation runs 14393324 and 14393325, the strict ranking check above reports a changed reference. The following analysis preserves the discrepancy. Each estimate compares two methods from the same ranking run.
+
+1. Set `early_even`, `early_odd`, `late_even` and `late_odd` to jobs 14392263, 14392264, 14393324 and 14393325, respectively. From the repository root, verify the four receipts and inspect the first difference on each changed trajectory.
+
+```bash
+runs=("$early_even" "$early_odd" "$late_even" "$late_odd")
+python3 -m training.reuse.mixed_ranking --view differences "${runs[@]}"
+python3 -m training.reuse.mixed_ranking --view counts "${runs[@]}"
+python3 -m training.reuse.mixed_ranking --view changes "${runs[@]}"
+```
+
+2. Check conversation 21 at call 25. The earlier DSpark tree advances four tokens. The later one advances three tokens and then one. Both paths reach the same position. The analysis verifies every other advance of all five shared controls. The change file includes the 64-conversation comparison and a second analysis that removes conversation 21 from both methods.
+3. To test how the order of visiting positions affects the draft, use the following CPU jobs in a staged release. The first reproduces the two cache schedules up to the divergent prefix. It also changes the previous cache boundary by one token. The next two use a single new computation at every prefix. At a given prefix, all rules see the same candidate IDs and scores.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch history-steps "$early_even" "$late_even"
+sbatch --output="$study/logs/%x-%j.log" --time=03:30:00 training/reuse/ranking_probe.sbatch spark-table even "$early_even" "$late_even"
+sbatch --output="$study/logs/%x-%j.log" --time=03:30:00 training/reuse/ranking_probe.sbatch spark-table odd "$early_odd" "$late_odd"
+```
+
+4. In `history.csv`, inspect the cached values, token rankings and selected paths at the disputed position. In each `progress.jsonl`, follow the recorded advances separately for each policy. Position zero follows the first generated token. The last possible start precedes the final token. Each new answer begins with a fresh draft cache.
+
 ### Bound the benefit of choosing a path differently
 
 1. Point `first_grid`, `extra_grid`, `first_depth` and `extra_depth` to the outputs of jobs 14371827, 14371828, 14373438 and 14373439.
