@@ -1,0 +1,7 @@
+policy,output_tokens,correct,same_ordinary,checks,calls,drafts,rows,active_1,active_2,active_3,active_4
+transformers,1888,8,8,,,,,,,,
+serial4,1908,8,2,1900,590,0,1900,109,21,91,369
+chain4,1880,8,2,167,54,167,2672,12,4,5,33
+tree4,1856,8,3,164,51,164,2624,10,1,8,32
+individual,1856,8,3,164,51,164,2624,10,1,8,32
+shared,1856,8,3,164,51,164,2624,10,1,8,32

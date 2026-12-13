@@ -1195,6 +1195,35 @@ python3 -m training.reuse.stream_export --folder "$allocation" --root "$root" --
 3. Compare the measured `mean_step_ratio` with `break_even_ratio`. For example, a change from eight calls to seven saves time if the ratio stays below 8/7. The interval runs from the host receiving the last completion at the boundary to the host receiving the final answer. It includes decoding, bookkeeping and any updates still underway at the first timestamp. Use whole-queue time to judge overall savings.
 4. Keep every excluded comparison in the table. A tie at the final call leaves no remaining interval. A new prompt at the boundary includes prefill work. A changed prefix or output breaks the match. Timestamps with insufficient resolution leave the interval uncertain. Each of these conditions leaves the paired time ratio empty.
 
+### Combine the vocabulary calculation across DSpine requests
+
+1. For the CPU comparison, use release `a13fbea` and set `answers` to the recorded requests and answers from job 14391272. The input check reads both files. The arithmetic panel supplies the grading questions.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch grouped "$answers"
+```
+
+2. For the recorded comparison, set `run` to the output of job 14394147. From the current checkout, export all four tables. The exporter verifies the registered inputs, reconstructs the prefix of each request and grades every answer.
+
+```bash
+args=(--folder "$run" --root "$root" --study "$panel" --tokenizer "$tokenizer")
+for view in totals answers checks projections
+do
+    python3 -m training.reuse.slot_cpu "${args[@]}" --grouped --view "$view"
+done
+```
+
+3. In the files with `14394147` in their names, compare `tree4`, `individual` and `shared`. Each method returned 1,856 tokens and the same eight correct answers. The CPU probe also ran both vocabulary calculations on identical inputs during the shared run. Each comparison used 15 positions and 151,936 vocabulary entries. Across 164 drafts, all 373,762,560 scores and all proposed trees matched. The shared method uses one vocabulary call per active group, or 51 calls for the queue. Both methods still make 164 private passes through the draft transformer.
+4. For the GPU comparison, use release `62c10a5`. Run the controlled job first. Once the checks and the native SGLang test pass, run each mirrored panel in its own allocation.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --grouped width 8 "$panel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --grouped --mirrored dspine-width 8 "$panel" "$kernel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --grouped --mirrored dspine-width 30 "$panel" "$kernel"
+```
+
+5. With the original inputs mounted, use the `stream_export` command above. Check `projection-checks.csv` for agreement and `capture.csv` for graph setup time and additional allocated memory. In `allocations.csv`, compare `separate` with `individual` to measure replaying one graph per request or one per active group. Compare `individual` with `shared` to measure one vocabulary multiplication per request or one per group. Check complete queue times, token counts and answer grades against the released chain, native DSpine and ordinary generation. The CPU results establish arithmetic agreement on these inputs. GPU timing and numerical checks determine the effect on that hardware.
+
 ### Test reuse of Qwen's vocabulary scores
 
 The original Compact predicts from three intermediate Qwen layers. Our history model adds a weighted average of earlier states to each of seven predicted vectors. The score experiment separates two changes to that model. The first change applies the learned channel weights only to the current prediction. The second reads Qwen's final state at each earlier position. Since Qwen has already projected each final state into vocabulary scores, the second change permits reuse of those scores during generation.
