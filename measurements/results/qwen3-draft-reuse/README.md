@@ -350,6 +350,22 @@ The selection windows favor the original model. We keep all three checkpoints fi
 
 The gate training and replay use revision `630302e`. The SHA-256 of the paired comparison is `594248cca989a114ff69dae7b2fa5a22c803a73c6f7c7f7fa862c164b2957366`.
 
+### Does the gain survive branching?
+
+[Jobs 14392940, 14392941 and 14392942](compact-gate-trees-14392940-14392942.csv) reran the three models on ins013. Each reproduced all 256 original first-token outcomes, chain match lengths and match lengths with the correction removed. We changed the number of candidates at fixed checkpoint and fixed score scaling. Both tree widths use the same best-first search. Each entry counts consecutive matches across the 256 windows.
+
+| Method | Chain | 15 candidates | 31 candidates |
+| --- | ---: | ---: | ---: |
+| Original Compact | 152 | 257 | 286 |
+| Preceding token | 166 | 262 | **288** |
+| Current context | **169** | **266** | 284 |
+
+The context gate gains 17 matches on the chain and nine at 15 candidates. It loses two at 31 candidates. The difference between the gates also changes direction. The context version leads by three on the chain and trails by four at 31 candidates. The replay establishes how the point estimates change with width. The stored intervals compare policies within a checkpoint. A paired interval between different models would require their individual tree outcomes.
+
+With the original model, increasing the number of candidates from 15 to 31 adds 29 matches. The mean gain per window is 0.113, with a paired 95% interval from 0.074 to 0.156. The same change adds 26 matches with the token gate and 18 with the context gate. These differences give us a reason to test both search widths during development. The comparison measures fixed histories and leaves the cost of live generation open.
+
+The jobs used revision `6497a90` and 10,000 paired resamples with seed 20261212. The combined CSV has SHA-256 `0c52118e8454901c7150a477aabe51b65d12a73571a46f5468b8b42bdb815c97`.
+
 ## First reuse experiment
 
 On the shared RTX A6000, fresh DSpark delivered 112.11 tokens per second. The two-check reuse policy delivered 112.47. All 20 pairs matched each other, and both approaches matched ordinary greedy Qwen on 10 of 20 pairs. Resampling ten prompts with repeats together gives a 95% interval of 0.990 to 1.014 for the rate ratio. The sample supports a tie. The rule skipped eight drafter calls in 442 verification steps.
