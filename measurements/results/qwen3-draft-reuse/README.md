@@ -72,6 +72,27 @@ The `scheme` column uses `original`, `grouped`, `cache` and `fused` in table ord
 python3 -m training.reuse.export_verifier "$verification_directory"
 ```
 
+## Time per correct answer on one L40S
+
+[Job 14391272](l40s-14391272.csv) tested eight GSM8K development questions from the training split. Two questions came from each question-length quartile. Each method generated two answers per question. The 16 attempts per method produced 3,822 tokens, all responses ended naturally, and all final numbers were correct. Each method returned the same token sequence for each question. The saving therefore comes from shorter generation time.
+
+| Qwen cache writes | Proposal rule | Tokens/s | GPU-s per 1,000 tokens | GPU-s per correct answer | Qwen checks after prefill |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Original | Serial Qwen | 41.55 | 24.068 | 5.749 | 3,806 |
+| Original | DSpine chain | 339.99 | 2.941 | 0.703 | 342 |
+| Original | DSpine tree | 383.16 | 2.610 | 0.623 | **294** |
+| Original | DSpine tree with halved scores | 380.45 | 2.628 | 0.628 | 296 |
+| Fused | Serial Qwen | 42.87 | 23.326 | 5.572 | 3,806 |
+| Fused | DSpine chain | 349.96 | 2.857 | 0.683 | 342 |
+| Fused | DSpine tree | **394.12** | **2.537** | **0.606** | **294** |
+| Fused | DSpine tree with halved scores | 391.38 | 2.555 | 0.610 | 296 |
+
+With fused writes, the tree used 9.6975 GPU-seconds for 16 correct answers. The serial decoder took 89.1516 seconds and the 15-position chain took 10.9212 seconds. The 31-candidate tree saved 89.12% against serial Qwen and 11.20% against the chain. The tree used less time than the chain on seven of eight questions. Holding the tree fixed, fusing the cache writes saved 2.78%.
+
+We resampled questions within each length quartile 10,000 times with both repeats together. The 95% interval for savings against the chain extends from 8.14% to 13.89%. Keeping the scores unscaled saved 0.70% compared with halving the scores. Its interval extends from −0.60% to 2.09%. The intervals describe this small development sample. All methods use our controlled decoder. A separate run measures the native SGLang implementations on the same GPU within that allocation.
+
+The run used revision `a357127`. The SHA-256 of `controlled/timing.jsonl` is `9f44fd4acc8f3133bc684aa50a552a89c1b1eae2fd1e61bbfe23b8f67b8528ff`. The [attempt exporter](../../../training/reuse/README.md#reproduce-the-public-measurements-for-scored-answers) checks the originals and removes the generated text.
+
 ## Branch rankings on 64 additional conversations
 
 We chose a score divisor of two after seeing results for 30 prompts. In that replay, DSpine needed 447 Qwen checks with halved scores and 479 with the original scores. We fixed both rankings before generating answers for another 64 conversations. For each of the new prompts, Qwen generated a single greedy answer on CPU. We replayed every policy on those tokens. The [paired counts](ranking-14389737.csv) record how many calls Qwen would need after prefill. Sixty-one answers reached the 128-token limit.
