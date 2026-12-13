@@ -1226,3 +1226,37 @@ sbatch training/reuse/native.sbatch scores 8 "$panel"
 ```
 
 7. For each model, compare its native chain with ordinary Qwen in the same implementation. Use `target/serial` for the accelerated verifier. Compare `compact-cached` with `compact-scores` for the same weights and search rule. Compare `compact-folded` with `compact` to measure the narrower projection on its own. Each timed request includes prompt processing, construction of its private history and all accepted-row updates. The run records one-time matrix construction and storage separately in `controlled/checks.json`. Each paired sample consists of one question with both repeats across every method.
+
+### Test whether a history lookup helps more when the drafter can branch
+
+The four Compact models in each comparison share the training data, step count and evaluation groups. The original model samples up to 64 starts per reply. Dense training raises that limit to 512. The history model reads earlier Qwen states. The adapter uses the same number of added parameters to transform the current slot. The three initializations use seeds 42, 43 and 44. The order of the training conversations stays fixed.
+
+1. For the CPU replay at `7fb0440`, set `features` to job 14371435. Set `history` and `coverage` to the folders from jobs 14393010 and 14393011. Check all 12 weight files against `width_students.py`.
+2. From the staged release, submit the following command. Job 14394204 runs this comparison with 16 CPU threads.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --mem=64G --time=01:10:00 training/reuse/mtp_replay.sbatch \
+  --first-choices --features "$features" --history "$history" --coverage "$coverage"
+```
+
+3. At revision `c856d71` or later, set `common` to the resulting directory. Use an unused directory for `tables`. The exporter checks the original rows and the file hashes before writing anonymous path lengths, per-model totals and paired differences.
+
+```bash
+python3 -m training.reuse.width_report --history "$history" --coverage "$coverage" \
+  --common "$common" --out "$tables"
+```
+
+4. In `windows.csv`, check `same_prior` across all 3,072 rows. All original match lengths repeated on one machine. The field `first_rank` records the position of Qwen's first token in the list of 16 choices. Zero means that the list omitted that token. Each `firstK` tree reserves exactly K choices for the first token. The remaining nodes extend those choices in descending order of path probability.
+5. In `matches.csv`, sum `at_least_1` through `at_least_7` to reconstruct the number of consecutive matches. Within a model and initialization, `gain` counts matches added to the original chain and `loss` counts matches displaced. Their difference gives the net change.
+6. In `effects.csv`, compare the history read with dense training. Each of 10,000 resamples draws 256 whole conversations and keeps every model and seed for each selected conversation. A suffix of `_initial` measures coverage of the first token. The measure `tree31-chain` tests whether the extra matches from branching differ between models.
+
+Across the three initializations, the history model matches 568 tokens on a chain and 1,072 with 31 candidates. Dense training matches 573 and 988. With eight first choices each, the two models cover the first token 588 and 535 times in 768 trials. The analysis explores 256 conversation groups. The intervals condition on three initializations. All 108 comparisons use the same observations.
+
+7. At `6b1e7c4`, run the following command for each initialization. Set `panel` to the folder containing `panel.json` from job 14372867. Jobs 14394212 through 14394214 use eight arithmetic questions. Job 14394215 uses 30 mixed prompts at seed 42.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --mem=56G --time=02:25:00 \
+  training/reuse/native.sbatch retrieval-width-42 8 "$panel"
+```
+
+8. Within each allocation, compare every checkpoint's native chain with ordinary Qwen using `target/hf`. Compare `graph-7` and the two trees against `target/serial`. Also check `transformers/generate` and the native chain of each checkpoint. The primary width comparison uses the learned history model at 15 candidates and the original at 31. Compare both models at 15 and at 31 to separate architecture from width. Check output identity, numerical grades, GPU time per token and GPU time per correct answer. Mixed prompts use a 128-token limit and lack answer grades.
