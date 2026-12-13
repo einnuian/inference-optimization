@@ -599,6 +599,23 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/spine_depth.sbatch --tran
 
 The 30 prompts came from earlier development work. Ten answers came from the A6000 run and twenty from a CPU reference. These counts describe fixed answers. A speed comparison needs timed generation against native DSpine, ordinary Qwen and the controlled 15-position drafter on the same physical GPU.
 
+### Time actual 15, 23 and 31 position drafts
+
+1. Run the controlled comparison on one A6000, L40 or L40S. Use the same eight development questions that motivated the depth study.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch depth 8 "$panel"
+```
+
+2. Compare the separate 15, 23 and 31 position passes with the 31 position pass truncated to 15 or 23 predictions. Each tree supplies 31 candidates. The one-path control uses the original 15 proposals. All methods use one fused Qwen verifier. The warmup compares the fused and original caches, logits and hidden states. For each number of computed positions it checks the full transition grid before truncation and audits each search against the reference implementation.
+3. Include native DSpine and ordinary SGLang in a mirrored comparison. Use the same frozen prompts, kernel and release for both engines. The scorer checks the actual answers for every repeat before labeling a timing ratio as an exact speedup.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspine-depth 8 "$panel" "$kernel"
+```
+
+4. Read the tree names from left to right. The prefix `graph-tree-best31` gives the number of candidates. The suffix `d23` computes 23 predictions. The suffix `d31-first23` computes 31 and permits paths through position 23. The suffix `t20` divides scores by two. For the main comparison, keep the original scores and use the 15-position tree as the reference. Also report the chain, serial Qwen and native controls with their own complete request times.
+
 ### Compare reuse and depth across the three drafters
 
 1. From the verified release, point `math` at the controlled run on the first eight questions. The runner checks the input and timing hashes before using its 1,911 generated tokens. Run one job for those answers and two for the alternating halves of the 64 conversations.
