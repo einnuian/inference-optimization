@@ -209,6 +209,27 @@ At 31 candidates, the history search with branch queries saved 205 checks compar
 
 Each rule starts the next round where its own previous round ended. A rule that advances farther can encounter a harder continuation. Assume equal prefill time and constant time per check for each method. The branch queries save time if each check costs less than 2,728 / 2,695 times the simpler lookup. That leaves 1.22% for the extra work. The GPU measurements need to include the search and all tree changes. The SHA-256 of the source file `progress.jsonl` is `29e0dabb05bec0d2072a054268ac99c031b0210204be99e5561eb837f29431da`.
 
+## How much does learned retrieval help at update 256?
+
+On 256 additional conversation groups, the original Compact matched 152 consecutive tokens in total. Adding a learned weighted sum of earlier Qwen states raised the total to 192 when each state supplied its own key. A key determines how strongly a query attends to that state. Pairing each state with an earlier key gave 188. Both variants used the same eligible history, 68,517,888 trainable parameters and one initialization. Each has 263,168 more parameters than the original Compact. The two retrieval models isolate the choice of key. The comparison with the original includes the extra parameters.
+
+The [paired replay from job 14390027](compact-history-14390027.csv) uses the frozen features and greedy targets from 14371435. The five Compact pilots used 256 updates on the same 2,048 turns and 3,235,040 input tokens. The cap limits sampled starting positions per turn. Overlapping predictions count as separate training labels. We report the sum of correct leading tokens up to the first error in each window. Each window contains at most seven tokens. Two windows have only one eligible token.
+
+| Drafter | Cap | Training labels | First of 256 | First two of 254 | Consecutive matches | Mean |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original Compact | 64 | 897,637 | 97 | 35 | 152 | 0.594 |
+| Spread starts | 64 | 897,637 | 98 | 35 | 150 | 0.586 |
+| Earlier key | 64 | 897,637 | 122 | 40 | 188 | 0.734 |
+| Same key and value position | 64 | 897,637 | 124 | 42 | 192 | 0.750 |
+| Original Compact | 512 | 5,923,351 | 129 | 40 | 191 | 0.746 |
+| Released DSpark | | | 231 | 201 | 1,097 | 4.285 |
+
+We drew 10,000 paired bootstrap samples of whole conversation groups. Relative to the original 64-start model, same-position retrieval gained 0.156 matches per window. The exploratory 95% interval spans 0.063 to 0.254. The first-token rate rose by 10.55 percentage points with an interval from 5.47 to 15.63 points. The two-token rate rose by 2.76 points with an interval from −0.79 to 6.67 points. The difference between earlier and same-position keys was −0.016 matches per window with an interval from −0.105 to 0.074.
+
+The comparison with the 512-start model gave a difference of 0.004 matches per window for same-position retrieval. Its interval spans −0.109 to 0.113. These intervals describe variation across the reused panel. Further tests need to measure variation across training runs and the cost of retrieval during generation. The full comparison also needs to explain why DSpark matches both tokens on 201 windows while the same-position pilot matches them on 42.
+
+To reproduce the CSV, pass the original and replay directories to `training.reuse.paired.load` in that order. Call `summarize` with `reference="prefix-256"` and `trials=10000`, then call `export`. The direct comparisons use `prefix-matched-512-256` and `prefix-same-row-64-256` as references.
+
 ## First reuse experiment
 
 On the shared RTX A6000, fresh DSpark delivered 112.11 tokens per second. The two-check reuse policy delivered 112.47. All 20 pairs matched each other, and both approaches matched ordinary greedy Qwen on 10 of 20 pairs. Resampling ten prompts with repeats together gives a 95% interval of 0.990 to 1.014 for the rate ratio. The sample supports a tie. The rule skipped eight drafter calls in 442 verification steps.
