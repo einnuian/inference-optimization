@@ -69,6 +69,28 @@ def alternatives(original, history, depth=7):
             "branch": allocate(original, candidate, depth)}
 
 
+def frontier(original, history, depth, *, extra=4):
+    """Extend a deep prediction only when its final phrase occurred in committed text.
+
+    Each eligible node has already reached the drafter's last position.
+    A selected continuation displaces at most four lower-ranked nodes. The
+    resulting path can extend past the final position of the neural draft.
+    """
+    if not 1 <= depth < len(original) or not 1 <= extra <= 4:
+        raise ValueError("Expected room for copied descendants")
+    history = tuple(history)
+    if not history:
+        raise ValueError("Expected committed tokens")
+    key, path = 0, ()
+    for node in original:
+        if len(node) != depth:
+            continue
+        n, tail = suffix(history, after=node, count=min(extra, len(original)-depth))
+        if n >= 3 and n > key:
+            key, path = n, node+tail
+    return allocate(original, path, depth+extra)
+
+
 def accepted(nodes, truth):
     target = tuple(truth)
     return max((len(v) for v in nodes if target[:len(v)] == v), default=0)

@@ -9,7 +9,7 @@ from training.reuse.best import reference
 from training.candidate_retention import sha_file, write_json
 from training.reuse.copy_replay import score, summarize, validate_original
 from training.reuse.paired import export
-from training.reuse.copy_tree import accepted, allocate, alternatives, paths, suffix
+from training.reuse.copy_tree import accepted, allocate, alternatives, frontier, paths, suffix
 from training.reuse.fork import progress_on_reference
 from training.reuse.grid import label
 from training.reuse.mtp_tree import Grid
@@ -17,6 +17,30 @@ from training.reuse.readout import lookup
 
 
 class CopyTree(unittest.TestCase):
+    def test_copied_descendants_extend_only_full_paths(self):
+        prefix = (1, 2, 3, 4)
+        nodes = ((1,), (1, 2), (1, 2, 3), prefix, (8,), (9,), (10,), (11,))
+        # A matching phrase in the proposed path is only a query. The
+        # continuation has to come from the previous, committed occurrence.
+        history = [0, 1, 2, 3, 4, 12, 13, 14, 15, 91]
+        actual = frontier(nodes, history, 4)
+        self.assertEqual(len(actual), 8)
+        self.assertEqual(accepted(actual, prefix+(12, 13, 14, 15)), 8)
+        self.assertEqual(actual[:4], nodes[:4])
+        self.assertEqual(frontier(nodes, [3, 4, 12], 4), nodes)
+        self.assertEqual(frontier(nodes, [1, 2, 3, 4], 4), nodes)
+        self.assertEqual(frontier(nodes, history, 5), nodes)
+        self.assertEqual(frontier(nodes, history+[1, 2, 3, 4, 55], 4)[4], prefix+(55,))
+        self.assertEqual(frontier(nodes, history, 4, extra=1)[5:], nodes[4:7])
+        with self.assertRaises(ValueError):
+            frontier(nodes, history, 8)
+
+    def test_longest_match_then_earliest_path_wins(self):
+        nodes = ((8,), (1,), (1, 2), (1, 2, 3), (8, 2), (8, 2, 3), (9,))
+        hist = [99, 8, 2, 3, 4, 1, 2, 3, 5, 99]
+        self.assertEqual(frontier(nodes, hist, 3)[3], (8, 2, 3, 4))
+        self.assertEqual(frontier(nodes, hist+[0], 3)[3], (1, 2, 3, 5))
+
     def test_paired_replacements_and_receipt(self):
         variants = {"original": ((2,), (2, 7)), "copy": ((3,), (2,))}
         bad = {**variants, "copy": ((2,),)}
