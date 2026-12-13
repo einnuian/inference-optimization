@@ -24,6 +24,23 @@ except ImportError:
 
 
 class TestRetrievalBenchmark(unittest.TestCase):
+    def test_width_comparison_keeps_order_and_checks_all_cohorts(self):
+        study = Path("/reference")
+        self.assertEqual(set(bench.COHORTS), {"retrieval-width-"+str(s) for s in (42, 43, 44)})
+        for profile, records in bench.COHORTS.items():
+            self.assertEqual(set(records), {"compact", "compact-read", "compact-adapter", "compact-dense"})
+            widths = [bench.WIDTH_RULES[p][0] for p in bench.policies(profile) if p in bench.WIDTH_RULES]
+            self.assertEqual(widths, [15, 31])
+            values = {}
+            for k, (d, name, sha) in records.items():
+                self.assertEqual(bench.checkpoint(study, profile, k), (study/d/"fixed-0256.pt", name, sha))
+                values[k] = sha
+            bench.validate_hashes(profile, values)
+            with self.assertRaises(ValueError):
+                bench.validate_hashes(profile, dict(values, compact="a"*64))
+            with self.assertRaises(ValueError):
+                bench.validate_checks(profile, dict.fromkeys(records, []))
+
     def test_hashes_and_registered_exposure(self):
         self.assertEqual(RETRIEVAL_PROFILES, bench.PROFILES)
         sha = {k: v[-1] for k, v in bench.EARLY.items()}
@@ -58,22 +75,23 @@ class TestRetrievalBenchmark(unittest.TestCase):
         warm = [("A", torch.tensor([[3, 4, 5, 3]])), ("B", torch.tensor([[4, 4, 4]]))]
         for profile in bench.PROFILES:
             expected = controlled_methods(profile)
-            self.assertEqual(len(expected), 21)
+            size = 23 if profile in bench.COHORTS else 21
+            self.assertEqual(len(expected), size)
             names, checks = [], {}
-            students = {k: v[-1] for k, v in bench.EARLY.items()} if profile == bench.PILOT else {
+            students = {k: v[-1] for k, v in bench.arms(profile).items()} if profile != bench.FULL else {
                 "compact": bench.history.CHECKPOINT, "compact-read": "3"*64, "compact-adapter": "e"*64}
             for key in bench.arms(profile):
                 rule = {"compact-read": "same-row", "compact-adapter": "adapter"}.get(key)
                 model = Continuation(rule, TOY) if rule else Compact(TOY)
                 if rule:
                     model.gate.weight.normal_()
-                runners, checks[key] = bench.prepare(model.eval(), decoder, net, warm, capture=False)
+                runners, checks[key] = bench.prepare(model.eval(), decoder, net, warm, capture=False, profile=profile)
                 self.assertIs(runners["compact", "native"][0], net)
                 self.assertIs(runners["compact", "fresh"][0], decoder)
                 self.assertEqual(reference(key+"/native"), "target/hf")
                 self.assertEqual(reference(key+"/fresh"), "target/serial")
                 named = {(key, p): v for (_, p), v in runners.items()}
-                self.assertEqual(len(check_adapters(named, warm)), 2)
+                self.assertEqual(len(check_adapters(named, warm)), 4 if profile in bench.COHORTS else 2)
                 names.extend(named)
             self.assertEqual(names, bench.methods(profile))
             self.assertEqual(names, expected[2:-1])
@@ -97,7 +115,7 @@ class TestRetrievalBenchmark(unittest.TestCase):
                                  for r in (0, 1)} for k, p in controlled_methods(profile)}
             records["compact-read/native"][0, 0]["ids"] = [1, 3]
             bench.validate_records(records, profile, 1)
-            for key in ("compact/fresh", "compact-read/graph-7", "compact/"+bench.POLICIES[-1]):
+            for key in ("compact/fresh", "compact-read/graph-7", "compact/"+bench.policies(profile)[-1]):
                 for change in (dict(ids=[1, 0]), dict(trace="d"*64), dict(rounds=2)):
                     altered = copy.deepcopy(records)
                     altered[key][1, 0].update(change)

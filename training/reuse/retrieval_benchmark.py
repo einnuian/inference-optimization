@@ -8,12 +8,15 @@ from . import history_benchmark as history
 from .artifacts import read
 from .diagnostic import read_compact
 from .spacing import verify_exposure
+from .width_students import COHORTS
 
 PILOT = "retrieval-256"
 FULL = "retrieval-2304"
-PROFILES = (PILOT, FULL)
+PROFILES = (PILOT, FULL, *COHORTS)
 RULES = {k: v for k, v in history.RULES.items() if v[0] == 31}
 POLICIES = ("native", "fresh", "graph-7", *RULES)
+WIDTH_RULES = {k: v for k, v in history.RULES.items() if not v[1]}
+WIDTH_POLICIES = ("native", "fresh", "graph-7", *WIDTH_RULES)
 TRAIN = "9dc735ccc8db178ee7f9ba7ed40862ed6da12ca4"
 # Each pilot hash is recorded in the five-model paired comparison, job 14390027.
 EARLY = {
@@ -30,17 +33,23 @@ LATE = {"compact": "prefix-2304", "compact-read": "prefix-same-row-64-2304",
 def arms(profile):
     if profile not in PROFILES:
         raise ValueError("Unknown training cohort")
+    if profile in COHORTS:
+        return COHORTS[profile]
     return EARLY if profile == PILOT else LATE
 
 
+def policies(profile):
+    return WIDTH_POLICIES if profile in COHORTS else POLICIES
+
+
 def methods(profile):
-    return [(key, p) for key in arms(profile) for p in POLICIES]
+    return [(key, p) for key in arms(profile) for p in policies(profile)]
 
 
 def checkpoint(study, profile, key):
     """Bind each run to its exact checkpoint and common, fixed training exposure."""
-    if profile == PILOT:
-        folder, name, sha = EARLY[key]
+    if profile == PILOT or profile in COHORTS:
+        folder, name, sha = arms(profile)[key]
         return study/folder/"fixed-0256.pt", name, sha
     if profile != FULL:
         raise ValueError("Unknown training cohort")
@@ -61,7 +70,7 @@ def validate_hashes(profile, hashes):
     if (set(hashes) != set(arms(profile)) or len(set(hashes.values())) != len(hashes)
             or any(not re.fullmatch("[0-9a-f]{64}", v) for v in hashes.values())):
         raise ValueError("Incomplete or duplicate training checkpoints")
-    if profile == PILOT and hashes != {k: v[-1] for k, v in EARLY.items()}:
+    if profile != FULL and hashes != {k: v[-1] for k, v in arms(profile).items()}:
         raise ValueError("Pilot weights differ from the original replay")
     if profile == FULL and hashes["compact"] != history.CHECKPOINT:
         raise ValueError("Original Compact checkpoint changed")
@@ -89,24 +98,59 @@ def bind(root, data, decoder, net, warm):
         actual, model, sha = read_compact(path, receipt=receipt)
         if (actual, sha) != (name, expected) or sha != hashes[key]:
             raise ValueError("Changed drafter, checkpoint or update")
-        group, history_checks = prepare(model.cuda(), decoder, net, warm, capture=True)
+        group, history_checks = prepare(model.cuda(), decoder, net, warm, capture=True, profile=profile)
         checks[key] = history_checks
         timings.update({(key, policy): runner for (_, policy), runner in group.items()})
     return timings, checks
 
 
-def prepare(model, decoder, net, warm, *, capture):
-    runners = history.methods_for(model, decoder, net, capture=capture, policies=POLICIES)
+def prepare(model, decoder, net, warm, *, capture, profile=PILOT):
+    runners = history.methods_for(model, decoder, net, capture=capture, policies=policies(profile))
     if any(d.model is not model for _, d in runners.values()):
         raise ValueError("Policy changed drafter weights")
+    if profile in COHORTS:
+        return runners, check_width(runners, warm)
     return runners, history.checks(runners, warm, RULES)
+
+
+def check_width(runners, warm):
+    """A 15-node prefix must use the first 15 paths from the unmodified 31-node tree."""
+    import torch
+    from .artifacts import digest
+    target, chain = runners["compact", "graph-7"]
+    results = []
+    for j, (_, prompt) in enumerate(warm):
+        n = prompt.size(1)
+        pos = target.all_pos[None]
+        y = target(prompt, pos[:, :n], target.make_cache(), True, True, logits_to_keep=1)
+        ids = torch.cat([prompt, y.logits[:, -1].argmax(-1, keepdim=True)], 1)
+        trees = {}
+        for name, (width, _) in WIDTH_RULES.items():
+            model, draft = runners["compact", name]
+            if model is not target or draft.model is not chain.model:
+                raise ValueError("Changed model or verifier")
+            draft.begin(ids, y, pos, n)
+            proposal, _ = draft.propose(ids, n)
+            trees[width] = history.explicit(proposal.ids, draft.refiner.tree)
+        if len(trees[31]) != 31 or len(trees[15]) != 15 or trees[15] != trees[31][:15]:
+            raise ValueError("Tree sizes have different search prefixes")
+        results.append(dict(warm=j, small=digest(trees[15]), prefix=digest(trees[31][:15]),
+                            large=digest(trees[31])))
+    return results
 
 
 def validate_checks(profile, checks):
     if set(checks) != set(arms(profile)):
         raise ValueError("Missing training comparison")
     for history_checks in checks.values():
-        history.validate(history_checks, RULES)
+        if profile in COHORTS:
+            if ([r["warm"] for r in history_checks] != [0, 1]
+                    or any(r["small"] != r["prefix"] or r["small"] == r["large"]
+                           or not all(re.fullmatch("[0-9a-f]{64}", r[k]) for k in ("small", "large"))
+                           for r in history_checks)):
+                raise ValueError("Incompatible tree prefixes")
+        else:
+            history.validate(history_checks, RULES)
 
 
 def validate_records(records, profile, count):
@@ -114,7 +158,7 @@ def validate_records(records, profile, count):
     for i in range(count):
         reference = records["target/serial"][0, i]["ids"]
         for key in arms(profile):
-            for p in POLICIES:
+            for p in policies(profile):
                 if p == "native":
                     continue
                 pair = records[key+"/"+p]

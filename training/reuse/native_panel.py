@@ -21,7 +21,8 @@ CACHE_PROFILES = ("cache", "dspine-cache")
 DEPTH_PROFILES = ("depth", "dspine-depth")
 ROUTE_PROFILES = ("adaptive", "dspine-adaptive")
 WIDTH_PROFILES = ("width", "dspine-width")
-RETRIEVAL_PROFILES = ("retrieval-256", "retrieval-2304")
+RETRIEVAL_PROFILES = ("retrieval-256", "retrieval-2304", "retrieval-width-42", "retrieval-width-43",
+                      "retrieval-width-44")
 PROFILES = ("dspine", "dspark", "joint", "serving", "compact", "fold", "scores", *CACHE_PROFILES, *DEPTH_PROFILES,
             *ROUTE_PROFILES, *WIDTH_PROFILES, *RETRIEVAL_PROFILES)
 TARGET = ("serial", "hf")

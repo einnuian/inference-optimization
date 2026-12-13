@@ -41,7 +41,7 @@ kernel=${4:-}
 case "$profile" in
     dspine|dspine-cache|dspine-depth|dspine-adaptive|dspine-width|joint) test -f "$kernel/sha256" ;;
     dspark|serving) test -z "$kernel" ;;
-    compact|fold|scores|retrieval-256|retrieval-2304|cache|depth|adaptive|width) test -z "$kernel" && test "${#mode[@]}" = 0 ;;
+    compact|fold|scores|retrieval-256|retrieval-2304|retrieval-width-4[234]|cache|depth|adaptive|width) test -z "$kernel" && test "${#mode[@]}" = 0 ;;
     *) exit 2 ;;
 esac
 case "$count" in 4|8|16|24|30|32) ;; *) exit 2 ;; esac
@@ -173,7 +173,7 @@ function run_native_method() {
 
 case "$profile" in
     serving) methods=(vllm/target vllm/dspark vllm/dspark-open-11 vllm/dflash-author) ;;
-    compact|fold|scores|retrieval-256|retrieval-2304|cache|depth|adaptive|width) methods=(controlled) ;;
+    compact|fold|scores|retrieval-256|retrieval-2304|retrieval-width-4[234]|cache|depth|adaptive|width) methods=(controlled) ;;
     dspark) methods=(vllm/target vllm/dspark controlled vllm/dspark-open-11) ;;
     dspine|dspine-cache|dspine-depth|dspine-adaptive|dspine-width) prepare_sglang; methods=(sglang/target controlled sglang/dspine) ;;
     joint) prepare_sglang; methods=(vllm/target sglang/target vllm/dspark controlled
