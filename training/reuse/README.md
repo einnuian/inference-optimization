@@ -386,3 +386,24 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch serving 32 
 3. For each modified method, read the rows for its native reference, ordinary generation and the unchanged controlled proposal rule. An exact speedup requires identical outputs across the two methods and both corresponding ordinary controls. When outputs differ, inspect throughput, the number of identical sequences and the scored outcomes. On one GPU, divide all elapsed seconds by all emitted tokens and multiply by 1,000 to obtain GPU-seconds per 1,000 tokens. Divide all elapsed seconds by the number of correct answers to obtain GPU-seconds per correct answer. Wrong and unfinished attempts still consume time. A zero count of correct answers leaves that ratio undefined.
 
 The 95% intervals use 10,000 paired resamples of prompts within benchmark or length group. Each draw keeps both repeats. Four questions give only one item per length group, so the four-question run reports point estimates. The panels measure development performance. A final test needs fresh prompts.
+
+## Does the ranking change transfer to new conversations?
+
+The 30 development prompts helped select a score divisor of two. We now freeze the rule and test it on 64 additional conversations from our local Qwen validation split. The primary comparison uses DSpine with 31 candidates. DSpark at depth eleven tests transfer. Both comparisons use the same model weights and candidate scores at any shared prefix. The two search rules differ only in the divisor applied before normalization.
+
+The input check traces each retained turn to its generation export. The final splits share 27 of 55 exports. The splits share zero conversation IDs, group IDs, turn IDs or identical prompt token sequences. The sampler excludes groups from the earlier 128 selection windows and 256 additional windows. It also excludes identical token inputs from the previous development panel, including its two warmup prompts. The sampler ranks groups by a fixed hash and takes one eligible turn per group. Prompts contain at most 1,024 tokens. The code checks the two recorded sample digests before inference. This screen measures exact overlap. Similar wording and the released drafters' original training data remain sources of uncertainty.
+
+Each CPU run generates fresh greedy answers with frozen Qwen3-8B, up to 128 tokens. The recorder keeps the intermediate states that Qwen produced as it chose each token. At each visited prefix the drafter receives only its history and the current token. We then compare the proposed branches with the recorded continuation. Each rule advances by its own number of matching tokens plus a Qwen correction or bonus when room remains. The first output token comes from prompt processing. The count measures the subsequent verification calls that each path would need on that fixed answer.
+
+1. From a verified release, submit the two halves of the fixed sample. Each half uses 16 CPU threads.
+2. After both jobs finish, run the paired summary. For a restarted job, replace the zero after the job ID with its restart count.
+
+```bash
+a=$(sbatch --parsable --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch 0)
+b=$(sbatch --parsable --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch 1)
+sbatch --dependency="afterok:$a:$b" --kill-on-invalid-dep=yes --time=00:35:00 \
+    --cpus-per-task=4 --mem=20G --output="$study/logs/%x-%j.log" \
+    training/reuse/ranking_probe.sbatch score "$a-0" "$b-0"
+```
+
+The summary reports the relative drop in total checks and its paired 95% interval from 10,000 draws of whole conversations. A positive value means fewer checks with a divisor of two. The shortlist path follows the highest scoring successor at each position. The 15-candidate arms describe sensitivity to tree size. A speed claim requires timed generation on the same GPU against the native drafter and ordinary Qwen.
