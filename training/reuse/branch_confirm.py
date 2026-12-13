@@ -102,8 +102,8 @@ def per_case(index, pair, models, drafts):
     return rows
 
 
-@torch.inference_mode()
-def run(args):
+def prepare(args):
+    """Load exactly the serialized registration, validation identities and weights."""
     if torch.get_num_threads() != 16:
         raise ValueError("Use the same CPU thread count as the development replay")
     plan, cases = locked(args.root, args.study, args.lock, args.checksum)
@@ -117,6 +117,12 @@ def run(args):
         raise ValueError("Mismatched Compact checkpoints")
     net = target_model(path, device="cpu", disable_mmap=True)
     drafts = {k: CompactDraft(m, net, "fresh") for k, m in models.items()}
+    return plan, cases, hashes, net, models, drafts
+
+
+@torch.inference_mode()
+def run(args):
+    plan, cases, hashes, net, models, drafts = prepare(args)
     rows = []
     folder = args.root/"data/local-round1"
     with closing(RegeneratedRows(folder/"validation-selection.jsonl",
