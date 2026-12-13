@@ -407,3 +407,13 @@ sbatch --dependency="afterok:$a:$b" --kill-on-invalid-dep=yes --time=00:35:00 \
 ```
 
 The summary reports the relative drop in total checks and its paired 95% interval from 10,000 draws of whole conversations. A positive value means fewer checks with a divisor of two. The shortlist path follows the highest scoring successor at each position. The 15-candidate arms describe sensitivity to tree size. A speed claim requires timed generation on the same GPU against the native drafter and ordinary Qwen.
+
+## Reduce the time Qwen spends verifying a proposal
+
+Grouping the query, key and value projections lets the GPU compute all three in one launch. The same operation groups the gate and up projections in each feed-forward layer. Each weight stays at its original address. The grouped kernel keeps the original matrix tiles and the order of the partial sums. The second change combines query and key normalization, rotary position encoding and cache writes. It preserves the separate BF16 rounding of each product.
+
+1. To check compilation without a GPU, run `python3 -m training.reuse.check_projection` in the baseline environment on an allocated CPU node. The test compiles the kernels for SM86 and SM89.
+2. From a verified release, run `sbatch --output="$study/logs/%x-%j.log" training/reuse/verify_latency.sbatch`. The script requests an A6000, L40 or L40S. It compares the original decoder, grouped projections and grouped projections with the combined cache operation.
+3. In the allocation's folder under `$study/verification/$REUSE_COMMIT`, inspect `checks.json` and `complete.json`. The checks cover the first and last layer projections. For two warmup prompts, the runner compares whole token sequences and verification decisions. On six prompts selected by length, it compares logits, all hidden states and the cache entries that Qwen writes.
+
+The timing experiment replays a single Qwen call with the same prompt history and proposed tokens. Each of six method orders measures five replays per variant. The reported median describes the cost of checking one ordinary token, a 15-token proposal or a tree of 31 candidates. These measurements omit the prompt, draft generation and the decision about which tokens to keep. Include all three costs when comparing complete requests.
