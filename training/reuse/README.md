@@ -430,6 +430,26 @@ The first comparison raises the cap from 64 to 512 starts per turn. Both schedul
 3. For the full 2,304-update runs on an A6000, L40 or L40S, use `sbatch training/reuse/overlap.sbatch --prefix-spread "$panel"` and `sbatch training/reuse/overlap.sbatch --prefix-512 "$panel"`. The 512-start trainer splits the vocabulary projection into groups of 64 starts. Each group contributes its share of the loss for the complete answer.
 4. To train either retrieval model on the full schedule, use `sbatch training/reuse/overlap.sbatch --continuation aligned "$panel"` or `sbatch training/reuse/overlap.sbatch --continuation same-row "$panel"`. Each run checks the label counts before saving the final training receipt.
 
+## Repeat the coverage comparison with different starting weights
+
+A single initialization gave 71 consecutive matches at 64 starts and 100 at 512 across the 128 selection windows. We repeat both runs with two fresh initializations. Each pair shares initial weights. All runs keep seed 42 for the training order and sample positions. Each run uses 2,048 replies and 256 AdamW updates. The larger cap increases the number of supervised labels from 897,637 to 5,923,351.
+
+1. Set `panel` to the same validation directory as in the first coverage comparison. Run both caps for each initialization.
+
+```bash
+for seed in 43 44; do
+    for cap in 64 512; do
+        sbatch training/reuse/early.sbatch prefix "$cap" "$panel" matched "seed-$seed"
+    done
+done
+```
+
+2. In the two training receipts for each seed, check that `initial_sha256` agrees within the pair. Check that the two pairs have different hashes.
+3. Use `training/reuse/diagnostic.sbatch --trace-ranks --replay "$panel" --compact` with all six `fixed-0256.pt` paths. The new runs use directories of the form `prefix-matched-64-seed-43`.
+4. For each seed, compare the total number of consecutive matches at the two caps on the same 256 additional windows. Report the change for each seed and resample whole conversation groups together across seeds.
+
+The additional windows already guided experiments. Their intervals describe variation across these groups with the three fitted pairs fixed. Six models trained on the same replies give three paired estimates of sensitivity to starting weights.
+
 ## Compare each change with the released implementation and ordinary Qwen
 
 A drafter proposes several tokens, and Qwen checks them together. The native comparisons measure the time each complete implementation takes. The controlled comparisons show how much of that change comes from the proposal rule. For DSpine, we compare our 31-node tree with Tencent's SGLang implementation and ordinary Qwen in SGLang. We then compare that tree with a 15-token chain on the same controlled verifier. The last pair shares the target arithmetic, checkpoint and runtime.

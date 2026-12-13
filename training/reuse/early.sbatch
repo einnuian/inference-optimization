@@ -28,7 +28,8 @@ if [[ -n ${5:-} ]]; then
     case "$mode-$anchors-$sampler-$5" in
         prefix-64-matched-aligned|prefix-64-matched-same-row) extra=(--continuation "$5") ;;
         prefix-64-matched-gate-context|prefix-64-matched-gate-token) extra=(--gate "${5#gate-}") ;;
-        *) echo "Unknown architecture control" >&2; exit 2 ;;
+        prefix-64-matched-seed-4[34]|prefix-512-matched-seed-4[34]) extra=(--init-seed "${5#seed-}") ;;
+        *) echo "Unknown training control" >&2; exit 2 ;;
     esac
     suffix="-$5"
 fi
@@ -41,6 +42,6 @@ sha256sum --check --quiet release.sha256
 echo "CPU development only. Source $REUSE_COMMIT on $(hostname)"
 lscpu | grep -E '^(Model name|CPU.s.|NUMA node.s.)' | head -5
 PYTHONPATH=.:tests "$python" -B -m unittest test_compact test_overlap test_overlap_selection test_early_training \
-    test_spacing test_continuation test_gated test_gate_training
+    test_spacing test_continuation test_gated test_gate_training test_initialization
 exec "$python" -B -u -m training.reuse.train --root "$root" --gpu cpu --out "$out" \
     --mode "$mode" --anchors "$anchors" --sampler "$sampler" --features "$features" --limit 256 "${extra[@]}"

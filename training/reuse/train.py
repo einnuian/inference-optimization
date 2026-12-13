@@ -142,10 +142,14 @@ def train(args, target, train, valid, identity, *, intervention=None):
     spaced = getattr(args, "sampler", None) == "spread"
     continuation = getattr(args, "continuation", None)
     gate = getattr(args, "gate", None)
+    init_seed = getattr(args, "init_seed", None)
     architecture = bool(continuation or gate)
     rollout = pilot or overlap or depth is not None or wide_prefix or spaced or architecture
     device = "cpu" if pilot else "cuda"
-    if gate:
+    if init_seed is not None:
+        from .initialization import draw
+        model, initial = draw(init_seed)
+    elif gate:
         from .gated import Gated
         model = Gated(gate)
     elif continuation:
@@ -182,6 +186,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
         order = visits.order
         milestones.update(p*TURNS//BATCH for p in range(1, PASSES+1))
     sig = dict(recipe(args.mode, args.gpu, order), limit=args.limit)
+    if init_seed is not None:
+        sig.update(init_seed=init_seed, initial_sha256=initial)
     if gate:
         sig["gate"] = gate
     if continuation:
@@ -236,7 +242,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
                         # Publish the new candidate before replacing the resume pointer.
                         atomic_save(candidate(folder, progress["best"]), dict(
                             signature=sig, model=model.state_dict(), best=progress["best"]))
-                    if rollout and (step in fixed_steps or gate and step == args.limit):
+                    save_final = (gate or init_seed is not None) and step == args.limit
+                    if rollout and (step in fixed_steps or save_final):
                         # Preserve predeclared exposures in addition to the selected weights.
                         fixed = folder / f"fixed-{step:04d}.pt"
                         atomic_save(fixed, dict(signature=sig, model=model.state_dict(),
@@ -294,7 +301,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
                         anchors += len(cuts)
                     else:
                         cuts = sample_cuts(len(row["completion_ids"]), cap, SEED, cursor)
-                        if architecture:
+                        if architecture or init_seed is not None:
                             anchors += len(cuts)
                     with torch.autocast(device, dtype=torch.bfloat16):
                         loss, summary = distill(model, target, row, cuts, args.mode)
@@ -314,7 +321,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
             else:
                 v[:2] /= batch
                 metrics = describe(v)
-                if wide_prefix or spaced or architecture:
+                if wide_prefix or spaced or architecture or init_seed is not None:
                     metrics["anchors"] = anchors
                     progress["anchors"] = progress.get("anchors", 0) + anchors
             if not math.isfinite(metrics["loss"]):
@@ -331,6 +338,9 @@ def train(args, target, train, valid, identity, *, intervention=None):
             append(log, record)
             if transfer or step < 2 or ((step+1)*scale) % 32 == 0:
                 print("UPDATE", record, flush=True)
+    if init_seed is not None:
+        from .initialization import check_counts
+        check_counts(args.anchors, progress)
     if spaced or architecture:
         from .spacing import verify_exposure
         verify_exposure(progress)
@@ -351,7 +361,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
     if not os.path.samefile(chosen, folder / "selected.pt"):
         raise ValueError("Selected checkpoint changed")
     record = dict(progress=progress, signature=sig, selected_sha256=sha_file(folder / "selected.pt"))
-    if gate:
+    if gate or init_seed is not None:
         record["fixed_sha256"] = sha_file(folder/f"fixed-{args.limit:04d}.pt")
     write_json(folder / "trained.json", record)
     return model.eval().bfloat16()
@@ -390,6 +400,9 @@ def check_prefix_counts(progress):
 
 
 def validate_recipe(args):
+    if getattr(args, "init_seed", None) is not None:
+        from .initialization import check_options
+        return check_options(args)
     if any(getattr(args, k, None) is not None for k in ("continuation", "gate")):
         from .continuation import validate
         return validate(args)
@@ -451,6 +464,7 @@ def entry():
     parser.add_argument("--capacity-replay", type=Path)
     parser.add_argument("--continuation", choices=("aligned", "same-row"))
     parser.add_argument("--gate", choices=("context", "token"))
+    parser.add_argument("--init-seed", type=int, help="Change only the CPU pilot's initial weights")
     parser.add_argument("--anchors", type=int, choices=(64, 128, 256, 512), default=64)
     parser.add_argument("--chunk", type=int, choices=(16, 32, 64), default=64)
     parser.add_argument("--sampler", choices=("matched", "assistant", "spread"), default="matched")
