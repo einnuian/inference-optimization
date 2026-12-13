@@ -72,6 +72,23 @@ The `scheme` column uses `original`, `grouped`, `cache` and `fused` in table ord
 python3 -m training.reuse.export_verifier "$verification_directory"
 ```
 
+## Branch rankings on 64 additional conversations
+
+We chose a score divisor of two after seeing results for 30 prompts. In that replay, DSpine needed 447 Qwen checks with halved scores and 479 with the original scores. We fixed both rankings before generating answers for another 64 conversations. For each of the new prompts, Qwen generated a single greedy answer on CPU. We replayed every policy on those tokens. The [paired counts](ranking-14389737.csv) record how many calls Qwen would need after prefill. Sixty-one answers reached the 128-token limit.
+
+| Drafter | Chain from the same shortlist | 15 candidates | 15 with halved scores | 31 candidates | 31 with halved scores |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DSpine, depth 15 | 1,303 | 1,180 | 1,180 | 1,064 | **1,044** |
+| DSpark, depth 11 | 1,412 | 1,269 | 1,320 | **1,200** | 1,217 |
+
+Doubling the score divisor saved 1.88% of checks for DSpine at width 31. Nineteen conversations improved, 19 required more checks and 26 tied. The paired 95% bootstrap interval for savings extends from −0.30% to 3.85%. With DSpark, the change increased the number of checks by 1.42%. The interval for savings extends from −3.14% to 0.15%. We keep the unscaled ranking as the reference.
+
+Widening the unscaled tree from 15 to 31 candidates reduced checks by 9.83% for DSpine and 5.44% for DSpark. For DSpine the wider tree improved 57 conversations and tied on seven. For DSpark it improved 36, tied on 26 and took more checks on two. These exploratory comparisons leave room for the additional cost per verification step. A timed run measures that cost.
+
+The `shortlist` column uses the highest-scoring next token from the same candidate grid at each step. The other columns identify tree width and temperature. The original ranking uses `t1`. The `t2` ranking divides scores by two before normalizing each set of choices. For the intervals, resample the 64 conversation groups with replacement 10,000 times using seed 20261213. In each draw, divide the total checks for the new rule by the total for its control. Subtract that ratio from one and multiply by 100.
+
+Jobs 14389735 and 14389736 generated the two halves. Job 14389737 paired them at revision `d18d913`. The data check traced 20,717 generated turns through 55 source exports. Training and validation shared 27 source exports. Across 18,618 training turns and 2,098 validation turns, we found zero shared turn, conversation or group identifiers and zero identical prompt token sequences. One generated turn fell outside the retained splits. The check covers exact overlaps in the local data. Similar wording and prior exposure in released models remain possible.
+
 ## First reuse experiment
 
 On the shared RTX A6000, fresh DSpark delivered 112.11 tokens per second. The two-check reuse policy delivered 112.47. All 20 pairs matched each other, and both approaches matched ordinary greedy Qwen on 10 of 20 pairs. Resampling ten prompts with repeats together gives a 95% interval of 0.990 to 1.014 for the rate ratio. The sample supports a tie. The rule skipped eight drafter calls in 442 verification steps.
