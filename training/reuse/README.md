@@ -334,6 +334,8 @@ For a query $x$, let $Q$ and $K$ denote the two $128\times1024$ matrices. The co
 1. Train the control with `sbatch training/reuse/early.sbatch prefix 64 "$panel" matched adapter`. Check that the run processes 897,637 labels and 129,260 starts at update 256.
 2. Replay its fixed weights alongside the original Compact and the two retrieval runs on the same additional conversation groups. Use `--continuation adapter` in `overlap.sbatch` for the corresponding 2,304-update GPU comparison.
 3. Compare the number of leading proposals that match greedy Qwen. Measure end-to-end time on a common GPU before comparing inference efficiency.
+4. To repeat the capacity comparison, use `same-row-seed-43`, `adapter-seed-43`, `same-row-seed-44` and `adapter-seed-44` as the final argument to `early.sbatch` with 64 starts. These runs vary only the initial weights within each model. The data seed stays at 42.
+5. Check that `initial_sha256` matches between retrieval and adapter within each pair and differs across seeds. Replay each `fixed-0256.pt` together with the original Compact at the corresponding seed. Keep the 256 additional groups paired across all models. Report the difference in mean consecutive matches for each seed. Repeated observations of one group across seeds count as one group when resampling.
 
 ## Condition the predecessor correction on the current context
 

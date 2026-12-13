@@ -174,7 +174,8 @@ def read_compact(path, *, receipt=None):
     if "init_seed" in spec:
         from .initialization import restore
         model = restore(spec, receipt["progress"])
-        name = f"prefix-matched-{spec['anchors']}-init{spec['init_seed']}"
+        variant = spec.get("continuation", "matched")
+        name = f"prefix-{variant}-{spec['anchors']}-init{spec['init_seed']}"
     elif "continuation" in spec or "gate" in spec:
         from .continuation import restore
         progress = receipt["progress"] if receipt is not None else payload.get("progress")

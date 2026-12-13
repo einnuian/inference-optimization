@@ -148,7 +148,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
     device = "cpu" if pilot else "cuda"
     if init_seed is not None:
         from .initialization import draw
-        model, initial = draw(init_seed)
+        model, initial = draw(init_seed, continuation)
     elif gate:
         from .gated import Gated
         model = Gated(gate)

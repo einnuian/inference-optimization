@@ -29,6 +29,8 @@ if [[ -n ${5:-} ]]; then
         prefix-64-matched-aligned|prefix-64-matched-same-row|prefix-64-matched-adapter) extra=(--continuation "$5") ;;
         prefix-64-matched-gate-context|prefix-64-matched-gate-token) extra=(--gate "${5#gate-}") ;;
         prefix-64-matched-seed-4[34]|prefix-512-matched-seed-4[34]) extra=(--init-seed "${5#seed-}") ;;
+        prefix-64-matched-same-row-seed-4[34]|prefix-64-matched-adapter-seed-4[34])
+            extra=(--continuation "${5%-seed-*}" --init-seed "${5##*-}") ;;
         *) echo "Unknown training control" >&2; exit 2 ;;
     esac
     suffix="-$5"
