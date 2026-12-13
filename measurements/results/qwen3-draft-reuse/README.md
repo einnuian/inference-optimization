@@ -313,6 +313,23 @@ The learned read contributes after training. Removing a component from a trained
 
 The experiment used revision `afb023e`. The SHA-256 of the exported summary is `79fc4259fb9e007c3655bac3f23306e35fcd1203699cf0943ecfdce62c214ffa`.
 
+### What changes when we fold the output matrix
+
+[Job 14392894](compact-folding-14392894.csv) replays all 256 additional windows using the same original Compact weights. Each unmodified chain reproduces the previous match length from job 14392844. The [projection test](../../../training/reuse/README.md#measuring-projection-rounding-in-compact) uses the identity in NarrowSpec, Section 2.3, with a separate normalization factor for each slot. We compute the narrower matrix once and store it in BF16. It adds 311,164,928 bytes alongside Qwen's original 1,244,659,712-byte output matrix.
+
+| Vocabulary calculation | Original chain | Best-first tree of 31 | Keep the chain in the tree |
+| --- | ---: | ---: | ---: |
+| Direct | 293 | **483** | 480 |
+| Folded | 293 | **483** | 480 |
+
+Each entry sums consecutive matches. The two chains match Qwen for the same number of tokens on every window. Against the direct tree, the folded tree gains one match on one window and loses one on another. The paired 95% interval for the mean change spans −0.012 to 0.012 additional matches per window. We drew 10,000 paired samples of the 256 groups with seed 20261213.
+
+The equal totals hide changes in the proposals. The first token agrees on 254 windows. All seven agree on 234. The two trees share 7,741 of 7,936 paths. Only 117 windows keep the entire set of paths. In real arithmetic the two calculations are equivalent. Different rounding points in BF16 explain why we check the resulting sequences.
+
+The direct tree improves 123 windows against the chain and loses one token on one window. It contains all seven guesses of the original chain on 27 windows. Protecting the full chain in every tree displaces 697 positions across 256 windows. The rule recovers one match on the affected window and loses four across three others. We retain best-first selection for the live tests.
+
+This CPU comparison measures agreement at recorded starts. The separate GPU test includes the original and folded chain, the original and folded tree, native Compact and ordinary Qwen. It measures matrix preparation and isolated projection time separately from complete requests. Revision `6497a90` produced the CSV with SHA-256 `d8aad6055a20ba94fec3cef2852d68dbdfa139e466f880b95c1e36321f73d902`.
+
 ## First reuse experiment
 
 On the shared RTX A6000, fresh DSpark delivered 112.11 tokens per second. The two-check reuse policy delivered 112.47. All 20 pairs matched each other, and both approaches matched ordinary greedy Qwen on 10 of 20 pairs. Resampling ten prompts with repeats together gives a 95% interval of 0.990 to 1.014 for the rate ratio. The sample supports a tie. The rule skipped eight drafter calls in 442 verification steps.
