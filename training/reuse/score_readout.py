@@ -1,6 +1,8 @@
 """Reuse scores for verified positions with a circular, fixed-address history."""
 from __future__ import annotations
 
+from copy import copy
+
 import torch
 from torch.nn import functional as F
 
@@ -23,7 +25,18 @@ class CachedScores(Projection):
     def __init__(self, model, head, *, chunk=4096):
         super().__init__(model, head, chunk=chunk)
         self.head = head
-        c = model.c
+        self._allocate()
+
+    def new_history(self, model, head):
+        """Share only the immutable folded product across chain and tree policies."""
+        if model is not self.model or head is not self.head:
+            raise ValueError("Mismatched projection or model")
+        other = copy(self)
+        other._allocate()
+        return other
+
+    def _allocate(self):
+        c = self.model.c
         self.scores = self.weight.new_zeros((c.window, c.vocab))
         acc = torch.float64 if self.weight.dtype == torch.float64 else torch.float32
         self.inv = self.weight.new_zeros(c.window, dtype=acc)

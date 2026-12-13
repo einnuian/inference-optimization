@@ -305,7 +305,9 @@ class TreeDraft(RivalDraft):
                     return x.index_select(1, order)
             if getattr(self, "short", None) is not None and self.short.mode == "verified":
                 self.short.accept(take(out.logits)[0])
-            if hasattr(self, "append_raw"):
+            if hasattr(self, "collect_path"):
+                self.collect_path(out, n, take)
+            elif hasattr(self, "append_raw"):
                 self.append_raw([take(out.hidden_states[j+1])[0, -self.model.c.window:] for j in self.model.c.taps], n)
             else:
                 history = [take(out.hidden_states[j+1]) for j in self.model.target_layer_ids]

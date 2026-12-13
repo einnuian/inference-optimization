@@ -144,8 +144,12 @@ class CompactDraft:
         self.append_raw(current, n)
 
     def append_raw(self, current, n):
+        self.append_window(current, n, len(self.model.c.taps))
+
+    def append_window(self, current, n, count):
         w = self.model.c.window
-        if len(current) != len(self.model.c.taps) or any(len(x) != min(n, w) for x in current):
+        if (len(current) != count or any(len(x) != min(n, w) for x in current)
+                or self.raw is not None and len(self.raw) != count):
             raise ValueError("Missing compact draft context")
         if self.raw is None:
             self.raw = [v.clone() for v in current]
