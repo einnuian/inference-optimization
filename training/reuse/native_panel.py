@@ -17,7 +17,7 @@ from ..candidate_retention import sha_file, write_json
 from .artifacts import device_info, digest, panel, read, resolve, snapshot, source, target_model
 from .peers import resolve_peer
 
-PROFILES = ("dspine", "dspark", "joint", "serving")
+PROFILES = ("dspine", "dspark", "joint", "serving", "compact")
 TARGET = ("serial", "hf")
 DSPINE = ("graph-15", "graph-tree-best-flex-shared", "graph-tree-best31-flex-shared",
           "graph-tree-best31-t20-flex-shared")
@@ -48,6 +48,9 @@ def controlled_methods(profile):
     if profile == "serving":
         return []
     names = [(k, p) for k, arms in groups(profile) for p in arms]
+    if profile == "compact":
+        from .history_benchmark import METHODS
+        names.extend(("compact", p) for p in METHODS)
     names.append(("transformers", "generate"))
     if profile in ("joint", "dspark"):
         names.append(("deepspec", "dspark"))
@@ -103,6 +106,11 @@ def requests(root, study, count, profile, *, mirrored=False):
     result = dict(profile=profile, workload=workload, cap=cap, count=count, eos=eos,
                   labels=[k for k, _ in rows], inputs=[ids for _, ids in rows], warm=warm_ids,
                   paths=checkpoints, overlap=receipt)
+    if profile == "compact":
+        from .history_benchmark import CHECKPOINT, MODEL_PATH
+        if mirrored or sha_file(root/"research-reuse-dec12"/MODEL_PATH) != CHECKPOINT:
+            raise ValueError("Use the pinned Compact weights and interleaved request order")
+        result["compact"] = CHECKPOINT
     if mirrored:
         result["mirrored"] = True
     return result
@@ -259,9 +267,18 @@ def controlled(args):
     if any(revisions[k] != Path(data["paths"][k]).name for k in revisions):
         raise ValueError("Controlled and native models use different weights")
     info["weights"] = revisions
+    if profile == "compact":
+        from . import history_benchmark as history
+        methods.update(history.methods_for(history.load(args.root).cuda(), decoder, net, capture=True))
+        info["weights"]["compact"] = history.CHECKPOINT
+        checks["history"] = history.checks(methods, warm)
     checks["truncation"] = truncation_checks(methods, warm)
     checks["temperature"] = check_scores(methods, warm, paired_subset=True)
-    checks.update(warmup(methods, warm, set(eos)))
+    checks.update(warmup({k: v for k, v in methods.items() if k != ("compact", "native")}, warm, set(eos)))
+    if profile == "compact":
+        full, eager = methods["compact", "native"]
+        checks["outputs"]["compact/native"] = [
+            digest(run_one(full, eager, "fresh", x, 32, set(eos), audit=True)["ids"]) for _, x in warm]
     methods["transformers", "generate"] = net, None
     if ("dspark", "graph-7") in methods:
         model = methods["dspark", "graph-7"][1].model

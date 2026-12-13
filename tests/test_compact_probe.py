@@ -2,7 +2,10 @@ import unittest
 
 import torch
 
-from test_compact import TOY, Frozen
+try:
+    from test_compact import TOY, Frozen
+except ImportError:
+    from .test_compact import TOY, Frozen
 from training.reuse.compact import Compact, CompactDraft
 from training.reuse.compact_probe import POLICIES, advance_by, proposals, replay, summarize
 from training.reuse.mtp_tree import Grid

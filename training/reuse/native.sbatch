@@ -20,13 +20,14 @@ if [[ ${1:-} == --mirrored ]]; then
     mode=(--mirrored)
     shift
 fi
-profile=${1:?Pass dspine, dspark, serving or joint}
+profile=${1:?Pass dspine, dspark, serving, joint or compact}
 count=${2:?Pass 30 for mixed or 4, 8, 16 or 32 for scored}
 panel=${3:?Pass the frozen GSM8K directory}
 kernel=${4:-}
 case "$profile" in
     dspine|joint) test -f "$kernel/sha256" ;;
     dspark|serving) test -z "$kernel" ;;
+    compact) test -z "$kernel" && test "${#mode[@]}" = 0 ;;
     *) exit 2 ;;
 esac
 case "$count" in 4|8|16|30|32) ;; *) exit 2 ;; esac
@@ -55,6 +56,10 @@ echo "Allocation $SLURM_JOB_ID on $(hostname), source $REUSE_COMMIT"
 nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv,noheader
 sha256sum --check --quiet release.sha256
 PYTHONPATH=.:tests "$dev" -B -m unittest test_native_panel test_native_score test_engine_schedule test_serving test_task_cost
+if [[ $profile == compact ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_history_benchmark test_history_graph test_compact_probe test_copy_tree
+    PYTHONPATH=.:tests "$dev" -B -c 'from test_history_graph import parity; print("GPU COPY CHECKS", parity("cuda"))'
+fi
 args=(--gpu "$gpu" --root "$root" --study "$panel" --out "$out")
 cmd=(-B -u -m training.reuse.native_panel)
 "$dev" "${cmd[@]}" prepare "${args[@]}" --count "$count" --profile "$profile" "${mode[@]}"
@@ -107,6 +112,7 @@ function run_native_method() {
 
 case "$profile" in
     serving) methods=(vllm/target vllm/dspark vllm/dspark-open-11 vllm/dflash-author) ;;
+    compact) methods=(controlled) ;;
     dspark) methods=(vllm/target vllm/dspark controlled vllm/dspark-open-11) ;;
     dspine) prepare_sglang; methods=(sglang/target controlled sglang/dspine) ;;
     joint) prepare_sglang; methods=(vllm/target sglang/target vllm/dspark controlled

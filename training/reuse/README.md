@@ -395,6 +395,30 @@ The `next` rule copies one successor. The `suffix` rule copies up to four succes
 
 The `rare` rows describe windows whose first reference token appeared at most 32 times at sampled training starts. All intervals describe this development sample. A timing comparison also needs to include the lookup and the work of preparing the tree.
 
+### Time history lookup with our trained drafter
+
+The `compact` profile loads the original checkpoint at update 2,304. The model digest matches the CPU replay. The native method uses our original uncaptured drafter with the Transformers version of Qwen. The controlled methods use the same Qwen verifier, which checks the proposals in a fixed arithmetic order.
+
+1. From the release directory on a CPU node, check the unmodified chain, both tree widths and the history lookup against Qwen.
+
+```bash
+python3 -m training.reuse.native_panel cpu-check --profile compact \
+    --root "$root" --study "$panel" --out "$TMPDIR/compact-check"
+```
+
+2. Submit the development comparison on one A6000, L40 or L40S. For the 30 mixed prompts, use the first command. For eight scored GSM8K prompts, use the second command.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch compact 30 "$panel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch compact 8 "$panel"
+```
+
+3. In the output directory, check `controlled/checks.json`, `totals.csv` and `comparisons.csv`. For the native version, compare `compact/native` with `target/hf`. For the controlled chain, compare `compact/graph-7` with `target/serial`. Compare each modification with both its original drafter and ordinary Qwen. Report how many answers match exactly.
+
+For each width, the baseline orders the branches by the original scores. The suffix rule searches the committed history. The branch rule can extend the query by any of the first four ranked nodes. The GPU constructs the new paths, updates the attention mask and runs the verifier. A copied token has to pass the same check as every other candidate. Request time includes the prefix transfer, lookup and row changes.
+
+The GPU checks use an explicit reference for every node, parent and attention mask. They also force a missing continuation into each warmup tree, then shorten the prefix and repeat the original request. The repeated check detects any stale entries from the longer history.
+
 ## Training coverage and spacing
 
 Training starts identify the places in an answer where the drafter learns to predict the next seven tokens. When two starts lie close together, their training windows can share labels. We measure how often each answer token receives supervision.

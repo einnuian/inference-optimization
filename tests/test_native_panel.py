@@ -27,6 +27,12 @@ class NativePanelTests(unittest.TestCase):
                 continue
             self.assertIn(("target", "serial"), controlled)
             self.assertIn(("transformers", "generate"), controlled)
+            if profile == "compact":
+                self.assertEqual(official, [])
+                self.assertIn(("compact", "native"), controlled)
+                self.assertIn(("compact", "fresh"), controlled)
+                self.assertIn(("compact", "graph-7"), controlled)
+                continue
             if profile != "dspark":
                 self.assertIn("sglang/dspine", official)
                 self.assertIn("sglang/target", official)

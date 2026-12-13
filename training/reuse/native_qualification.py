@@ -23,7 +23,8 @@ def qualify(args):
     source(root)
     torch.manual_seed(42)
     for count in (30, 32):
-        data = requests(root, args.study, count, "joint")
+        profile = "compact" if args.profile == "compact" else "joint"
+        data = requests(root, args.study, count, profile)
         print("INPUTS", count, data["workload"], max(map(len, data["inputs"])), digest(data), flush=True)
     net = target_model(Path(data["paths"]["target"]), device="cpu", disable_mmap=True)
     prompt = torch.tensor([[17, 10, 17, 28, 19, 10, 19, 28]])
@@ -34,6 +35,23 @@ def qualify(args):
                             attention_mask=torch.ones_like(prompt), pad_token_id=eos[0])
     baseline = ordinary[0, prompt.size(1):].tolist()
     validate_ids(baseline, cap, eos)
+    if profile == "compact":
+        from . import history_benchmark as history
+        methods = history.methods_for(history.load(root), decoder, net, capture=False)
+        warm = [("a", prompt.repeat(1, 3)), ("b", prompt)]
+        checks = check_adapters(methods, warm) + history.checks(methods, warm)
+        print("HISTORY CHECKS", len(checks), flush=True)
+        for (_, p), (target, draft) in methods.items():
+            if hasattr(draft, "generate_tree"):
+                ids, events = draft.generate_tree(target, prompt, cap, set(eos), audit=True)
+                audit_tree(events, ids, set(eos), cap)
+            else:
+                ids, events = generate(target, prompt, draft, cap, set(eos), audit=True)
+                replay(events, ids, set(eos), cap)
+            print("POLICY", "compact", p, len(events), ids == serial, ids == baseline, flush=True)
+            if ids != (baseline if p == "native" else serial):
+                raise ValueError("Compact differs from the corresponding Qwen verifier")
+        return
     for key, policies in groups("joint"):
         if key not in ("dspark", "dspine"):
             continue

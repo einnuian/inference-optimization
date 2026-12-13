@@ -32,13 +32,19 @@ def validate_run(data, method, info, checks):
         raise ValueError("Requests or Qwen revision changed")
     if method == "controlled":
         expected = {k: Path(p).name for k, p in paths.items() if k != "target"}
+        if data["profile"] == "compact":
+            from .history_benchmark import CHECKPOINT, validate
+            if data["compact"] != CHECKPOINT:
+                raise ValueError("Unexpected Compact revision")
+            expected["compact"] = CHECKPOINT
+            validate(checks["history"])
         if info["weights"] != expected:
             raise ValueError("Mismatched controlled checkpoint")
         outputs = checks["outputs"]
         if set(outputs) != {"/".join(m) for m in controlled_methods(data["profile"])}:
             raise ValueError("Incomplete warmup")
         for name, hashes in outputs.items():
-            if len(hashes) != 2 or (name not in ("target/hf", "transformers/generate", "deepspec/dspark")
+            if len(hashes) != 2 or (name not in ("target/hf", "transformers/generate", "deepspec/dspark", "compact/native")
                                     and hashes != outputs["target/serial"]):
                 raise ValueError("Controlled token check failed")
         if len(checks["routes"]) != 8 or not checks["attention32"] or len(checks["widths"]) != 2:
@@ -232,6 +238,8 @@ def summary(records, data, grading):
 
 
 def reference(name):
+    if name == "compact/native":
+        return "target/hf"
     if name.startswith("sglang/"):
         return "sglang/target"
     if name.startswith("vllm/"):
