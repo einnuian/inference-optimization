@@ -21,11 +21,15 @@ class CapturedCompact(CompactDraft):
         self.anchor = torch.zeros(1, dtype=torch.long, device=weight.device)
         self.length = torch.full_like(self.anchor, c.window)
         self.graph = None
+        self.readout = None
 
     def forward(self):
         memory = self.model.memory(self.views)
-        y = self.model(memory, self.length, self.embed(self.anchor))
-        base = self.logits(y)
+        embedding = self.embed(self.anchor)
+        if self.readout is None:
+            base = self.logits(self.model(memory, self.length, embedding))
+        else:
+            base = self.readout.inputs(memory, self.length, embedding)
         if self.refiner is None:
             return decode_head(self, base, self.anchor)
         return self.refiner.select(self.markov_head, base, self.anchor)
