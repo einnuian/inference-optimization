@@ -1,0 +1,38 @@
+{
+  "id": "heiheiha798/perfectblend-regen-qwen3-8b-non-thinking",
+  "revision": "4aee8aeb67cf5a0e0b9088bd9b66f2636b0371da",
+  "files": {
+    "data/train-00000-of-00008.parquet": {
+      "size": 257541360,
+      "sha256": "44b39328f4260f5af26acfd81daef9039c048aef1e42028a837ccb6a6f8e5503"
+    },
+    "data/train-00001-of-00008.parquet": {
+      "size": 259378964,
+      "sha256": "c28493b7741b1d6113fdecf71a2928585f0f277ead4c741f95d121fe03e2703e"
+    },
+    "data/train-00002-of-00008.parquet": {
+      "size": 258744869,
+      "sha256": "97223fa08053539210e5ad3f32515effbdd7c9c164a7e7240e739c7a3a574115"
+    },
+    "data/train-00003-of-00008.parquet": {
+      "size": 259367522,
+      "sha256": "a296113a8ce7c7fa2f3fbc69604e876ef8503087142a0e09dce99703a59e6a2c"
+    },
+    "data/train-00004-of-00008.parquet": {
+      "size": 261026693,
+      "sha256": "77cee05d6a904c5b595874615846be6822da2cd51834903e32803875a361f868"
+    },
+    "data/train-00005-of-00008.parquet": {
+      "size": 262252167,
+      "sha256": "ac01d22eb328cd714f8db97b2cba2d2791ed2643edb3acc2b67768efa8b2f25d"
+    },
+    "data/train-00006-of-00008.parquet": {
+      "size": 260460300,
+      "sha256": "129fc599d7a679e067aae382f719635f83d8076f66396fd03f7fd4c841f66acc"
+    },
+    "data/train-00007-of-00008.parquet": {
+      "size": 262884828,
+      "sha256": "0e0e393d5c5fa5443f41c0b410ced40db03dac0e431b082155481c516a85a458"
+    }
+  }
+}
