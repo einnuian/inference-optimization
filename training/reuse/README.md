@@ -325,6 +325,16 @@ For example, if the anchor is 40, a key at 35 can point to states 36 through 39 
 
 The comparison between both retrieval models isolates the shift in key position. Comparing each with the original Compact also includes the cost of the extra parameters. A deployment comparison requires timing the retrieval, drafting and Qwen verification together on the same GPU.
 
+### Control for the number of trainable parameters
+
+The `adapter` control uses exactly the same 68,517,888 parameters and initial tensors as `same-row`. Both variants add a gated vector to the prediction. The adapter computes this vector from the current query. The original two mixer layers still process the same compressed history. The extra adapter path has no separate access to Qwen's earlier hidden states.
+
+For a query $x$, let $Q$ and $K$ denote the two $128\times1024$ matrices. The control computes $K^T\operatorname{SiLU}(Qx)$, projects this vector with Compact's output projection and normalizes its root mean square. A learned scalar gate controls the contribution of the update. The gate starts at zero in both variants. Both drafter variants have the same capacity by parameter count. Their arithmetic and memory traffic differ.
+
+1. Train the control with `sbatch training/reuse/early.sbatch prefix 64 "$panel" matched adapter`. Check that the run processes 897,637 labels and 129,260 starts at update 256.
+2. Replay its fixed weights alongside the original Compact and the two retrieval runs on the same additional conversation groups. Use `--continuation adapter` in `overlap.sbatch` for the corresponding 2,304-update GPU comparison.
+3. Compare the number of leading proposals that match greedy Qwen. Measure end-to-end time on a common GPU before comparing inference efficiency.
+
 ## Condition the predecessor correction on the current context
 
 Compact predicts seven positions in parallel. At each position, it adds a score for the preceding token. For example, after the word “bank” the base prediction can already depend on a river or a loan. The original correction for “bank” stays the same in both contexts. We test whether the correction itself should also respond to the surrounding text.

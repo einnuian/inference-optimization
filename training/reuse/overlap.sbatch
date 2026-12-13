@@ -25,7 +25,7 @@ if [[ ${1:-} == --gate ]]; then
     args=(--mode prefix --anchors 64 --sampler matched --gate "$2")
 elif [[ ${1:-} == --continuation ]]; then
     if (( $# != 3 )); then echo "Pass --continuation, rule and panel folder" >&2; exit 2; fi
-    case "$2" in aligned|same-row) ;; *) exit 2 ;; esac
+    case "$2" in aligned|same-row|adapter) ;; *) exit 2 ;; esac
     features=$3
     label="prefix-matched-64-$2"
     args=(--mode prefix --anchors 64 --sampler matched --continuation "$2")

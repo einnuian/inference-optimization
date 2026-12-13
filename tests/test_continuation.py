@@ -10,7 +10,7 @@ import torch
 
 from training.reuse.compact import Compact, CompactDraft, Config
 from training.reuse.compact_graph import CapturedCompact
-from training.reuse.continuation import Continuation, RULES, weights
+from training.reuse.continuation import Continuation, RULES, VARIANTS, weights
 from training.reuse.supervision import distill
 from training.reuse.train import validate_recipe
 
@@ -35,7 +35,7 @@ class ContinuationTests(unittest.TestCase):
         self.assertEqual(b[1, 1:].sum().item(), 0)
 
     def test_same_initialization_and_no_future_read(self):
-        for rule in RULES:
+        for rule in VARIANTS:
             torch.manual_seed(42)
             ref = Compact(TOY)
             torch.manual_seed(42)
@@ -63,7 +63,7 @@ class ContinuationTests(unittest.TestCase):
                 self.assertTrue(torch.equal(y[i], u[i]))
 
     def test_updates_and_graph_agree(self):
-        for rule in RULES:
+        for rule in VARIANTS:
             torch.manual_seed(42)
             m, net = Continuation(rule, TOY), Frozen().bfloat16()
             opt = torch.optim.AdamW(m.parameters(), lr=.002)
@@ -89,13 +89,38 @@ class ContinuationTests(unittest.TestCase):
     def test_fixed_exposure(self):
         args = dict(mode="prefix", continuation="aligned", sampler="matched", chunk=64,
                     limit=256, anchors=64, gpu="cpu", features="panel")
-        for changes in ({}, dict(continuation="same-row"), dict(gpu="L40", limit=2304)):
+        for changes in ({}, dict(continuation="same-row"), dict(continuation="adapter"),
+                        dict(gpu="L40", limit=2304)):
             validate_recipe(NS(**(args | changes)))
         for changes in (dict(features=None), dict(anchors=512), dict(sampler="spread"),
                         dict(continuation="unknown"), dict(gpu="H100", limit=2304),
                         dict(limit=2304), dict(mode="overlap"), dict(dspark_recipe=True)):
             with self.assertRaises(ValueError):
                 validate_recipe(NS(**(args | changes)))
+
+    def test_adapter_has_identical_parameters_and_only_sees_compressed_states(self):
+        torch.manual_seed(42)
+        history = Continuation("same-row", TOY)
+        torch.manual_seed(42)
+        adapter = Continuation("adapter", TOY)
+        self.assertEqual(history.state_dict().keys(), adapter.state_dict().keys())
+        for k, v in history.state_dict().items():
+            self.assertTrue(torch.equal(v, adapter.state_dict()[k]))
+        features = [torch.randn(8, TOY.target) for _ in TOY.taps]
+        reduced = adapter.memory(features)
+        self.assertEqual(reduced.size(1), TOY.width)
+        self.assertTrue(torch.equal(history.memory(features)[:, :TOY.width], reduced))
+        a = torch.tensor([4, 7])
+        embeds = torch.randn(2, TOY.target)
+        with torch.no_grad():
+            adapter.gate.weight.normal_()
+        x = adapter.mix(reduced, a, embeds)[0]
+        latent = torch.nn.functional.silu(adapter.query(x))
+        value = adapter.project(latent @ adapter.key.weight)
+        value = torch.nn.functional.rms_norm(value, (TOY.target,), eps=1e-6)
+        expected = adapter.final(adapter.project(x) + adapter.gate(x).tanh() * value)
+        with patch("training.reuse.continuation.weights", side_effect=AssertionError):
+            torch.testing.assert_close(adapter(reduced, a, embeds), expected)
 
     def test_replay_checks_exposure_and_restores_correct_rule(self):
         from training.reuse.diagnostic import read_compact

@@ -242,7 +242,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
                         # Publish the new candidate before replacing the resume pointer.
                         atomic_save(candidate(folder, progress["best"]), dict(
                             signature=sig, model=model.state_dict(), best=progress["best"]))
-                    save_final = (gate or init_seed is not None) and step == args.limit
+                    save_final = (architecture or init_seed is not None) and step == args.limit
                     if rollout and (step in fixed_steps or save_final):
                         # Preserve predeclared exposures in addition to the selected weights.
                         fixed = folder / f"fixed-{step:04d}.pt"
@@ -361,7 +361,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
     if not os.path.samefile(chosen, folder / "selected.pt"):
         raise ValueError("Selected checkpoint changed")
     record = dict(progress=progress, signature=sig, selected_sha256=sha_file(folder / "selected.pt"))
-    if gate or init_seed is not None:
+    if architecture or init_seed is not None:
         record["fixed_sha256"] = sha_file(folder/f"fixed-{args.limit:04d}.pt")
     write_json(folder / "trained.json", record)
     return model.eval().bfloat16()
@@ -462,7 +462,8 @@ def entry():
     parser.add_argument("--gpu", choices=("A6000", "L40", "L40S", "cpu"), required=True)
     parser.add_argument("--mode", choices=("prefix", "uniform", "overlap", "detached", "capacity"), required=True)
     parser.add_argument("--capacity-replay", type=Path)
-    parser.add_argument("--continuation", choices=("aligned", "same-row"))
+    from .continuation import VARIANTS
+    parser.add_argument("--continuation", choices=VARIANTS)
     parser.add_argument("--gate", choices=("context", "token"))
     parser.add_argument("--init-seed", type=int, help="Change only the CPU pilot's initial weights")
     parser.add_argument("--anchors", type=int, choices=(64, 128, 256, 512), default=64)

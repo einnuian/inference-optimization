@@ -141,7 +141,8 @@ def read_compact(path, *, receipt=None):
     spec = payload["signature"]
     if "init_seed" in spec and "progress" in payload:
         raise ValueError("Initialization trials require the fixed checkpoint")
-    if ("gate" in spec or "init_seed" in spec) and "progress" not in payload:
+    fixed = "gate" in spec or "init_seed" in spec or spec.get("continuation") == "adapter"
+    if fixed and "progress" not in payload:
         if receipt is None:
             receipt = read(path.parent/"trained.json")
         if sha_file(path) != receipt["fixed_sha256"]:

@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from .compact import Compact, Config, linear, rms
 
 RULES = ("aligned", "same-row")
+VARIANTS = (*RULES, "adapter")
 
 
 def weights(scores, valid, rule):
@@ -31,11 +33,11 @@ def weights(scores, valid, rule):
 
 
 class Continuation(Compact):
-    """Learn when to add a weighted sum of older Qwen features to each slot."""
+    """Compare a gated history read with a gated update to the current query."""
 
     def __init__(self, rule, c=Config()):
         super().__init__(c)
-        if rule not in RULES:
+        if rule not in VARIANTS:
             raise ValueError(rule)
         self.rule = rule
         self.query = linear(c.width, c.rank)
@@ -44,10 +46,20 @@ class Continuation(Compact):
         nn.init.zeros_(self.gate.weight)
 
     def memory(self, features):
+        if self.rule == "adapter":
+            return super().memory(features)
         # Keep the same row index convention in training, graph replay and selection.
         return torch.cat([super().memory(features), rms(features[-1])], -1)
 
     def forward(self, memory, anchors, embeddings):
+        if self.rule == "adapter":
+            # Reuse exactly the two rank-128 matrices and the scalar gate.
+            # Only the current query enters this extra path. The original
+            # mixer has the same access to the compressed history in both arms.
+            x, _, _, _ = self.mix(memory, anchors, embeddings)
+            z = F.linear(F.silu(self.query(x)), self.key.weight.t())
+            update = rms(self.project(z))
+            return self.final(self.project(x) + self.gate(x).tanh() * update)
         compressed, late = memory.split([self.c.width, self.c.target], -1)
         x, bank, valid, indexes = self.mix(compressed, anchors, embeddings)
         q = rms(self.query(x))
@@ -63,7 +75,7 @@ def validate(args):
     from .gated import RULES as GATES
     history = getattr(args, "continuation", None)
     gate = getattr(args, "gate", None)
-    allowed = (history in RULES and gate is None) or (gate in GATES and history is None)
+    allowed = (history in VARIANTS and gate is None) or (gate in GATES and history is None)
     limits = {"cpu": 256, "A6000": 2304, "L40": 2304, "L40S": 2304}
     if (not allowed or args.mode != "prefix" or args.sampler != "matched"
             or args.anchors != 64 or args.chunk != 64 or not args.features
@@ -93,4 +105,6 @@ def restore(spec, progress):
     if "gate" in spec:
         from .gated import Gated
         return Gated(spec["gate"])
+    if spec["continuation"] not in VARIANTS:
+        raise ValueError("Unknown retrieval or capacity control")
     return Continuation(spec["continuation"])
