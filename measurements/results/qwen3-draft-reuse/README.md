@@ -173,6 +173,25 @@ For the remaining 24 questions, the primary comparison uses separate 23-position
 
 The replay used revision `726cb3a`. The SHA-256 of `progress.jsonl` is `f650969fa152997a82e46ac822fd9488d1fa112923e94e77fab03f6a2af32933`. The [paired exporter](../../../training/reuse/README.md#compare-reuse-and-depth-across-the-three-drafters) checks each input, answer and stopping decision before exporting counts.
 
+### Choosing depth on each arithmetic check
+
+[Job 14392481](math-depth-routes-14392481.csv) replays the same 1,911 tokens from the eight L40S answers. Each row uses a separate forward pass with the indicated depth. Each column limits how many candidates Qwen checks together. The number in a cell counts verification calls after prefill. Each fixed pass uses the original scores.
+
+| DSpine proposal | 15 candidates | 31 candidates | 47 candidates | 63 candidates |
+| --- | ---: | ---: | ---: | ---: |
+| Depth 15 | 163 | 146 | 147 | 140 |
+| Depth 23 | 163 | 122 | 118 | 118 |
+| Depth 31 | 163 | 121 | 113 | **110** |
+| Adaptive depth | | 130 | | |
+
+The 15- and 31-position passes at width 31 reproduced every advance from job 14392260. The separate 23-position pass needed 122 checks. A 31-position pass truncated to 23 needed 120. Using the separate passes, depth 23 saved 16.44% of the checks at depth 15. All eight questions improved. The paired 95% interval spans 13.38% to 19.58%.
+
+The switching rule starts at depth 15. When the preceding check advances by at least 16 tokens, the next pass uses 23 positions. Otherwise it uses 15. The rule selected 62 short passes and 68 long passes and switched 51 times. It saved 16 checks against depth 15 and added eight against depth 23. Five questions took more checks than fixed depth 23, two took fewer and one tied. The interval for the increase spans 0.79% to 12.03%. To beat depth 23 at equal prefill cost, the rule must reduce average time per check by more than 6.15%. If each long check costs the same and switching is free, the 62 short checks must each save more than 8/62, or 12.90%, on average.
+
+Widening the depth-31 tree from 31 to 63 candidates saved 11 checks. Six questions improved and two tied. The paired interval for the 9.09% saving spans 4.20% to 14.29%. At equal prefill time, a 63-candidate check could take up to 10% longer before the saving disappears. At depth 23 the allowance falls to 3.39%. The wider trees require their own GPU implementation and timing. A wider tree can change the next starting token, so a local improvement can increase the number of later checks.
+
+We resampled pairs of questions within each length quartile 10,000 times with seed 20261212. The replay used revision `4153bca`. The SHA-256 of the private file `paths.jsonl` is `1e832fe9329a559ec74e89096b2d8be7ab885d0e5556f0e2b5bc08f2859c0aa7`.
+
 ### How lookup and depth transfer across 64 conversations
 
 [Jobs 14392263 and 14392264](conversation-transfer-14392263-14392264.csv) evaluated all three drafters on the same 8,061 tokens. Three conversations ended naturally. The remaining 61 reached 128 tokens. Each method proposed 31 candidates for Qwen to check in parallel. The replay matched the earlier prompt, answer, length and stopping decision in every case. It also reproduced every advance of the three original trees and both previous Compact lookup rules.
