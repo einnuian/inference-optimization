@@ -13,9 +13,9 @@ from .pilot import append
 
 
 def call(engine, prompts, cap, eos, *, queue=False):
-    size = 8 if queue else 2
-    if type(queue) is not bool or len(prompts) != size:
-        raise ValueError("Use a pair or the full eight-request queue")
+    size = len(prompts)
+    if type(queue) is not bool or size not in ((8, 30) if queue else (2,)):
+        raise ValueError("Use a pair, the arithmetic queue or the mixed queue")
     inputs = [list(x) for x in prompts]
     params = dict(temperature=0., max_new_tokens=cap, stop_token_ids=eos, ignore_eos=False,
                   no_stop_trim=True, skip_special_tokens=False)
