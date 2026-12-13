@@ -15,6 +15,8 @@ import torch
 
 from ..candidate_retention import sha_file, write_json
 from ..native_export_contract import TARGET
+from . import discount
+from .adaptive_depth import LONG
 from .artifacts import digest, read, resolve, snapshot, source, target_model
 from .best import reference
 from .compact import CompactDraft
@@ -83,9 +85,15 @@ def score(nodes, truth, depth):
     return counts
 
 
-def replay(name, draft, prompt, answer, hidden, cap):
-    depth = DEPTH[name]
-    bounds = limits(depth)
+def methods(depth, ranking):
+    if ranking:
+        return dict.fromkeys(("chain", *discount.RULES), depth+1)
+    return limits(depth)
+
+
+def replay(name, draft, prompt, answer, hidden, cap, *, ranking=False):
+    depth = (discount.DEPTHS if ranking else DEPTH)[name]
+    bounds = methods(depth, ranking)
     compact = name == "compact"
 
     def block(lo, hi):
@@ -111,32 +119,35 @@ def replay(name, draft, prompt, answer, hidden, cap):
             grid = r.grid if name == "dspark" else Grid(*r.last_grid)
         if reused or grid.scores.size(1) != depth:
             raise ValueError("Unexpected reuse or proposal length")
-        options = candidates(grid, prefix[0].tolist())
+        options = discount.paths(grid) if ranking else candidates(grid, prefix[0].tolist())
         if not compact:
-            key = "original" if depth < 31 else "d31-t1"
+            key = "original" if ranking or depth < 31 else "d31-t1"
             if options[key] != explicit(guess.ids, r.tree):
                 raise ValueError("The unmodified tree differs from the reference ranking")
+        if ranking:
+            return discount.score(options, answer[offset+1:], depth)
         return score(options, answer[offset+1:], depth)
     return walk(len(answer), advance, policies=tuple(bounds), limit=max(bounds.values()), cap=cap)
 
 
-def check(row, index, prompt, cap):
-    check_paths(row, index, cap)
+def check(row, index, prompt, cap, *, ranking=False):
+    check_paths(row, index, cap, ranking=ranking)
     if row["prompt"] != digest(prompt):
         raise ValueError("Changed prompt")
 
 
-def check_paths(row, index, cap):
+def check_paths(row, index, cap, *, ranking=False):
+    depths = discount.DEPTHS if ranking else DEPTH
     if (row["index"] != index or len(row["prompt"]) != 64 or len(row["answer"]) != 64
             or type(row["stopped"]) is not bool or type(row["length"]) is not int
             or not 1 <= row["length"] <= cap or row["length"] < cap and not row["stopped"]
-            or set(row["paths"]) != set(DEPTH)):
+            or set(row["paths"]) != set(depths)):
         raise ValueError("Unexpected replay input or output")
-    for name, depth in DEPTH.items():
+    for name, depth in depths.items():
         data = row["paths"][name]
-        if set(data) != set(limits(depth)):
+        if set(data) != set(methods(depth, ranking)):
             raise ValueError("Incomplete intervention")
-        for k, upper in limits(depth).items():
+        for k, upper in methods(depth, ranking).items():
             if (sum(data[k]) != row["length"]-1 or
                     any(type(x) is not int or not 1 <= x <= upper for x in data[k])):
                 raise ValueError("Inconsistent progress on the common trajectory")
@@ -185,9 +196,13 @@ def run(args):
               "dspine": GraphTree(spine, "dspine", DRAFTERS["dspine"], net),
               "dspine-long": GraphTree(spine, "dspine", DEEP, net)}
     compact = CompactDraft(ours, net, "fresh")
+    if args.ranking:
+        drafts["dspine-23"] = GraphTree(spine, "dspine", LONG, net)
     meta = dict(weights=rev, part=args.part, cap=cap, data=DATA_SHA, teacher=TARGET, indices=chosen,
                 inputs=digest(prompts), evidence=audit, release=os.environ["REUSE_COMMIT"],
                 torch=str(torch.__version__), threads=torch.get_num_threads())
+    if args.ranking:
+        meta["ranking"] = list(discount.RULES)
     write_json(args.out/"inputs.json", meta)
     data = args.out/"progress.jsonl"
     cases = []
@@ -208,11 +223,11 @@ def run(args):
                 hidden = capture.finish(len(prompt)+len(answer)-1)
             if not answer or set(answer[:-1]) & eos:
                 raise ValueError("Invalid reference")
-            paths = {k: replay(k, d, prompt, answer, hidden, cap)
+            paths = {k: replay(k, d, prompt, answer, hidden, cap, ranking=args.ranking)
                      for k, d in {**drafts, "compact": compact}.items()}
             row = dict(index=index, prompt=digest(prompt), length=len(answer), answer=digest(answer),
                        stopped=answer[-1] in eos, paths=paths)
-            check(row, index, prompt, cap)
+            check(row, index, prompt, cap, ranking=args.ranking)
             append(stream, row)
             cases.append(row)
             print("TRANSFER", index, len(answer),
@@ -231,4 +246,5 @@ if __name__ == "__main__":
     for option in ("root", "out", "math"):
         parser.add_argument("--"+option, type=Path, required=True)
     parser.add_argument("--part", choices=tuple(EXPECTED), required=True)
+    parser.add_argument("--ranking", action="store_true")
     run(parser.parse_args())

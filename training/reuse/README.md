@@ -816,6 +816,29 @@ python3 -m training.reuse.transfer_summary --contrasts "$even_run" "$odd_run"
 
 The exporter checks the prompt and answer hashes, token counts, stop flags and order against the earlier experiments. It verifies every advance of the five previously measured conversation controls. For each contrast, it divides the total number of new calls by the number in the control. A positive saving means that the change removes calls. Each of the 10,000 draws keeps the compared methods together for a given answer. The math comparison resamples within question-length quartiles. The conversation comparison resamples the 64 groups.
 
+### Rank paths when the next token can fall outside the shortlist
+
+Each position offers 16 tokens. Normalizing that row assigns all the probability to those tokens. Qwen can also choose a token outside the list. We test whether allowing some of the probability to leave the tree changes how many calls Qwen needs.
+
+Every tree uses 31 candidates. We add the log weights along a path and expand the largest remaining weight. The original rule uses log probabilities. The half-score control divides the scores by two before normalization. The fixed rule subtracts 0.25 from each log probability after normalization. A path of length $d$ then receives its original probability times $\exp(-0.25d)$. This change preserves the order of paths at equal depth.
+
+The confidence rule subtracts $0.02+0.30\sqrt{1-p}$, where $p$ is the largest probability in the current row. The subtraction grows when the leading candidate looks less certain. Both discounts represent hypotheses about the reliability of a longer path. We chose the coefficients after inspecting the first ten mixed answers. Only greedy Qwen can confirm a proposed token.
+
+1. From a verified source directory, set `study` to the experiment root and submit the CPU replays.
+
+```bash
+math="$study/native-runs/a357127bd1ce73ac86a7b3aaa772e6e090876150/L40S-14391272-0"
+for part in math even odd
+do
+    sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch discount "$part" "$math"
+done
+```
+
+2. Check the ordered prompt and answer hashes against the earlier transfer study. Each policy visits the positions that its own previous proposals reach.
+3. Compare each tree with the original scores and the greedy chain at the same depth. Use the DSpine pass at depth 15 for the initial test. Look for transfer to DSpine at depths 23 and 31, DSpark at depth 11 and Compact at depth seven. Use separate counts for the eight complete arithmetic answers and the 64 conversations with a 128-token cap.
+
+The replay measures verification calls on fixed answers. For a speed comparison, time full requests alongside ordinary Qwen, each drafter's native implementation and its chain and original tree in the same verifier.
+
 ### Time additional DSpine candidates at fixed depth
 
 The [eight-question replay](../../measurements/results/qwen3-draft-reuse/math-depth-routes-14392481.csv) motivates a comparison at depths 23 and 31. At depth 31 the wider tree reduced the number of calls from 121 to 110. Equal prefill times would let a 63-candidate call cost up to 10% more than a 31-candidate call before losing that gain. At depth 23 the corresponding allowance is 3.39%.
