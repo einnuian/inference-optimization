@@ -7,8 +7,8 @@ from training.reuse.static import ancestry
 
 class OrderedTests(unittest.TestCase):
     def test_mask_recovers_every_parent_at_the_right_logical_position(self):
-        for start in (1, 58, 253, 999, 1520):
-            for n in (1, 3, 8, 12, 16):
+        for n in (1, 3, 8, 12, 16, 32, 48, 64):
+            for start in (1, 58, 63, 64, 253, 999, 1536-n):
                 view, positions, slots = sample_paths(start, n, "cpu")
                 visible = (torch.arange(1536)[None] < start).expand(n, -1).clone()
                 visible.index_copy_(1, slots, view)

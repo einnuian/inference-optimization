@@ -42,7 +42,7 @@ def cache(q, k, v, attn, cos, sin, slots, key, value):
     qw, kw = attn.q_norm.weight, attn.k_norm.weight
     eps = attn.q_norm.variance_epsilon
     tensors = (q, k, v, qw, kw, cos, sin, key, value)
-    if (not 1 <= n <= 32 or q.shape != (1, n, 4096) or k.shape != (1, n, 1024)
+    if (not 1 <= n <= 64 or q.shape != (1, n, 4096) or k.shape != (1, n, 1024)
             or k.shape != v.shape or eps != attn.k_norm.variance_epsilon
             or qw.shape != (128,) or kw.shape != qw.shape or key.shape != (1, 8, capacity, 128)
             or key.shape != value.shape or cos.shape != (1, 1, n, 128) or sin.shape != cos.shape

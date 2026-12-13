@@ -106,7 +106,8 @@ class TreeQwen(StaticQwen):
         kv = self.bank[0][0]
         self.storage = kv.new_zeros((len(self.bank), 2, *kv.shape))
         self.bank = {i: tuple(row.unbind(0)) for i, row in enumerate(self.storage.unbind(0))}
-        self.tree_graph = self.shared_graph = self.short_graph = self.long_graph = None
+        self.tree_graph = None
+        self.routed_graphs = {}
         self.captured_options = None
 
     def tree_step(self, ids, physical, depth, ancestors, *, shared=False):
@@ -119,16 +120,13 @@ class TreeQwen(StaticQwen):
         return self.step(ids, position, layout=(physical, mask), shared=shared)
 
     def routed_graph(self, nodes):
-        if nodes == 7:
-            return self.short_graph
-        if nodes == 31:
-            return self.long_graph
-        return self.shared_graph
+        return self.routed_graphs.get(nodes)
 
     @torch.inference_mode()
     def capture_tree(self, k=15, *, shared=False):
         current = self.routed_graph(k) if shared else self.tree_graph
-        if (not self.all_pos.is_cuda or current is not None or k not in ((7, 15, 31) if shared else (15,))
+        if (not self.all_pos.is_cuda or current is not None or k >= self.capacity
+                or k not in ((7, 15, 31, 47, 63) if shared else (15,))
                 or (shared and not self.ordered)
                 or self.captured_options not in (None, (self.ordered, self.uniform_norm, self.uniform_silu))):
             raise ValueError("Expected a supported tree width with consistent verifier settings")
@@ -145,12 +143,8 @@ class TreeQwen(StaticQwen):
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph, stream=worker):
                 out = self.tree_step(ids, physical, depth, visible, shared=shared)
-            if shared and k == 7:
-                self.short_graph = (graph, ids, physical, depth, visible, out)
-            elif shared and k == 31:
-                self.long_graph = (graph, ids, physical, depth, visible, out)
-            elif shared:
-                self.shared_graph = (graph, ids, physical, depth, visible, out)
+            if shared:
+                self.routed_graphs[k] = (graph, ids, physical, depth, visible, out)
             else:
                 self.tree_graph = (graph, ids, physical, depth, visible, out)
             self.captured_options = self.ordered, self.uniform_norm, self.uniform_silu
@@ -159,7 +153,7 @@ class TreeQwen(StaticQwen):
     def verify_tree(self, ids, tree, cache, *, shared=False):
         start = cache.get_seq_length()
         k = ids.size(1)
-        if (start < 1 or start+k > self.capacity or not 1 < k <= 32 or ids.shape != (1, k)
+        if (start < 1 or start+k > self.capacity or not 1 < k <= 64 or ids.shape != (1, k)
                 or tree.depth.shape != (1, k-1) or tree.visible.shape != (1, k-1, k-1)):
             raise ValueError("Invalid packed block geometry")
         physical = self.all_pos[start:start+k]
