@@ -80,9 +80,10 @@ def steps(scores, target, left, original):
     return sizes
 
 
-def walk(length, advance, *, policies=POLICIES, limit=16):
+def walk(length, advance, *, policies=POLICIES, limit=16, cap=CAP):
     """Evaluate the next unvisited start and move just the policies that reached it."""
-    if not 1 <= length <= CAP or not 1 <= limit <= 32 or not policies or len(set(policies)) != len(policies):
+    if (not 1 <= length <= cap <= 2048 or not 1 <= limit <= 32 or not policies
+            or len(set(policies)) != len(policies)):
         raise ValueError("Invalid answer length, limit or policies")
     paths = {p: [] for p in policies}
     cursor = dict.fromkeys(policies, 0)

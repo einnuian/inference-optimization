@@ -599,6 +599,21 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/spine_depth.sbatch --tran
 
 The 30 prompts came from earlier development work. Ten answers came from the A6000 run and twenty from a CPU reference. These counts describe fixed answers. A speed comparison needs timed generation against native DSpine, ordinary Qwen and the controlled 15-position drafter on the same physical GPU.
 
+### Compare reuse and depth across the three drafters
+
+1. From the verified release, point `math` at the controlled run on the first eight questions. The runner checks the input and timing hashes before using its 1,911 generated tokens. Run one job for those answers and two for the alternating halves of the 64 conversations.
+
+```bash
+math="$study/native-runs/a357127bd1ce73ac86a7b3aaa772e6e090876150/L40S-14391272-0"
+for part in math even odd; do
+    sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch transfer "$part" "$math"
+done
+```
+
+2. In each output directory, verify `complete.json` against `inputs.json` and `progress.jsonl`. Check `same_answers` before pairing results with earlier work. The replay recovers Qwen features for the saved math answers with a causal forward pass on CPU. For the 64 conversations, Qwen generates fresh greedy answers one token at a time.
+3. Within each drafter, compare each rule with the unscaled 31-candidate tree. The `suffix` and `branch` rules query earlier text at the current position and along the first four ranked paths, respectively. The `frontier` rule waits for a path that reaches the final prediction. If its last three or more tokens occurred earlier, the rule can append up to four previously observed tokens. Every copied token displaces one lower-ranked node. All variants keep 31 candidates.
+4. Within `dspine-long`, compare depths 15, 23 and 31 for each score divisor using the same 31-position computation. Use `dspine/original` to check the effect of computing a shorter draft. Each policy follows its own sequence of verification calls. The counts exclude lookup, drafting and verification time.
+
 ## Reduce the time Qwen spends verifying a proposal
 
 Grouping the query, key and value projections lets the GPU compute all three in one launch. The same operation groups the gate and up projections in each feed-forward layer. Each weight stays at its original address. The grouped kernel keeps the original matrix tiles and the order of the partial sums. The second change combines query and key normalization, rotary position encoding and cache writes. It preserves the separate BF16 rounding of each product.
