@@ -1313,6 +1313,16 @@ Use identical total capacities of 8,192 and 32,768. Compare frequency alone, fre
 
 The primary screening comparison uses 23 draft positions, 31 best-first nodes and 32,768 entries. Compare the combined list with the control that uses frequency after a full first pass. Also compare both with unrestricted DSpine. Reproduce the earlier 171 and 175 counts with the original 15-position protocol. Then compute the first draft using Qwen states from the prompt alone. Keep the new and earlier protocols separate. Preserve the ten and twenty development responses as separate panels. Both sets have already informed earlier studies. A fixed-answer replay measures checks. Full GPU timing must include list selection, weight gathering, proposal generation and verification.
 
+1. In the staged directory, set `transfer` to `$study/offline/9ff888c55b8e7cc5ace44ad09d8cd0fd141329c1/14371660-0`. Run the original ten and the next twenty responses separately.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/vocabulary.sbatch --forecast
+sbatch --output="$study/logs/%x-%j.log" training/reuse/vocabulary.sbatch --forecast --transfer "$transfer"
+```
+
+2. In `counts.csv`, use `historical` and `restricted` for the reproduction. The main test uses `prompt`, depth 23 and `best`. The `projected_rows` column counts vocabulary rows per drafter call, summed over the answer. Multiply by depth for the number of proposed position and vocabulary row pairs. The CPU program takes columns from the full scores, so these counts describe a possible reduced implementation.
+3. In `advances.jsonl`, start at position zero and advance by the reported number of positions until the last output token. Check the total against `calls`. The first call for each adaptive rule must have the same advance as unrestricted DSpine. A missing token at a hypothetical start can have no effect if generation skips that start.
+
 ### Measure one Compact deployment at a time
 
 The interleaved comparison estimates speed by rotating all policies within each question. Its GPU memory peak covers all 27 methods together. The separate deployment run measures the active memory of each policy. It uses the same eight arithmetic questions, five source checkpoints, two warmup prompts and Qwen verifier. The source checks require a completed score replay.
