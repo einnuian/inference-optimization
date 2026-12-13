@@ -173,6 +173,29 @@ For the remaining 24 questions, the primary comparison uses separate 23-position
 
 The replay used revision `726cb3a`. The SHA-256 of `progress.jsonl` is `f650969fa152997a82e46ac822fd9488d1fa112923e94e77fab03f6a2af32933`. The [paired exporter](../../../training/reuse/README.md#compare-reuse-and-depth-across-the-three-drafters) checks each input, answer and stopping decision before exporting counts.
 
+### How lookup and depth transfer across 64 conversations
+
+[Jobs 14392263 and 14392264](conversation-transfer-14392263-14392264.csv) evaluated all three drafters on the same 8,061 tokens. Three conversations ended naturally. The remaining 61 reached 128 tokens. Each method proposed 31 candidates for Qwen to check in parallel. The replay matched the earlier prompt, answer, length and stopping decision in every case. It also reproduced every advance of the three original trees and both previous Compact lookup rules.
+
+| Drafter | Original tree | Search the current prefix | Also search proposed branches | Extend at maximum depth |
+| --- | ---: | ---: | ---: | ---: |
+| Compact, depth 7 | 2,900 | 2,728 | **2,695** | 2,901 |
+| DSpark, depth 11 | 1,200 | 1,206 | 1,202 | **1,192** |
+| DSpine, depth 15 | 1,064 | 1,066 | 1,066 | **1,058** |
+
+Searching after a proposed branch saved Compact 205 calls. The same rule cost each released drafter two calls. We also tested extending paths that reached the last predicted position. The method looks for the final three to eight tokens of a proposed path in the confirmed text. A match lets it reuse up to four subsequent tokens from that text. The added nodes displace other candidates. This rule saved DSpark eight calls and DSpine six. The 95% paired intervals for savings span 0.08% to 1.33% for DSpark and 0.00% to 1.29% for DSpine. A small search cost could erase either saving.
+
+| DSpine with a fixed 31-position pass | Allow 15 | Allow 23 | Allow 31 |
+| --- | ---: | ---: | ---: |
+| Original scores | 1,064 | 1,023 | **1,020** |
+| Halved scores | 1,042 | 1,008 | **1,002** |
+
+At the original score scale, allowing 23 positions saved 3.85% of calls. The paired interval spans 2.29% to 5.76%. Thirty-three conversations improved, four took more calls and 27 tied. Allowing all 31 positions saved three further calls. The interval for that additional saving spans −0.30% to 1.00%. The shorter 15-position pass with halved scores required 1,044 calls in the earlier experiment. The longer pass truncated to 15 required 1,042. We keep both results because the pass shape can alter the scores.
+
+We resampled 64 conversations with replacement 10,000 times using seed 20261213. Each draw kept all policies together. These intervals describe the same development conversations used in earlier comparisons. Replaying the answers measures verification work. GPU timing must include proposal, search and verification.
+
+The replay used revision `726cb3a`. The SHA-256 values for the two private progress files are `b1f65792eca3005be1799b882159f400b18f7ae5f037969e2902d5558828bc63` and `18f863115ad952646f1c784c8f95332b2433a3e43a4e6290d1bbad5ab6e1ce53`, in job order.
+
 ## Ranking and reusing previous text with our drafter
 
 We keep Compact's weights at update 2,304 and use the same 256 validation windows throughout. Each window begins at a fixed point in a conversation. We count consecutive correct proposals up to the first error or the end of a seven-token block. The [branching comparison](compact-rank-14390489.csv) changes how we allocate candidates. The [history comparison](compact-copy-14390561.csv) allows earlier text to supply candidates within the same tree size.
