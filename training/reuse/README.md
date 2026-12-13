@@ -1260,3 +1260,25 @@ sbatch --output="$study/logs/%x-%j.log" --mem=56G --time=02:25:00 \
 ```
 
 8. Within each allocation, compare every checkpoint's native chain with ordinary Qwen using `target/hf`. Compare `graph-7` and the two trees against `target/serial`. Also check `transformers/generate` and the native chain of each checkpoint. The primary width comparison uses the learned history model at 15 candidates and the original at 31. Compare both models at 15 and at 31 to separate architecture from width. Check output identity, numerical grades, GPU time per token and GPU time per correct answer. Mixed prompts use a 128-token limit and lack answer grades.
+
+### Check how rebuilding the prefix changes Qwen and Compact
+
+1. Set `features` to job 14371435 and `contexts` to job 14393909. From revision `6252aa2`, compare both versions of the confirmed Qwen states. Job 14394020 uses 16 threads on ins043.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=02:50:00 \
+  training/reuse/ranking_probe.sbatch prefix-drift "$features" "$contexts"
+```
+
+2. In `comparisons.csv`, group rows by `pair` and layer. The field `squared` sums squared differences. The field `energy` sums the squares of the first input. Divide the two sums and take the square root for the relative error. This calculation gives 1.002% across all 384 windows and three layers in the `saved` comparison. Retain the separate maximum errors.
+3. In every eighth window starting with the first, check the seven additional comparisons. At fixed length, replacing each token from the anchor onward changed zero of 144 arrays. Comparing the long and short inputs changed 137 with the cache enabled and 137 with the cache disabled. Changing cache use alone at the shorter length changed three. These results describe 48 cases on this host.
+4. In `predictions.csv`, keep the original greedy labels fixed. Compare tree path membership, match lengths and the number of changed first choices. Rebuilding the prefix changed one 31-node match length for each model on the additional set. The total rose by one for both models.
+5. To check the labels themselves, run `fresh-reference` with the original features at revision `9f4314d`. This step generates a new greedy continuation from scratch at each prefix. Keep the original and regenerated token IDs in the private experiment directory. The public `agreement.csv` reports the first difference and the score margin at the last shared prefix.
+6. After both training and regeneration finish, use `dual-reference` at `90228cb` to grade one set of proposals with each reference. Set `references` to the results directory from step 5 and `models` to the directory from job 14393943.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=11:40:00 \
+  training/reuse/ranking_probe.sbatch fresh-reference "$features"
+sbatch --output="$study/logs/%x-%j.log" --time=01:45:00 \
+  training/reuse/ranking_probe.sbatch dual-reference "$features" "$contexts" "$models" "$references"
+```
