@@ -672,6 +672,24 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch rout
 3. Compare `adaptive` with `d15-w31` and `d23-w31` in `paths.jsonl`. Count every advance as one Qwen call after prefill. For the adaptive rule, count every nonterminal advance of at least 16 as one subsequent long proposal. Its first proposal always uses 15 positions.
 4. Within each fixed depth, compare 15, 31, 47 and 63 candidates. The larger trees use the same ranking and supply the same first 31 paths at every start. Each candidate count follows its own sequence through the answer. The adaptive rule runs independently with one cache. The 47- and 63-candidate replays estimate call counts. A GPU implementation needs separate checks of memory layout, token agreement and time.
 
+## Measure when a longer proposal helps
+
+1. From the staged source directory, submit the controlled comparison on the 30 conversation prompts. Use the same selection file and wheel as in the fixed depth study.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch adaptive 30 "$panel"
+```
+
+2. After the controlled comparison and the native eight-question check pass, submit the paired engine comparison.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspine-adaptive 30 "$panel" "$kernel"
+```
+
+3. For the eight complete math answers, repeat both commands with a count of `8`. Compare ordinary Transformers, serial Qwen, the released chain, the fixed trees and the adaptive tree within the allocation. The paired engine run adds ordinary SGLang and native DSpine. Check each engine against its own ordinary answers.
+4. Inspect the recorded `advances` and `depths`. The adaptive tree starts at 15 positions. After Qwen advances at least 16 tokens in one round, the next proposal computes 23 positions. Every smaller advance selects 15. Both shapes share the same verified history and use 31 candidates. Before timing, the run forces switches and compares every proposal with a control that copies the verified history explicitly. A second check starts with a shorter prompt to expose any reuse of stale entries.
+5. Compare elapsed time and calls with both fixed depths on the same answers. A reduction in calls can coincide with a slower round. Count the initial proposal and every switch when interpreting the time difference.
+
 ## Reduce the time Qwen spends verifying a proposal
 
 Grouping the query, key and value projections lets the GPU compute all three in one launch. The same operation groups the gate and up projections in each feed-forward layer. Each weight stays at its original address. The grouped kernel keeps the original matrix tiles and the order of the partial sums. The second change combines query and key normalization, rotary position encoding and cache writes. It preserves the separate BF16 rounding of each product.

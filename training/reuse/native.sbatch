@@ -20,14 +20,14 @@ if [[ ${1:-} == --mirrored ]]; then
     mode=(--mirrored)
     shift
 fi
-profile=${1:?Pass dspine, dspark, serving, joint, compact, cache, dspine-cache, depth or dspine-depth}
+profile=${1:?Pass a controlled or native comparison profile}
 count=${2:?Pass 30 for mixed, 24 for the follow-up, or 4, 8, 16 or 32 for scored prefixes}
 panel=${3:?Pass the frozen GSM8K directory}
 kernel=${4:-}
 case "$profile" in
-    dspine|dspine-cache|dspine-depth|joint) test -f "$kernel/sha256" ;;
+    dspine|dspine-cache|dspine-depth|dspine-adaptive|joint) test -f "$kernel/sha256" ;;
     dspark|serving) test -z "$kernel" ;;
-    compact|cache|depth) test -z "$kernel" && test "${#mode[@]}" = 0 ;;
+    compact|cache|depth|adaptive) test -z "$kernel" && test "${#mode[@]}" = 0 ;;
     *) exit 2 ;;
 esac
 case "$count" in 4|8|16|24|30|32) ;; *) exit 2 ;; esac
@@ -61,6 +61,9 @@ if [[ $profile == cache || $profile == dspine-cache ]]; then
 fi
 if [[ $profile == depth || $profile == dspine-depth ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_long_spine test_depth_benchmark
+fi
+if [[ $profile == adaptive || $profile == dspine-adaptive ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_adaptive_depth test_route_benchmark test_long_spine
 fi
 if [[ $profile == compact ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_history_benchmark test_history_graph test_compact_probe test_copy_tree
@@ -118,9 +121,9 @@ function run_native_method() {
 
 case "$profile" in
     serving) methods=(vllm/target vllm/dspark vllm/dspark-open-11 vllm/dflash-author) ;;
-    compact|cache|depth) methods=(controlled) ;;
+    compact|cache|depth|adaptive) methods=(controlled) ;;
     dspark) methods=(vllm/target vllm/dspark controlled vllm/dspark-open-11) ;;
-    dspine|dspine-cache|dspine-depth) prepare_sglang; methods=(sglang/target controlled sglang/dspine) ;;
+    dspine|dspine-cache|dspine-depth|dspine-adaptive) prepare_sglang; methods=(sglang/target controlled sglang/dspine) ;;
     joint) prepare_sglang; methods=(vllm/target sglang/target vllm/dspark controlled
                                    sglang/dspine vllm/dspark-open-11 vllm/dflash-author) ;;
 esac

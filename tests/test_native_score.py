@@ -10,7 +10,7 @@ from training.candidate_retention import write_json
 from training.reuse.artifacts import digest, read
 from training.reuse.joint import order_for
 from training.reuse.native_engine import sgl_options, vllm_config
-from training.reuse.native_panel import (CACHE_PROFILES, DEPTH_PROFILES, PLUGIN, controlled_methods, deepspec_usage,
+from training.reuse.native_panel import (CACHE_PROFILES, DEPTH_PROFILES, ROUTE_PROFILES, PLUGIN, controlled_methods, deepspec_usage,
                                          engines, finish, make_record)
 from training.reuse.native_score import collect, draws, expected_checks, pairs, summary, usage
 from training.reuse.pilot import append
@@ -20,7 +20,7 @@ from training.reuse.temperature import SETTINGS
 def fixture(folder, profile="joint"):
     paths = {"target": "/model/target", "dspark": "/model/dspark", "dspine": "/model/dspine",
              "xpress": "/model/xpress", "dflash-author": "/model/dflash-author"}
-    if profile in CACHE_PROFILES+DEPTH_PROFILES:
+    if profile in CACHE_PROFILES+DEPTH_PROFILES+ROUTE_PROFILES:
         paths = {k: paths[k] for k in ("target", "dspine")}
     data = dict(profile=profile, cap=3, eos=[9], count=4, warm=[[3], [4]],
                 labels=["a", "b", "c", "d"], inputs=[[i] for i in range(4)], paths=paths)
@@ -36,6 +36,10 @@ def fixture(folder, profile="joint"):
                           attention32=[1], widths=[1, 2], truncation=[1, 2], temperature=[])
             if profile in CACHE_PROFILES:
                 checks.update(cache_prefixes=[63, 2047], truncation=[])
+            if profile in ROUTE_PROFILES:
+                from training.reuse.route_benchmark import FORCED, POLICY, schedule
+                steps = [dict(prefix=n, depths=schedule(FORCED)) for n in (63, 7)]
+                checks.update(adaptive_prefixes=[63, 2047], truncation=[], adaptive_switch=steps)
             if profile in DEPTH_PROFILES:
                 from training.reuse.depth_benchmark import TREES, features
                 grids = []
@@ -65,8 +69,11 @@ def fixture(folder, profile="joint"):
                              if method == "controlled" else [method])
                     for j, name in enumerate(order):
                         kw = dict(rounds=1, accepted=0)
-                        if method == "controlled" and profile in CACHE_PROFILES+DEPTH_PROFILES:
+                        if (method == "controlled" and name != "transformers/generate" and
+                                profile in CACHE_PROFILES+DEPTH_PROFILES+ROUTE_PROFILES):
                             kw["trace"] = digest(name.split("/")[1])
+                            if profile in ROUTE_PROFILES and name == "dspine/"+POLICY:
+                                kw.update(advances=[1], depths=[15], trace=digest([[31, 0, 1, 0]]))
                         if name == "deepspec/dspark":
                             kw["proposed"] = 7
                         if method != "controlled":

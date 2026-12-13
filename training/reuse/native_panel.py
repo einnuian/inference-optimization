@@ -19,7 +19,9 @@ from .peers import resolve_peer
 
 CACHE_PROFILES = ("cache", "dspine-cache")
 DEPTH_PROFILES = ("depth", "dspine-depth")
-PROFILES = ("dspine", "dspark", "joint", "serving", "compact", *CACHE_PROFILES, *DEPTH_PROFILES)
+ROUTE_PROFILES = ("adaptive", "dspine-adaptive")
+PROFILES = ("dspine", "dspark", "joint", "serving", "compact", *CACHE_PROFILES, *DEPTH_PROFILES,
+            *ROUTE_PROFILES)
 TARGET = ("serial", "hf")
 DSPINE = ("graph-15", "graph-tree-best-flex-shared", "graph-tree-best31-flex-shared",
           "graph-tree-best31-t20-flex-shared")
@@ -37,6 +39,9 @@ def groups(profile):
         raise ValueError(profile)
     if profile == "serving":
         return [("target", ()), ("dspark", ()), ("dflash-author", ())]
+    if profile in ROUTE_PROFILES:
+        from .route_benchmark import FIXED
+        return [("target", ("serial",)), ("dspine", FIXED)]
     if profile in DEPTH_PROFILES:
         from .depth_benchmark import ARMS
         return [("target", ("serial",)), ("dspine", ARMS)]
@@ -57,6 +62,9 @@ def controlled_methods(profile):
     if profile == "serving":
         return []
     names = [(k, p) for k, arms in groups(profile) for p in arms]
+    if profile in ROUTE_PROFILES:
+        from .adaptive_depth import POLICY
+        return names + [("dspine", POLICY), ("transformers", "generate")]
     if profile in DEPTH_PROFILES:
         return names
     if profile in CACHE_PROFILES:
@@ -75,7 +83,7 @@ def engines(profile):
     if profile not in PROFILES:
         raise ValueError(profile)
     result = []
-    if profile in ("joint", "dspine", "dspine-cache", "dspine-depth"):
+    if profile in ("joint", "dspine", "dspine-cache", "dspine-depth", "dspine-adaptive"):
         result += ["sglang/target", "sglang/dspine"]
     if profile in ("joint", "dspark", "serving"):
         result += ["vllm/target", "vllm/dspark", "vllm/dspark-open-11"]
@@ -130,6 +138,8 @@ def requests(root, study, count, profile, *, mirrored=False):
         raise ValueError("Use dspine-cache to compare the two SGLang process orders")
     if profile == "depth" and mirrored:
         raise ValueError("Use dspine-depth to compare the two SGLang process orders")
+    if profile == "adaptive" and mirrored:
+        raise ValueError("Use dspine-adaptive to compare both SGLang process orders")
     if profile == "compact":
         from .history_benchmark import CHECKPOINT, MODEL_PATH
         if mirrored or sha_file(root/"research-reuse-dec12"/MODEL_PATH) != CHECKPOINT:
@@ -294,6 +304,9 @@ def controlled(args):
     if profile in DEPTH_PROFILES:
         from .depth_benchmark import bind
         bind(methods, checks, net, warm)
+    if profile in ROUTE_PROFILES:
+        from .route_benchmark import bind, evidence
+        bind(methods, checks, net, warm)
     if profile == "compact":
         from . import history_benchmark as history
         methods.update(history.methods_for(history.load(args.root).cuda(), decoder, net, capture=True))
@@ -337,8 +350,10 @@ def controlled(args):
                         result = run_one(target, draft, p, cases[i], data["cap"], set(eos))
                     counts = {key: result[key] for key in ("rounds", "accepted", "proposed")
                               if key in result}
-                    if profile in CACHE_PROFILES+DEPTH_PROFILES:
+                    if profile in CACHE_PROFILES+DEPTH_PROFILES+ROUTE_PROFILES and k != "transformers":
                         counts["trace"] = digest(result["events"])
+                    if profile in ROUTE_PROFILES and k == "dspine":
+                        counts.update(evidence(p, draft, result["events"]))
                     append(out, make_record(k+"/"+p, rep, i, pos, result["seconds"], result["ids"],
                                            data, **counts))
                 print("PAIRED", rep, i, flush=True)
