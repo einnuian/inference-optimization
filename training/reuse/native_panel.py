@@ -17,7 +17,7 @@ from ..candidate_retention import sha_file, write_json
 from .artifacts import device_info, digest, panel, read, resolve, snapshot, source, target_model
 from .peers import resolve_peer
 
-PROFILES = ("dspine", "dspark", "joint")
+PROFILES = ("dspine", "dspark", "joint", "serving")
 TARGET = ("serial", "hf")
 DSPINE = ("graph-15", "graph-tree-best-flex-shared", "graph-tree-best31-flex-shared",
           "graph-tree-best31-t20-flex-shared")
@@ -32,6 +32,8 @@ PLUGIN = "07f326a047f1d6c2f2a10451d80799499dad1406"
 def groups(profile):
     if profile not in PROFILES:
         raise ValueError(profile)
+    if profile == "serving":
+        return [("target", ()), ("dspark", ()), ("dflash-author", ())]
     tables = [("target", TARGET)]
     if profile in ("dspark", "joint"):
         tables.append(("dspark", DSPARK))
@@ -43,6 +45,8 @@ def groups(profile):
 
 
 def controlled_methods(profile):
+    if profile == "serving":
+        return []
     names = [(k, p) for k, arms in groups(profile) for p in arms]
     names.append(("transformers", "generate"))
     if profile in ("joint", "dspark"):
@@ -57,9 +61,9 @@ def engines(profile):
     result = []
     if profile in ("joint", "dspine"):
         result += ["sglang/target", "sglang/dspine"]
-    if profile in ("joint", "dspark"):
-        result += ["vllm/target", "vllm/dspark"]
-    if profile == "joint":
+    if profile in ("joint", "dspark", "serving"):
+        result += ["vllm/target", "vllm/dspark", "vllm/dspark-open-11"]
+    if profile in ("joint", "serving"):
         result += ["vllm/dflash-author"]
     return result
 
@@ -254,7 +258,7 @@ def controlled(args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("prepare", "controlled", "cpu-check", "engine"))
+    parser.add_argument("action", choices=("prepare", "controlled", "cpu-check", "engine", "score"))
     parser.add_argument("--gpu", choices=("A6000", "L40", "L40S"))
     parser.add_argument("--profile", choices=PROFILES)
     parser.add_argument("--count", type=int, choices=(4, 8, 16, 30, 32))
@@ -276,6 +280,9 @@ def main():
     elif args.action == "cpu-check":
         from .native_qualification import qualify
         qualify(args)
+    else:
+        from .native_score import score
+        score(args)
 
 
 if __name__ == "__main__":

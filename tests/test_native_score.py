@@ -1,0 +1,126 @@
+"""Check paired scoring under output drift, capping, mismatched cards and missing attempts."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import numpy as np
+
+from training.candidate_retention import write_json
+from training.reuse.artifacts import digest, read
+from training.reuse.joint import order_for
+from training.reuse.native_engine import sgl_options, vllm_config
+from training.reuse.native_panel import PLUGIN, controlled_methods, engines, finish, make_record
+from training.reuse.native_score import collect, draws, expected_checks, pairs, summary, usage
+from training.reuse.pilot import append
+from training.reuse.temperature import SETTINGS
+
+
+def fixture(folder, profile="joint"):
+    paths = {"target": "/model/target", "dspark": "/model/dspark", "dspine": "/model/dspine",
+             "xpress": "/model/xpress", "dflash-author": "/model/dflash-author"}
+    data = dict(profile=profile, cap=3, eos=[9], count=4, warm=[[3], [4]],
+                labels=["a", "b", "c", "d"], inputs=[[i] for i in range(4)], paths=paths)
+    names = controlled_methods(profile)
+    for method in (["controlled"] if names else []) + engines(profile):
+        dest = folder/method
+        dest.mkdir(parents=True)
+        info = dict(method=method, requests=digest(data), target="target", memory=100,
+                    gpu="A6000", host="node", uuid="uid", slurm="11", release="release", driver="d")
+        if method == "controlled":
+            info.update(weights={k: Path(v).name for k, v in paths.items() if k != "target"})
+            checks = dict(outputs={"/".join(m): ["a", "b"] for m in names}, routes=[1]*8,
+                          attention32=[1], widths=[1, 2], truncation=[1, 2], temperature=[])
+            for k, p, i in expected_checks(profile):
+                setting = SETTINGS[k, p]
+                checks["temperature"].append(dict(key=k, policy=p, warm=i, depth=setting.depth,
+                                                  nodes=setting.nodes, divisor=setting.divisor))
+        else:
+            kind, model = method.split("/")
+            if kind == "sglang":
+                info.update(options=sgl_options(model, paths), packages={"v": 1}, plugin=PLUGIN,
+                            kernel_sha="a"*64)
+                width = 15 if model == "dspine" else 0
+            else:
+                width, opts = vllm_config(model, paths)
+                info.update(options=opts, packages={"v": 1}, patched_build="checked")
+            checks = [dict(input_digest=digest(x), proposed=width, rounds=1) for x in data["warm"]]
+        with (dest/"timing.jsonl").open("x") as stream:
+            for rep in (0, 1):
+                for i in (range(4) if not rep else range(3, -1, -1)):
+                    order = (["/".join(m) for m in order_for(names, data["labels"][i], rep)]
+                             if method == "controlled" else [method])
+                    for j, name in enumerate(order):
+                        kw = dict(rounds=1, accepted=0)
+                        if method != "controlled":
+                            kw.update(rounds=int(bool(width)), proposed=width)
+                        append(stream, make_record(name, rep, i, j, 1., [2, 9], data, **kw))
+        finish(dest, info, checks)
+    return data
+
+
+class TestNativeScore(unittest.TestCase):
+    def test_cpu_fixture(self):
+        for profile in ("joint", "serving"):
+            with TemporaryDirectory() as directory:
+                folder = Path(directory)
+                data = fixture(folder, profile)
+                rows, _ = collect(folder, data)
+                self.assertEqual(len(rows), len(controlled_methods(profile))+len(engines(profile)))
+                self.assertTrue(all(len(v) == 8 for v in rows.values()))
+                path = folder/"vllm/dspark/complete.json"
+                base = read(path)
+                for k in ("slurm", "release", "uuid", "host", "driver", "requests", "packages"):
+                    write_json(path, base | {"identity": base["identity"] | {k: "another"}})
+                    with self.assertRaises(ValueError):
+                        collect(folder, data)
+                write_json(path, base)
+                f = folder/"vllm/dspark/timing.jsonl"
+                f.write_text(f.read_text().splitlines()[0])
+                with self.assertRaises(ValueError):
+                    collect(folder, data)
+
+    def test_open_extension_changes_only_width(self):
+        paths = {"target": "/target", "dspark": "/dspark"}
+        width, s = vllm_config("dspark", paths)
+        extended, t = vllm_config("dspark-open-11", paths)
+        self.assertEqual((width, extended), (7, 11))
+        t["speculative_config"]["num_speculative_tokens"] = 7
+        self.assertEqual(s, t)
+
+    def test_cost_charges_failed_attempts_and_withholds_exact_ratio(self):
+        base = {(r, i): dict(ids=[i, 9], seconds=2., rounds=1) for i in range(4) for r in (0, 1)}
+        fast = {k: v | dict(seconds=1.) for k, v in base.items()}
+        def grade(i, ids):
+            return "correct" if ids == [i, 9] else "capped"
+        def evaluate():
+            tables = {"sglang/target": base, "sglang/dspine": fast}
+            totals, units = summary(tables, dict(count=4), grade)
+            row = next(x for x in pairs(units, draws(4), True) if x["method"] == "sglang/dspine")
+            return totals[1], row
+        totals, row = evaluate()
+        self.assertEqual(row["exact_speedup"], 2)
+        self.assertEqual(row["saved_per_correct_pct"], 50.)
+        self.assertEqual(row["exact_low"], "")
+        fast[0, 1] = dict(ids=[1, 2, 3], seconds=3., rounds=1)
+        totals, row = evaluate()
+        self.assertEqual(row["identical"], 7)
+        self.assertEqual(row["exact_speedup"], "")
+        self.assertEqual(totals["capped"], 1)
+        self.assertEqual(totals["gpu_s_per_correct"], 10/7)
+        self.assertEqual(row["lost"], 1)
+        self.assertAlmostEqual(row["saved_per_correct_pct"], 100*(1-10/14))
+        del fast[0, 1]
+        with self.assertRaises(ValueError):
+            evaluate()
+
+    def test_resampling_preserves_benchmarks_and_repeats(self):
+        for n, step in [(30, 10), (32, 4)]:
+            w = draws(n, 500)
+            self.assertEqual(w.shape, (500, n))
+            for row in range(step):
+                self.assertTrue(np.all(w[:, row::step].sum(1) == n//step))
+
+    def test_usage_inconsistent(self):
+        for name in ("vllm/dspark", "sglang/dspine", "target/serial", "dspine/graph-15"):
+            with self.assertRaises(ValueError):
+                usage(dict(method=name, rounds=1, accepted=20, proposed=7, ids=[2, 9]))

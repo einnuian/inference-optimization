@@ -1,6 +1,7 @@
 """Measure one native engine in a fresh process on the assigned development GPU."""
 from __future__ import annotations
 
+from copy import deepcopy
 from importlib.metadata import entry_points, version
 import os
 import time
@@ -56,7 +57,7 @@ class Sglang:
         import sglang
         self.name = name
         cfg = sgl_options(name, paths)
-        info.update(packages=check_plugin(), options=cfg, plugin=PLUGIN,
+        info.update(packages=check_plugin(), options=deepcopy(cfg), plugin=PLUGIN,
                     kernel_sha=os.environ["HPML_KERNEL_SHA"])
         self.engine = sglang.Engine(**cfg)
 
@@ -80,18 +81,28 @@ class Sglang:
         self.engine.shutdown()
 
 
+def vllm_config(name, paths):
+    from .serving import ENGINES, options
+    original = "dspark" if name == "dspark-open-11" else name
+    width = ENGINES[original][1]
+    opts = options(original, paths["target"], paths[original] if width else None)
+    if name == "dspark-open-11":
+        # vLLM's DSpark query block is noncausal for both lengths.
+        width = 11
+        opts["speculative_config"]["num_speculative_tokens"] = width
+    return width, opts
+
+
 class Vllm:
     def __init__(self, name, paths, info):
         from vllm import LLM
         from ..qualify_released import peagle_build
-        from .serving import ENGINES, options
         if (os.getenv("VLLM_USE_V2_MODEL_RUNNER") != "1"
                 or os.getenv("VLLM_WORKER_MULTIPROC_METHOD") != "spawn"):
             raise ValueError("Use the pinned V2 environment")
-        self.width = ENGINES[name][1]
-        opts = options(name, paths["target"], paths[name] if self.width else None)
+        self.width, opts = vllm_config(name, paths)
         packages = {k: version(k) for k in ("vllm", "torch", "transformers", "speculators")}
-        info.update(packages=packages, options=opts, patched_build=peagle_build(packages))
+        info.update(packages=packages, options=deepcopy(opts), patched_build=peagle_build(packages))
         self.engine = LLM(**opts)
 
     def call(self, ids, cap, eos):
@@ -100,7 +111,8 @@ class Vllm:
         params = SamplingParams(temperature=0., max_tokens=cap, stop_token_ids=eos, detokenize=False)
         prior = counters(self.engine)
         outputs, elapsed = call(self.engine, [ids], params, eos, cap)
-        usage = check_usage(prior, counters(self.engine), self.width)
+        width = self.width if len(outputs[0]) > 1 else 0
+        usage = check_usage(prior, counters(self.engine), width)
         return elapsed, outputs[0], dict(rounds=usage["num_drafts"], proposed=usage["num_draft_tokens"],
                                          accepted=usage["num_accepted_tokens"])
 
@@ -121,6 +133,9 @@ def measure(args):
             _, ids, usage = engine.call(x, 32, data["eos"])
             validate_ids(ids, 32, data["eos"])
             checks.append(dict(input_digest=digest(x), output=digest(ids), **usage))
+        if (name == "dspark-open-11"
+                and not any(x["proposed"] > x["rounds"]*7 for x in checks)):
+            raise ValueError("vLLM did not propose more than seven tokens per round")
         print("WARMUP", args.method, checks, flush=True)
         with (dest/"timing.jsonl").open("x") as out:
             for rep in range(2):

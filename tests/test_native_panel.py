@@ -21,6 +21,10 @@ class NativePanelTests(unittest.TestCase):
             official = engines(profile)
             controlled = controlled_methods(profile)
             self.assertEqual(len(set(controlled)), len(controlled))
+            if profile == "serving":
+                self.assertFalse(controlled)
+                self.assertTrue({"vllm/target", "vllm/dspark", "vllm/dspark-open-11"} <= set(official))
+                continue
             self.assertIn(("target", "serial"), controlled)
             self.assertIn(("transformers", "generate"), controlled)
             if profile != "dspark":
