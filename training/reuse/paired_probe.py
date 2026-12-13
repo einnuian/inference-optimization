@@ -11,7 +11,7 @@ from ..candidate_retention import sha_file, write_json
 from ..native_export_contract import TARGET
 from .artifacts import digest, read, snapshot, source, target_model
 from .graphdraft import GraphDraft
-from .paired_decode import POLICIES, generate
+from .paired_decode import MAX_MATCHES, POLICIES, generate
 from .paired_qwen import PairedQwen
 from .peers import catalog
 from .pilot import append
@@ -37,7 +37,7 @@ def summarize(pair, calls, cap, eos, policy, joint):
             expect = {"serial": 0, "chain": 15}.get(policy, 31)
             if policy == "expand" and j >= simultaneous:
                 expect = 63
-            if (width != expect or reused or not 0 <= hits <= min(n, width)
+            if (width != expect or reused or not 0 <= hits <= min(n, MAX_MATCHES[policy])
                     or n < 1 or n-hits not in (0, 1) or j+1 < len(steps) and hits == n):
                 raise ValueError("Wrong row ownership or invalid correction")
     return dict(calls=calls, lengths=lengths, overlap=simultaneous,

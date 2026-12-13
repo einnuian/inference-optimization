@@ -13,6 +13,9 @@ from .tree import accepted_view, audit_tree, contiguous_pair, copy_segments, fol
 WIDE = "graph-tree-best63-d31-flex-shared"
 POLICIES = {"serial": None, "chain": "graph-15", "depth15": SHORT, "depth23": LONG,
             "depth31": DEEP, "clipped": WIDE, "expand": WIDE}
+# A 63-node tree can still advance by at most 31 matches and a Qwen token.
+MAX_MATCHES = {"serial": 0, "chain": 15, "depth15": 15, "depth23": 23,
+               "depth31": 31, "clipped": 31, "expand": 31}
 
 
 @dataclass

@@ -23,6 +23,23 @@ class TestPairProbe(unittest.TestCase):
             for key in ("outputs", "paths", "lengths"):
                 self.assertEqual(values[0][key], values[1][key])
 
+    def test_tree_width_is_not_the_longest_accepted_path(self):
+        from training.reuse.paired_decode import MAX_MATCHES
+        from training.reuse.stream_decode import check
+        self.assertEqual(set(MAX_MATCHES), set(POLICIES))
+        for key, limit, width in (("depth15", 15, 31), ("depth23", 23, 31), ("expand", 31, 63)):
+            for n in (limit, limit+1):
+                pair = [([99], []), ([7]*(n+1)+[99], [[width, n, n+1, 0]])]
+                with self.subTest(policy=key, hits=n):
+                    if n == limit:
+                        self.assertEqual(summarize(pair, 1, 64, {99}, key, True)["calls"], 1)
+                        self.assertEqual(check(pair, [(0, 0), (1, 0)], 1, 64, {99}, key, False)["calls"], 1)
+                    else:
+                        with self.assertRaises(ValueError):
+                            summarize(pair, 1, 64, {99}, key, True)
+                        with self.assertRaises(ValueError):
+                            check(pair, [(0, 0), (1, 0)], 1, 64, {99}, key, False)
+
     def test_early_ending_and_unused_slots(self):
         pair, n, _ = run("expand", True, cap=3, end=31)
         record = summarize(pair, n, 3, {31}, "expand", True)

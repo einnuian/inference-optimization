@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import torch
 
-from .paired_decode import POLICIES, start, verify_round
+from .paired_decode import MAX_MATCHES, POLICIES, start, verify_round
 from .tree import audit_tree
 
 
@@ -84,7 +84,7 @@ def check(requests, starts, calls, cap, eos, policy, refill):
             expect = {"serial": 0, "chain": 15}.get(policy, 31)
             if policy == "expand" and active[when+j] == 1:
                 expect = 63
-            if (width != expect or reused or not 0 <= hits <= min(width, advance)
+            if (width != expect or reused or not 0 <= hits <= min(MAX_MATCHES[policy], advance)
                     or advance < 1 or advance-hits not in (0, 1)
                     or (j+1 < len(steps) and hits == advance)):
                 raise ValueError("Unexpected tree shape or accepted path")
