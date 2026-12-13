@@ -852,6 +852,28 @@ python3 -m training.reuse.transfer_summary --ranking "$even" "$odd"
 3. Inspect the paired changes at each depth. The checks include the original 31-candidate trees for all three drafters. At depth 31 they also include the DSpine tree with halved scores. Each sequence of advances must match the earlier replay on the same answers. At depth 23 the arithmetic control must match job 14392481.
 4. Keep each question intact when estimating uncertainty. For arithmetic we sample two questions with replacement from each length quartile. For the 64 conversations we sample the groups with replacement. The export reports the central 95% interval from 10,000 draws. We treat the multiple comparisons as exploratory.
 
+### Bound the benefit of choosing a path differently
+
+1. Point `first_grid`, `extra_grid`, `first_depth` and `extra_depth` to the outputs of jobs 14371827, 14371828, 14373438 and 14373439.
+2. From the repository root, run the following commands on a CPU. Both commands verify the archived score tables and write CSV data to standard output.
+
+```bash
+grids=("$first_grid" "$extra_grid" "$first_depth" "$extra_depth")
+python3 -m training.reuse.ranking_bounds "${grids[@]}"
+python3 -m training.reuse.calibration "${grids[@]}"
+```
+
+3. Compare `original`, `half`, `fixed` and `confidence` with the chain on each answer. Each policy uses its own sequence of checks. The calibration command fits the earlier score adjustments on ten prompts and measures their transfer to the other twenty.
+
+The remaining columns of the first command give optimistic bounds. For an answer with $n$ positions left after prefill, let $C(n)=0$. At offset $i$, let $A_i$ contain the possible advances in one check. Compute $C(i)=1+\min_{a\in A_i}C(i+a)$ in descending order. Each advance includes the verified matches and one more Qwen token when room remains.
+
+- In `choose_two`, the choices at each offset come from the original and half-score trees. In `choose_four` we also allow both discounts.
+- In `stop_half` the decoder may end a check after any positive number of tokens through the actual advance of the half-score tree.
+- In `longest_shortlist` the decoder takes every consecutive correct token present among the 16 candidates until the first missing one. In `choose_shortlist` it may also stop earlier.
+- In `perfect_depth` every check reaches the maximum possible depth until the end of the answer.
+
+All six bounds use future information or assume perfect proposals. They measure the opportunity available on these trajectories. Only the four score rules and the chain use predictions available during decoding.
+
 ### Time additional DSpine candidates at fixed depth
 
 The [eight-question replay](../../measurements/results/qwen3-draft-reuse/math-depth-routes-14392481.csv) motivates a comparison at depths 23 and 31. At depth 31 the wider tree reduced the number of calls from 121 to 110. Equal prefill times would let a 63-candidate call cost up to 10% more than a 31-candidate call before losing that gain. At depth 23 the corresponding allowance is 3.39%.
