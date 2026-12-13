@@ -43,7 +43,8 @@ class Engine:
         for b in blocks:
             bank = self.banks[b.owner]
             position = int(b.slots[0])
-            if int(bank.storage[0, position-1, 0])+1 != int(b.tokens[0, 0]):
+            previous = int(bank.storage[0, position-1, 0])
+            if previous < 0 or (previous+1) % 64 != int(b.tokens[0, 0]):
                 raise ValueError("The committed cache has a gap")
             bank.storage[0, b.slots, 0] = b.tokens[0]
         return [output(b.tokens) for b in blocks]
@@ -83,12 +84,13 @@ class Script:
         return NS(ids=ids), False
 
 
-def run(policy, joint, cap=35, end=32, prompts=None):
+def run(policy, joint, cap=35, end=32, prompts=None, finished=None):
     engine = Engine()
     prompts = prompts or [torch.tensor([[2, 30]]), torch.tensor([[6, 8, 1]])]
     k = 15 if policy == "chain" else (63 if policy in ("clipped", "expand") else 31)
     drafts = [None, None] if policy == "serial" else [Script(k), Script(k)]
-    pair, calls = generate(engine, prompts, drafts, policy, cap, {end}, joint=joint, audit=True)
+    pair, calls = generate(engine, prompts, drafts, policy, cap, {end}, joint=joint, audit=True,
+                           finished=finished)
     return pair, calls, engine.widths
 
 
@@ -103,6 +105,17 @@ class TestPairedDecode(unittest.TestCase):
             self.assertEqual(count+1, other)
             self.assertEqual(len(widths[0]), 2)
             self.assertTrue(all(len(t) == 1 and t[0][0] == 1 for t in widths[1:]))
+
+    def test_report_each_ready_owner_once(self):
+        for policy in POLICIES:
+            for joint in (False, True):
+                for limit, stop, order in ((1, 32, [0, 1]), (35, 31, [0, 1]), (35, 32, [0, 1]),
+                                           (3, 2, [1, 0]), (35, 2, [1, 0])):
+                    ready = []
+                    baseline = run(policy, joint, limit, stop)
+                    observed = run(policy, joint, limit, stop, finished=ready.append)
+                    self.assertEqual(ready, order)
+                    self.assertEqual(observed, baseline)
 
     def test_reclaim_rows_only_after_the_peer_finishes(self):
         fixed, _, _ = run("depth31", True)

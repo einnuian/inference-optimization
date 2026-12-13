@@ -115,13 +115,18 @@ def advance(bank, request, top, output, evidence, cap, eos, audit):
 
 
 @torch.inference_mode()
-def generate(engine, prompts, drafts, policy, cap, eos, *, joint, audit=False):
+def generate(engine, prompts, drafts, policy, cap, eos, *, joint, audit=False, finished=None):
     """The controls use identical prefill, draft, host decisions and cache commits."""
     if (len(prompts) != 2 or len(drafts) != 2 or policy not in POLICIES
             or (policy == "serial" and any(d is not None for d in drafts))
             or (policy != "serial" and (drafts[0] is drafts[1] or any(d is None for d in drafts)))):
         raise ValueError("Supply two prompts and two independent draft states")
-    pair = [start(engine, i, prompt, drafts[i], cap, eos) for i, prompt in enumerate(prompts)]
+    pair = []
+    for i, prompt in enumerate(prompts):
+        request = start(engine, i, prompt, drafts[i], cap, eos)
+        pair.append(request)
+        if finished is not None and not request.active(cap, eos):
+            finished(i)
     calls = 0
     while active := [r for r in pair if r.active(cap, eos)]:
         items = [proposal(engine, r, policy, len(active)) for r in active]
@@ -141,6 +146,8 @@ def generate(engine, prompts, drafts, policy, cap, eos, *, joint, audit=False):
         for r, top, out, part in zip(active, tops, outputs, pieces, strict=True):
             end = begin+part.numel()
             advance(engine.banks[r.owner], r, top, out, evidence[begin:end], cap, eos, audit)
+            if finished is not None and not r.active(cap, eos):
+                finished(r.owner)
             begin = end
     if audit:
         for r in pair:
