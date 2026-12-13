@@ -32,6 +32,14 @@ MID_SPINE = {
     for suffix, t in (("", 1.), ("-t20", 2.))
 }
 
+# Compute the same grid at each depth. Only the number of selected nodes
+# and the corresponding verification graph change within a width comparison.
+WIDE_SPINE = {
+    f"graph-tree-best{n}-d{d}-flex-shared":
+        Setting("graph-tree-best31-flex-shared", d, n, 1.)
+    for d in (23, 31) for n in (47, 63)
+}
+
 
 def layout(pos, cursor, count, capacity, pattern):
     """Expose the prefix and only the current block, even after a short acceptance."""
@@ -46,6 +54,9 @@ def layout(pos, cursor, count, capacity, pattern):
 
 
 def pattern_for(key, policy, device):
+    if key == "dspine" and policy in WIDE_SPINE:
+        size = WIDE_SPINE[policy].depth + 1
+        return torch.ones((size, size), dtype=torch.bool, device=device).tril()
     if key == "dspine" and policy in MID_SPINE:
         return torch.ones((24, 24), dtype=torch.bool, device=device).tril()
     if key == "dspine" and policy in LONG_SPINE:
@@ -74,13 +85,15 @@ class GraphDraft(ParallelDraft):
     def __init__(self, weights, key, policy, target, capacity=1536):
         long = LONG_SPINE.get(policy) if key == "dspine" else None
         middle = MID_SPINE.get(policy) if key == "dspine" else None
-        scale = long or middle or SETTINGS.get((key, policy))
+        wide = WIDE_SPINE.get(policy) if key == "dspine" else None
+        scale = long or middle or wide or SETTINGS.get((key, policy))
         control = scale.control if scale is not None else policy
         if key in {"xpress", "dspine"}:
             model, self.refiner = weights
             if control.startswith("graph-tree-"):
                 mode = control.removeprefix("graph-").removesuffix("-shared")
-                self.refiner = Proposal(self.refiner, mode, depth=long.depth if long else None)
+                self.refiner = Proposal(self.refiner, mode, depth=long.depth if long else None,
+                                        nodes=wide.nodes if wide else None)
         else:
             model = weights
         if key == "dspark" and control in TREE_SHAPES:

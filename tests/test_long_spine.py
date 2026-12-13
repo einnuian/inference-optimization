@@ -5,12 +5,59 @@ import torch
 
 from test_temperature import Target, Toy, bridge
 from training.reuse.best import audit
-from training.reuse.graphdraft import LONG_SPINE, MID_SPINE, layout, pattern_for, prepare
+from training.reuse.graphdraft import LONG_SPINE, MID_SPINE, WIDE_SPINE, layout, pattern_for, prepare
 from training.reuse.ranking_probe import walk
 from training.reuse.tree import Proposal, audit_tree, follow
 
 
 class DepthGraphs(unittest.TestCase):
+    @torch.inference_mode()
+    def test_wider_search_preserves_the_grid_and_every_prior_path(self):
+        torch.manual_seed(377)
+        model = Toy().eval()
+        net = Target(model)
+        net.capacity = 160
+        net.all_pos = torch.arange(net.capacity)
+        tokens = torch.randint(0, 41, (1, 126))
+        for d, ref in [(23, "graph-tree-best31-d23-flex-shared"),
+                       (31, "graph-tree-best31-d31-first31-flex-shared")]:
+            modes = [ref] + [p for p, s in WIDE_SPINE.items() if s.depth == d]
+            self.assertEqual(len(modes), 3)
+            models = prepare((model, bridge(model)), "dspine", modes, net, capture=False)
+            begin = 0
+            for start in (42, 42+d+1, 42+d+2, 91):
+                state = net(tokens[:, begin:start])
+                last = None
+                for width, g in zip((31, 47, 63), models.values(), strict=True):
+                    self.assertEqual(g.width, d+1)
+                    if begin:
+                        g.collect(state, start-begin)
+                    else:
+                        g.begin(tokens, state, None, start)
+                    block, _ = g.propose(tokens[:, :start+1], start)
+                    cand, grid = g.refiner.last_grid
+                    tree = audit(g.refiner.tree, grid.log_softmax(-1))
+                    self.assertEqual(block.ids.shape, (1, width))
+                    self.assertTrue(torch.equal(block.ids, tree.tokens(cand)))
+                    if last:
+                        a, b, c = last
+                        self.assertTrue(torch.equal(a, cand))
+                        self.assertTrue(torch.equal(b, grid))
+                        self.assertTrue(torch.equal(c, block.ids[:, :c.size(1)]))
+                    last = cand, grid, block.ids
+                begin = start
+            for g in models.values():
+                g.collect(net(tokens[:, begin:begin+d+2]), d+2)
+                with self.assertRaisesRegex(ValueError, "context"):
+                    g.propose(tokens, begin+d+2)
+        with self.assertRaises(ValueError):
+            Proposal(bridge(model), "tree-best31-flex", depth=15, nodes=63)
+        with self.assertRaises(ValueError):
+            Proposal(bridge(model), "tree-best31-flex", nodes=64)
+        for p in WIDE_SPINE:
+            with self.assertRaises(ValueError):
+                pattern_for("dspark", p, "cpu")
+
     @torch.inference_mode()
     def test_twenty_three_positions_do_not_compute_the_extra_eight(self):
         torch.manual_seed(37)

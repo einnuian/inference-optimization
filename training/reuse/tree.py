@@ -183,10 +183,12 @@ class TreeQwen(StaticQwen):
 
 
 class Proposal:
-    def __init__(self, bridge, mode, *, depth=None):
+    def __init__(self, bridge, mode, *, depth=None, nodes=None):
+        if nodes is not None and (mode != "tree-best31-flex" or depth is not None or nodes not in (47, 63)):
+            raise ValueError("Wider trees use the full DSpine pass and a dedicated verifier graph")
         if depth is not None and (mode != "tree-best31-flex" or depth not in (15, 23, 31)):
             raise ValueError("Expected a 31-node DSpine tree with a supported depth")
-        self.depth = depth
+        self.depth, self.nodes = depth, nodes
         self.base = bridge
         self.write_layer = bridge.write_layer
         self.mode = mode
@@ -221,7 +223,7 @@ class Proposal:
                     raise ValueError("Depth controls need the entire 31-position proposal")
                 scores = scores[:self.depth]
             ranking = scores if self.divisor == 1. else scores.float()/self.divisor
-            self.tree = search_tree(ranking[None], rows)
+            self.tree = search_tree(ranking[None], self.nodes or rows)
         else:
             self.tree = pack(scores[None], rows=rows, **MODES[self.mode])
         if self.mode == "tree-repair":
