@@ -1156,3 +1156,28 @@ python3 -m training.reuse.slot_cpu "${args[@]}" --view checks
 
 3. In the totals, multiply each `active_k` count by its number of active requests. Sum the products to recover the number of individual checks. Sum the original counts to recover the number of Qwen calls. Each active request uses one row for its last confirmed token and one for each candidate.
 4. In the answers, compare each response with ordinary generation. A zero in `first_difference` means that all tokens matched. In the checks, compare individual and joint verification at the same prefixes. Each row records agreement on the hidden states, final scores, selected tokens and attention cache.
+
+### Compare one, two and four active requests on the same GPU
+
+1. In the pinned release directory, set `panel` to the arithmetic panel and `kernel` to the verified SGLang wheel directory. After the CPU test completes, run the controlled comparison. Use an A6000, L40 or L40S. The arithmetic panel allows 2,048 output tokens per question.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=01:15:00 training/reuse/native.sbatch --slots width 8 "$panel"
+```
+
+2. After the controlled timing and the native SGLang check succeed, run both native comparisons. Each allocation repeats the controls on the same card as ordinary SGLang and native DSpine. Both engines admit up to four requests. Each allocation runs the methods in both input orders, then reverses the method sequence within each order. The mixed prompts allow up to 128 generated tokens.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=02:25:00 training/reuse/native.sbatch --slots --mirrored dspine-width 8 "$panel" "$kernel"
+sbatch --output="$study/logs/%x-%j.log" --time=03:05:00 training/reuse/native.sbatch --slots --mirrored dspine-width 30 "$panel" "$kernel"
+```
+
+3. Before interpreting a timing, verify the GPU identity, numerical checks and warmup records. The verifier captures 71 layouts for four attention caches. Each layout specifies the active caches, their widths and whether the candidates form a tree. The run checks all 2,592 output rows against isolated calls. A separate check covers 260 decisions on the five CPU layouts using the GPU warmup prompts and prefix lengths. The run requires identical intermediate states, scores, decisions and cache writes.
+4. With the private results and frozen data mounted, export the arithmetic or mixed comparisons. Supply an unused output directory. The exporter reads the raw answers and reconstructs the work, grades, elapsed times and reported tables.
+
+```bash
+python3 -m training.reuse.stream_export --folder "$allocation" --root "$root" --study "$panel" --tokenizer "$tokenizer" --out "$new_dir"
+```
+
+5. In `comparisons.csv`, compare each method with ordinary generation and the released DSpine chain. In the mirrored measurements, also check both native engines. The `exact_output_speedup` field requires identical tokens. Each throughput ratio uses the actual output lengths. Each arithmetic cost includes the duration of every attempt. The mixed panel has no answer grades.
+6. In `allocations.csv`, compare `four15` with `two15` to vary the number of active requests at a fixed width. Compare `two15` with `two31` to vary the width at fixed concurrency. Compare `four_expand` with `four15` to isolate the use of spare rows. These methods all rank 63 candidates before retaining a prefix. Each response time starts when the full queue arrives. The controlled comparisons use the instant the host sees the last token. Transformers reports a batch return and SGLang reports a queue return.

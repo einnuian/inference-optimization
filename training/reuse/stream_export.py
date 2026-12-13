@@ -36,6 +36,30 @@ def changes(records, count):
                            pairs_finish=a["finishes"][j], refill_finish=b["finishes"][j])
 
 
+# These pairs distinguish occupancy from width and the final use of spare rows.
+CONTRASTS = (("chain4", "serial4"), ("tree4", "chain4"), ("two31", "one63"),
+             ("two15", "two31"), ("four15", "two15"), ("four15", "two31"),
+             ("four15", "tree4"), ("four_expand", "four15"), ("four_expand", "two31"))
+
+
+def allocations(records, count):
+    """Compare controlled methods at a common host endpoint for each answer."""
+    for method, reference in CONTRASTS:
+        for (rep, direction), a in records["slots/"+method].items():
+            b = records["slots/"+reference][rep, direction]
+            for j, i in enumerate(indices(count, direction)):
+                first, second = a["details"], b["details"]
+                p, r = first["steps"][j], second["steps"][j]
+                yield dict(method=method, reference=reference, repeat=rep, direction=direction,
+                           arrival=j+1, case=i+1,
+                           same_output=int(a["ids"][j] == b["ids"][j]),
+                           same_decisions=int(p == r),
+                           start=first["starts"][j][1], reference_start=second["starts"][j][1],
+                           checks=len(p), reference_checks=len(r),
+                           rows=sum(x[0]+1 for x in p), reference_rows=sum(x[0]+1 for x in r),
+                           finish=a["finishes"][j], reference_finish=b["finishes"][j])
+
+
 def recheck(folder, data, grading):
     receipt = read(folder/"scored.json")
     records, runs = collect(folder, data)
@@ -47,7 +71,10 @@ def recheck(folder, data, grading):
         if sha_file(path) != receipt["scores"][name] or path.read_text() != export(rows):
             raise ValueError(f"Recomputed table or checksum differs for {name}")
         output[name] = export(rows)
-    output["admission.csv"] = export(list(changes(records, data["count"])))
+    if data["active_limit"] == 4:
+        output["allocations.csv"] = export(list(allocations(records, data["count"])))
+    else:
+        output["admission.csv"] = export(list(changes(records, data["count"])))
     return output
 
 
