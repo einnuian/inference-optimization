@@ -1,0 +1,87 @@
+"""Retrieve the continuation of an earlier matching prefix from committed Qwen states."""
+from __future__ import annotations
+
+import torch
+from torch import nn
+
+from .compact import Compact, Config, linear, rms
+
+RULES = ("aligned", "same-row")
+
+
+def weights(scores, valid, rule):
+    """Return attention weights in value order.
+
+    For slot j, a historical prefix at p supplies the state at p+j+1.
+    The control uses the state at p+j+1 for both the key and the value.
+    Each slot gets the same eligible value rows under both rules.
+    """
+    batch, slots, window = scores.shape
+    if rule not in RULES or valid.shape != (batch, window):
+        raise ValueError("Invalid alignment or prefix mask")
+    rows = torch.arange(window, device=scores.device)[None, :]
+    prev = rows - 1 - torch.arange(slots, device=scores.device)[:, None]
+    position = prev.clamp_min(0).expand(batch, -1, -1)
+    allowed = (prev >= 0) & valid[:, None, :] & valid[:, None, :].expand_as(scores).gather(2, position)
+    if rule == "aligned":
+        scores = scores.gather(2, position)
+    # A short history can leave a slot with no eligible values. Give it zero mass.
+    z = scores.float().masked_fill(~allowed, torch.finfo(torch.float32).min)
+    return z.softmax(-1).masked_fill(~allowed, 0).to(scores.dtype)
+
+
+class Continuation(Compact):
+    """Learn when to add a weighted sum of older Qwen features to each slot."""
+
+    def __init__(self, rule, c=Config()):
+        super().__init__(c)
+        if rule not in RULES:
+            raise ValueError(rule)
+        self.rule = rule
+        self.query = linear(c.width, c.rank)
+        self.key = linear(c.width, c.rank)
+        self.gate = linear(c.width, 1)
+        nn.init.zeros_(self.gate.weight)
+
+    def memory(self, features):
+        # Keep the same row index convention in training, graph replay and selection.
+        return torch.cat([super().memory(features), rms(features[-1])], -1)
+
+    def forward(self, memory, anchors, embeddings):
+        compressed, late = memory.split([self.c.width, self.c.target], -1)
+        x, bank, valid, indexes = self.mix(compressed, anchors, embeddings)
+        q = rms(self.query(x))
+        k = rms(self.key(rms(bank)))
+        scores = q @ k.transpose(1, 2) * (self.c.rank ** -0.5)
+        attn = weights(scores, valid, self.rule)
+        values = late[indexes.clamp_min(0)].masked_fill(~valid[..., None], 0)
+        retrieved = attn @ values
+        return self.final(self.project(x) + self.gate(x).tanh() * retrieved)
+
+
+def validate(args):
+    limits = {"cpu": 256, "A6000": 2304, "L40": 2304, "L40S": 2304}
+    if (args.continuation not in RULES or args.mode != "prefix" or args.sampler != "matched"
+            or args.anchors != 64 or args.chunk != 64 or not args.features
+            or args.limit != limits.get(args.gpu) or getattr(args, "turns_per_update", 8) != 8
+            or any(getattr(args, key, None) is not None for key in
+                   ("capacity", "capacity_replay", "revisit", "pause_after"))
+            or getattr(args, "dspark_recipe", False)):
+        raise ValueError("Continuation requires the original matched 64-start prefix schedule")
+
+
+def restore(spec, progress):
+    from .revisit import ORIGINAL
+    from .selection import FEATURES
+    from .spacing import verify_exposure
+    if (spec["mode"] != "prefix" or spec["order"] != ORIGINAL or spec["anchors"] != 64
+            or spec["seed"] != 42 or spec["batch"] != 8 or spec["chunk"] != 64
+            or spec["steps"] != 2304 or spec["selection"] != FEATURES or spec["sampler"] != "matched"
+            or (spec["gpu"], spec["limit"]) not in (("cpu", 256), ("A6000|l40|l40s", 2304))
+            or {"intervention", "capacity", "revisit", "update_by", "transfer"} & spec.keys()):
+        raise ValueError("Changed the matched continuation experiment")
+    if progress is not None:
+        verify_exposure(progress)
+        if progress["step"] != spec["limit"]:
+            raise ValueError("Expected the fixed training exposure")
+    return Continuation(spec["continuation"])

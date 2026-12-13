@@ -21,14 +21,25 @@ mode=${1:?Pass prefix, overlap or detached}
 anchors=${2:?Pass the sampling cap}
 features=${3:?Pass the validation folder}
 sampler=${4:-matched}
+if (( $# > 5 )); then exit 2; fi
+extra=()
+suffix=""
+if [[ -n ${5:-} ]]; then
+    case "$mode-$anchors-$sampler-$5" in
+        prefix-64-matched-aligned|prefix-64-matched-same-row) ;;
+        *) echo "Unknown continuation control" >&2; exit 2 ;;
+    esac
+    extra=(--continuation "$5")
+    suffix="-$5"
+fi
 case "$mode-$anchors-$sampler" in
     prefix-64-matched|prefix-64-spread|prefix-512-matched|overlap-64-matched|overlap-512-matched|overlap-512-assistant|detached-64-matched|detached-512-matched) ;;
     *) echo "Unknown early training comparison" >&2; exit 2 ;;
 esac
-out="$root/research-reuse-dec12/pilot/$REUSE_COMMIT/$mode-$sampler-$anchors"
+out="$root/research-reuse-dec12/pilot/$REUSE_COMMIT/$mode-$sampler-$anchors$suffix"
 sha256sum --check --quiet release.sha256
 echo "CPU development only. Source $REUSE_COMMIT on $(hostname)"
 lscpu | grep -E '^(Model name|CPU.s.|NUMA node.s.)' | head -5
-PYTHONPATH=.:tests "$python" -B -m unittest test_compact test_overlap test_overlap_selection test_early_training test_spacing
+PYTHONPATH=.:tests "$python" -B -m unittest test_compact test_overlap test_overlap_selection test_early_training test_spacing test_continuation
 exec "$python" -B -u -m training.reuse.train --root "$root" --gpu cpu --out "$out" \
-    --mode "$mode" --anchors "$anchors" --sampler "$sampler" --features "$features" --limit 256
+    --mode "$mode" --anchors "$anchors" --sampler "$sampler" --features "$features" --limit 256 "${extra[@]}"

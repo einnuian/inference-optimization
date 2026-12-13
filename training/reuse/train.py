@@ -140,9 +140,14 @@ def train(args, target, train, valid, identity, *, intervention=None):
     depth = getattr(args, "capacity", None)
     wide_prefix = args.mode == "prefix" and not pilot and args.anchors == 512
     spaced = getattr(args, "sampler", None) == "spread"
-    rollout = pilot or overlap or depth is not None or wide_prefix or spaced
+    continuation = getattr(args, "continuation", None)
+    rollout = pilot or overlap or depth is not None or wide_prefix or spaced or bool(continuation)
     device = "cpu" if pilot else "cuda"
-    model = OverlapDraft() if overlap else Compact()
+    if continuation:
+        from .continuation import Continuation
+        model = Continuation(continuation)
+    else:
+        model = OverlapDraft() if overlap else Compact()
     if depth is not None:
         from .capacity import deepen
         deepen(model)
@@ -172,6 +177,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
         order = visits.order
         milestones.update(p*TURNS//BATCH for p in range(1, PASSES+1))
     sig = dict(recipe(args.mode, args.gpu, order), limit=args.limit)
+    if continuation:
+        sig["continuation"] = continuation
     if depth is not None:
         sig.update(model=asdict(model.c), capacity=depth)
     if visits:
@@ -280,6 +287,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
                         anchors += len(cuts)
                     else:
                         cuts = sample_cuts(len(row["completion_ids"]), cap, SEED, cursor)
+                        if continuation:
+                            anchors += len(cuts)
                     with torch.autocast(device, dtype=torch.bfloat16):
                         loss, summary = distill(model, target, row, cuts, args.mode)
                     (loss / batch).backward()
@@ -298,7 +307,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
             else:
                 v[:2] /= batch
                 metrics = describe(v)
-                if wide_prefix or spaced:
+                if wide_prefix or spaced or continuation:
                     metrics["anchors"] = anchors
                     progress["anchors"] = progress.get("anchors", 0) + anchors
             if not math.isfinite(metrics["loss"]):
@@ -315,7 +324,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
             append(log, record)
             if transfer or step < 2 or ((step+1)*scale) % 32 == 0:
                 print("UPDATE", record, flush=True)
-    if spaced:
+    if spaced or continuation:
         from .spacing import verify_exposure
         verify_exposure(progress)
     if wide_prefix:
@@ -372,6 +381,9 @@ def check_prefix_counts(progress):
 
 
 def validate_recipe(args):
+    if getattr(args, "continuation", None) is not None:
+        from .continuation import validate
+        return validate(args)
     if getattr(args, "sampler", None) == "spread":
         if (args.mode != "prefix" or args.anchors != ANCHORS or args.chunk != 64 or not args.features
                 or args.gpu not in ("cpu", "A6000", "L40", "L40S")
@@ -428,6 +440,7 @@ def entry():
     parser.add_argument("--gpu", choices=("A6000", "L40", "L40S", "cpu"), required=True)
     parser.add_argument("--mode", choices=("prefix", "uniform", "overlap", "detached", "capacity"), required=True)
     parser.add_argument("--capacity-replay", type=Path)
+    parser.add_argument("--continuation", choices=("aligned", "same-row"))
     parser.add_argument("--anchors", type=int, choices=(64, 128, 256, 512), default=64)
     parser.add_argument("--chunk", type=int, choices=(16, 32, 64), default=64)
     parser.add_argument("--sampler", choices=("matched", "assistant", "spread"), default="matched")

@@ -163,7 +163,12 @@ def read_compact(path, *, receipt=None):
             spec["teacher"] != TARGET or spec["mode"] not in {"prefix", "uniform", "overlap", "detached"}):
         raise ValueError("Incompatible compact model")
     name = spec["mode"]
-    if spec.get("sampler") == "spread":
+    if "continuation" in spec:
+        from .continuation import restore
+        progress = receipt["progress"] if receipt is not None else payload.get("progress")
+        model = restore(spec, progress)
+        name = "prefix-" + model.rule + "-64"
+    elif spec.get("sampler") == "spread":
         from .revisit import ORIGINAL
         from .spacing import verify_exposure
         if (name != "prefix" or spec["order"] != ORIGINAL or spec["anchors"] != 64
@@ -235,6 +240,8 @@ def read_compact(path, *, receipt=None):
             raise ValueError("Require final validated weights for an optimizer checkpoint")
     else:
         step = payload["best"]["step"]
+    if "continuation" in spec and step != spec["limit"]:
+        raise ValueError("Compare continuation models at the same fixed update")
     if "transfer" in spec or spec.get("update_by") == "deepspec":
         from . import dspark_updates
         dspark_updates.verify(spec, step)
