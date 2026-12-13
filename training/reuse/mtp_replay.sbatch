@@ -18,4 +18,10 @@ export REUSE_COMMIT=${REUSE_COMMIT:-$(basename "$PWD")}
 out="$root/research-reuse-dec12/offline/$REUSE_COMMIT/$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
 sha256sum --check --quiet release.sha256
 "$python" -B -m unittest discover -s tests -p 'test_mtp_*.py'
-exec "$python" -B -u -m training.reuse.mtp_replay --root "$root" --out "$out" "$@"
+module=training.reuse.mtp_replay
+if [[ ${1:-} == --copy ]]; then
+    shift
+    "$python" -B -m unittest discover -s tests -p 'test_copy_tree.py'
+    module=training.reuse.copy_replay
+fi
+exec "$python" -B -u -m "$module" --root "$root" --out "$out" "$@"

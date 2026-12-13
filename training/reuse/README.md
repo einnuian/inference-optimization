@@ -377,6 +377,24 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --ranki
 
 The table reports total consecutive matches and the mean change per window. The 95% intervals use 10,000 paired draws of the 256 groups. A seven-token window can contribute at most seven matches. The score excludes Qwen's correction. It measures progress on fixed prefixes. Timing full answers also captures how each choice changes the next prefix.
 
+### Test whether earlier text can improve our trained drafter
+
+Compact is the drafter we train from scratch. A lookup finds an earlier occurrence of the text at the end of the current prefix. The test inserts up to four tokens that followed that occurrence. The tree keeps 15 or 31 distinct candidate positions. When a copied path adds a position, the lowest-ranked remaining position leaves the tree.
+
+1. Set `baseline` to the output directory of the preceding ranking comparison for the Compact checkpoint at step 2,304. Use the same weights, features and replay.
+2. From the verified release directory, run the paired comparison.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --copy \
+    --features "$panel" --replay "$replay" --compact "$weights" --baseline "$baseline"
+```
+
+3. In `copy.csv`, compare each method with `original` at the same width. The code checks the original tree against the earlier scores. The columns `gained` and `lost` count windows where copying changes the length of the matching prefix. The column `replaced` counts positions that leave the tree.
+
+The `next` rule copies one successor. The `suffix` rule copies up to four successors. Each uses the longest match of up to eight tokens and breaks ties by recency. The `unigram` control uses only the last token. The `phrase` rule requires at least two matching tokens. The `branch` rule also checks the first four ranked branches for a longer match. Each lookup draws its continuation from committed history. The scoring code uses the reference answer after the tree is complete.
+
+The `rare` rows describe windows whose first reference token appeared at most 32 times at sampled training starts. All intervals describe this development sample. A timing comparison also needs to include the lookup and the work of preparing the tree.
+
 ## Training coverage and spacing
 
 Training starts identify the places in an answer where the drafter learns to predict the next seven tokens. When two starts lie close together, their training windows can share labels. We measure how often each answer token receives supervision.
