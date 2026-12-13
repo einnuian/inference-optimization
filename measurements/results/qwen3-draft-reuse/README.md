@@ -360,11 +360,19 @@ The gate training and replay use revision `630302e`. The SHA-256 of the paired c
 | Preceding token | 166 | 262 | **288** |
 | Current context | **169** | **266** | 284 |
 
-The context gate gains 17 matches on the chain and nine at 15 candidates. It loses two at 31 candidates. The difference between the gates also changes direction. The context version leads by three on the chain and trails by four at 31 candidates. The replay establishes how the point estimates change with width. The stored intervals compare policies within a checkpoint. A paired interval between different models would require their individual tree outcomes.
+The context gate gains 17 matches on the chain and nine at 15 candidates. It loses two at 31 candidates. The difference between the gates also changes direction. The context version leads by three on the chain and trails by four at 31 candidates. The first replay compares search policies within each checkpoint. Job 14393009 pairs the individual windows across all three models.
 
 With the original model, increasing the number of candidates from 15 to 31 adds 29 matches. The mean gain per window is 0.113, with a paired 95% interval from 0.074 to 0.156. The same change adds 26 matches with the token gate and 18 with the context gate. These differences give us a reason to test both search widths during development. The comparison measures fixed histories and leaves the cost of live generation open.
 
 The jobs used revision `6497a90` and 10,000 paired resamples with seed 20261212. The combined CSV has SHA-256 `0c52118e8454901c7150a477aabe51b65d12a73571a46f5468b8b42bdb815c97`.
+
+### Which gains does the original tree already cover?
+
+[Job 14393009](compact-gate-pairs-14393009.csv) compared all three models on the [same windows](compact-gate-windows-14393009.csv) on ins013. The context gate gains 0.066 matches per window over original Compact on the chain. At width 31 the difference is −0.008, with a paired 95% interval from −0.063 to 0.047. Switching from the chain to the tree reduces the estimated advantage by 0.074 matches per window. The interval for the change runs from −0.137 to −0.012. The change in the advantage and the advantage at width 31 answer separate questions. The data leave both gains and losses at width 31 plausible.
+
+The context gate improves the chain on 15 windows, adding 23 matches. The original tree reaches the entire improved chain length on 12 of those windows. It covers 17 of the 23 additional positions. On those same 15 windows, the context tree still gains nine matches over the original tree. Across the 236 tied chains it loses nine. Across the five worse chains it loses two. These differences account for the net loss of two at width 31.
+
+This exploratory analysis uses revision `d517911` and 10,000 paired resamples of the same 256 development groups with seed 20261213. The intervals hold the three checkpoints at initialization 42 fixed. The comparison file has SHA-256 `0c8ff553f14db00cfba3002792473c1796868d8dea2d1a1693913835345314d0`. The window file has SHA-256 `6e8268d155c787cff714f9501fcc9b6749dbde231376d4556832d58b7e6b21a8`.
 
 ## First reuse experiment
 
