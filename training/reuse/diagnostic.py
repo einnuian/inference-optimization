@@ -127,7 +127,7 @@ def compact_score(model, target, frame, teacher, *, trace_ranks=False):
     memory = model.memory(frame["memory"])
     first = frame["previous"][:1]
     hidden = model(memory, first.new_tensor([len(memory)]), wrapper.embed(first))
-    base = wrapper.head(hidden)
+    base = wrapper.logits(hidden)
     block = Block(decode_head(wrapper, base, first), base)
     result = score(wrapper.markov_head, block, frame, teacher)
     if trace_ranks:

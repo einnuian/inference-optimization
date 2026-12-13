@@ -25,7 +25,7 @@ class CapturedCompact(CompactDraft):
     def forward(self):
         memory = self.model.memory(self.views)
         y = self.model(memory, self.length, self.embed(self.anchor))
-        base = self.head(y)
+        base = self.logits(y)
         if self.refiner is None:
             return decode_head(self, base, self.anchor)
         return self.refiner.select(self.markov_head, base, self.anchor)

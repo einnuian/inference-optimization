@@ -17,6 +17,7 @@ from pathlib import Path
 import torch
 
 from .length_routes import checked, table
+from .decode import slot_bias
 
 ORIGINAL = "fecacbf724663105e7db01b26157b8516c73f471485a92a092c0ee4b06e41424"
 PAIRED = "291866d194d870a60f4e905f10af19282d9680c4321c7868b7502fe59e1b2bc5"
@@ -65,7 +66,7 @@ def rank_path(head, block, previous, greedy):
     for j, token in enumerate(greedy):
         row = block.base[:, j]
         if head is not None:
-            row = row + head.compute_step_bias(last, None)
+            row = row + slot_bias(head, last, j)
         scores = row[0]
         if not 0 <= token < len(scores) or not torch.isfinite(scores).all():
             raise ValueError("Invalid label or nonfinite scores")

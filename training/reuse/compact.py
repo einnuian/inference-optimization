@@ -103,6 +103,9 @@ class Compact(nn.Module):
     def correction(self, preceding):
         return self.bias_out(rms(self.bias_in(rms(preceding))))
 
+    def correction_for(self, preceding, prediction):
+        return self.correction(preceding)
+
 
 class Transition:
     markov_head_type = "vanilla"
@@ -120,6 +123,14 @@ class CompactDraft:
         self.embed = target.get_input_embeddings()
         self.head = target.get_output_embeddings()
         self.markov_head = Transition(model, self.embed)
+        if hasattr(model, "transition") and policy != "fresh" and not policy.startswith("graph-"):
+            raise ValueError("A gated block requires fresh predictions at each start")
+
+    def logits(self, prediction):
+        """Project one block and bind its transitions to the current draft runner."""
+        if hasattr(self.model, "transition"):
+            self.markov_head = self.model.transition(self.embed, prediction)
+        return self.head(prediction)
 
     def begin(self, tokens, output, positions, prefix_size):
         self.pending, self.raw, self.committed = None, None, 0
@@ -151,7 +162,7 @@ class CompactDraft:
         memory = self.model.memory(self.raw)
         anchor = tokens[:, start]
         hidden = self.model(memory, anchor.new_full((1,), len(memory)), self.embed(anchor))
-        base = self.head(hidden)
+        base = self.logits(hidden)
         return Block(decode_head(self, base, anchor), base), False
 
     def update(self, output, block, proposal, target_ids, n, committed):

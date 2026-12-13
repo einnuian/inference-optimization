@@ -325,6 +325,22 @@ For example, if the anchor is 40, a key at 35 can point to states 36 through 39 
 
 The comparison between both retrieval models isolates the shift in key position. Comparing each with the original Compact also includes the cost of the extra parameters. A deployment comparison requires timing the retrieval, drafting and Qwen verification together on the same GPU.
 
+## Condition the predecessor correction on the current context
+
+Compact predicts seven positions in parallel. At each position, it adds a score for the preceding token. For example, after the word “bank” the base prediction can already depend on a river or a loan. The original correction for “bank” stays the same in both contexts. We test whether the correction itself should also respond to the surrounding text.
+
+The new drafter multiplies the 128 numbers representing the previous token by a learned scale. The context model derives the scale from each predicted state. Its control derives the scale from the preceding token embedding. Both models use the same base architecture and the same size of correction.
+
+Let $e_p$ denote the frozen embedding of predecessor $p$, $h_i$ the predicted hidden state at position $i$, and $N$ root mean square normalization. We add the following vector of vocabulary scores to the base prediction.
+
+$$
+V\left[N(U N(e_p))\odot\left(1+\tanh(W N(s))\right)\right].
+$$
+
+Here $s=h_i$ for the context model and $s=e_p$ for the token control. The symbol $\odot$ means elementwise multiplication. Both models initialize $W$ to zero. Their initial predictions then match the original model. Each adds 524,288 trainable parameters to the original 68,254,720. The context model computes one scale per position and shares it across branches. Each branch still supplies its own preceding token.
+
+During training, the drafter receives the recorded predecessor for each transition. During generation, it receives its own preceding prediction or the current anchor. The tree calculation evaluates multiple predecessors at once. The context model always computes its scales from the drafter's own predicted states. The evaluation code consults the reference continuation after proposing the block.
+
 ## Training coverage and spacing
 
 Training starts identify the places in an answer where the drafter learns to predict the next seven tokens. When two starts lie close together, their training windows can share labels. We measure how often each answer token receives supervision.

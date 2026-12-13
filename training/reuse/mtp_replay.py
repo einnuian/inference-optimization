@@ -80,7 +80,7 @@ def run(model, target, folder, labels, name):
         history = model.memory(frame["memory"])
         x = frame["previous"][:1]
         z = model(history, x.new_tensor([len(history)]), wrapper.embed(x))
-        base = wrapper.head(z)
+        base = wrapper.logits(z)
         chain = decode_head(wrapper, base, x)[0].tolist()
         hits = evaluate(wrapper.markov_head, base, x, frame["greedy"], chain)
         r = label_row["models"][name]
