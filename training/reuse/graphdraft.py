@@ -147,8 +147,9 @@ class GraphDraft(ParallelDraft):
         for i, layer in enumerate(self.model.layers):
             self.projection(layer.self_attn, memory, self.pos[:n], cos, sin, i)
 
-    def forward(self):
-        m, width = self.model, self.width
+    def hidden(self):
+        """Compute private draft states before the output projection."""
+        m, width, stash = self.model, self.width, None
         where, visible = layout(self.pos, self.previous, self.count, self.capacity, self.pattern)
         cos, sin = (p.index_select(2, where) for p in self.rope)
         memory = m.hidden_norm(m.fc(self.features))
@@ -165,7 +166,11 @@ class GraphDraft(ParallelDraft):
             x = x + layer.mlp(layer.post_attention_layernorm(x))
             if self.key == "dspine":
                 x, stash = self.refiner.write_layer(x, self.noise, i)
-        h = m.norm(x)
+        return m.norm(x), stash
+
+    def forward(self):
+        m = self.model
+        h, stash = self.hidden()
         if self.short is not None:
             if self.key == "dspark":
                 tree = self.refiner if self.policy in TREE_SHAPES else None
@@ -215,7 +220,8 @@ class GraphDraft(ParallelDraft):
             self.prime(self.slices[0][:, :self.cursor])
             self.slices[0] = self.slices[0][:, self.cursor:]
 
-    def propose(self, tokens, start):
+    def stage(self, tokens, start):
+        """Load the new prefix and anchor without advancing the draft cursor."""
         current, = self.slices
         n = current.size(1)
         if not 1 <= n <= self.window or start != self.cursor+n or start+self.width > self.capacity:
@@ -229,6 +235,9 @@ class GraphDraft(ParallelDraft):
             self.short.prefix(tokens, start)
         if self.key == "xpress":
             self.before.copy_(tokens[:, start-1])
+
+    def propose(self, tokens, start):
+        self.stage(tokens, start)
         if self.graph is None:
             ids = self.forward()
         else:
