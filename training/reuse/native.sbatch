@@ -22,6 +22,9 @@ if [[ ${1:-} == --pairs ]]; then
 elif [[ ${1:-} == --queue ]]; then
     program=stream_panel
     shift
+elif [[ ${1:-} == --slots ]]; then
+    program=slot_panel
+    shift
 fi
 mode=()
 if [[ ${1:-} == --mirrored ]]; then
@@ -44,7 +47,7 @@ if [[ $program == paired_panel ]]; then
         width:0:8|width:0:24|dspine-width:1:8|dspine-width:1:24) ;;
         *) exit 2 ;;
     esac
-elif [[ $program == stream_panel ]]; then
+elif [[ $program == stream_panel || $program == slot_panel ]]; then
     case "$profile:${#mode[@]}:$count" in
         width:0:8|width:0:30|dspine-width:1:8|dspine-width:1:30) ;;
         *) exit 2 ;;
@@ -104,6 +107,9 @@ if [[ $program == paired_panel ]]; then
 elif [[ $program == stream_panel ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_stream_decode test_stream_probe test_stream_benchmark \
         test_stream_score test_paired_panel test_paired_qwen test_paired_parity test_paired_native
+elif [[ $program == slot_panel ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_slot_benchmark test_slot_score test_slot_graph \
+        test_slot_parity test_slot_decode test_paired_panel test_paired_qwen test_paired_native
 fi
 cmd=(-B -u -m "training.reuse.$program")
 prepare=("${args[@]}" --count "$count" --profile "$profile")

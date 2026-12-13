@@ -10,7 +10,8 @@ from .native_panel import schedule
 from .paired_benchmark import PROFILES, controlled, panel
 
 
-def main(*, queue=False):
+def main(*, queue=False, slots=False):
+    queue = queue or slots
     if queue:
         from .stream_benchmark import controlled as benchmark, panel as freeze
     else:
@@ -28,7 +29,8 @@ def main(*, queue=False):
     parser.add_argument("--phase", type=int, choices=(0, 1))
     args = parser.parse_args()
     if args.action == "prepare":
-        data = freeze(args.root, args.study, args.count, args.profile, args.mirrored)
+        options = {"limit": 4} if slots else {}
+        data = freeze(args.root, args.study, args.count, args.profile, args.mirrored, **options)
         args.out.mkdir(parents=True, exist_ok=False)
         write_json(args.out/"requests.json", data)
         with (args.out/"schedule.tsv").open("x") as stream:

@@ -37,6 +37,22 @@ class PairDriver(unittest.TestCase):
             self.assertEqual((data["active_limit"], data["orders"]), (2, ["forward", "reverse"]))
             self.assertEqual((folder/"schedule.tsv").read_text().splitlines(), ["controlled\t-"])
 
+    def test_four_active_requests_and_two_engine_orders(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)/"output"
+            args = ["slot_panel", "prepare", "--gpu", "L40S", "--root", tmp, "--study", tmp,
+                    "--out", str(folder), "--profile", "dspine-width", "--mirrored", "--count", "30"]
+            with patch("sys.argv", args), patch("training.reuse.stream_benchmark.requests",
+                                                return_value={"profile": "dspine-width"}):
+                main(slots=True)
+            data = read(folder/"requests.json")
+            self.assertEqual(data["active_limit"], 4)
+            self.assertEqual(len(data["controls"]), 9)
+            self.assertIn("slots/four_expand", data["controls"])
+            self.assertEqual((folder/"schedule.tsv").read_text().splitlines(),
+                             ["sglang/target\t0", "sglang/dspine\t0", "controlled\t-",
+                              "sglang/dspine\t1", "sglang/target\t1"])
+
     def test_shell_argument_filter_before_device_access(self):
         script = ROOT/"training/reuse/native.sbatch"
         subprocess.run(["bash", "-n", script], check=True)
@@ -47,6 +63,13 @@ class PairDriver(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             Path(tmp, "sha256").write_text("pending")
             for prefix, allowed in ((["--pairs", "width", "8", tmp], True),
+                    (["--slots", "width", "8", tmp], True),
+                    (["--slots", "--mirrored", "dspine-width", "8", tmp, tmp], True),
+                    (["--slots", "--mirrored", "dspine-width", "30", tmp, tmp], True),
+                    (["--slots", "width", "24", tmp], False),
+                    (["--slots", "--mirrored", "width", "8", tmp], False),
+                    (["--slots", "dspine-width", "8", tmp, tmp], False),
+                    (["--slots", "dspark", "30", tmp], False),
                     (["--queue", "width", "8", tmp], True),
                     (["--queue", "width", "30", tmp], True),
                     (["--queue", "--mirrored", "dspine-width", "8", tmp, tmp], True),
@@ -62,5 +85,6 @@ class PairDriver(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, allowed)
                 if allowed:
-                    name = {"--pairs": "paired_panel", "--queue": "stream_panel"}.get(prefix[0], "native_panel")
+                    name = {"--pairs": "paired_panel", "--queue": "stream_panel",
+                            "--slots": "slot_panel"}.get(prefix[0], "native_panel")
                     self.assertEqual(result.stdout.strip(), name)
