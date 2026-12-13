@@ -497,6 +497,20 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored 
 3. Inspect `requests.json` for the original panel labels and compare input digests across runs. The scorer pairs each local row with its original question and answer key. Each repeat uses the full time of every attempt, including unsuccessful answers. Pair the repeats when resampling questions within a quartile.
 4. Report the seconds per correct answer, correct count, end-of-sequence count, token agreement and time per 1,000 tokens for each method. Keep allocations separate. The 24 questions test transfer beyond the pilot on the same GSM8K development split.
 
+### Reproduce the public measurements for scored answers
+
+1. Set `folder` to the directory containing `scored.json` and `panel` to the frozen GSM8K selection. With the matching Qwen tokenizer, rerun the scorer and export the paired results.
+
+```bash
+python3 -m training.reuse.export_attempts --root "$HPML_TRAIN_ROOT" \
+    --study "$panel" --folder "$folder" --out attempts.csv
+```
+
+2. Verify that each method has two rows per question. The export numbers questions from one in the original frozen order. The first eight rows of the selection serve as the initial screen. The other 24 have question numbers 9 through 32. The `reference` column identifies the serial decoder for each method. The `exact` column records whether all output tokens match that reference in the same repeat.
+3. Sum the duration of every attempt before dividing by the number of correct attempts. Check the stopping and grading fields for every method. For the branch comparison, keep the verifier fixed. For the cache comparison, keep the proposal rule fixed.
+
+The exporter reconstructs the reported totals and paired intervals from the original timings and generated token IDs. It checks the stored file digests and stops on any discrepancy. The CSV contains timing and grade data. The input and output tokens remain in the private records.
+
 ### Prepare the engines
 
 1. Follow the [release instructions](#run-and-verify) and set `panel` to the directory containing the frozen GSM8K `panel.json`. Keep the verified model snapshots, peer sources and runtime directories in place. Use the existing [vLLM environment](../../baselines/hspec-setup.md) for DSpark and the [CUDA 12.9 image](../../baselines/sglang-setup.md) for DSpine.
