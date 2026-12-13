@@ -25,6 +25,9 @@ if [[ ${1:-} == --with-trees ]]; then
     shift 3
     [[ ${1:-} == --compact && $# -ge 2 ]] || exit 2
     PYTHONPATH=.:tests "$python" -B -m unittest test_tree_comparison test_initialization
+    if [[ $panel == shortlist ]]; then
+        PYTHONPATH=.:tests "$python" -B -m unittest test_shortlist_replay
+    fi
     "$python" -B -u -m training.reuse.diagnostic --root "$root" --out "$out" \
         --trace-ranks --replay "$features" "$@"
     exec "$python" -B -u -m training.reuse.tree_comparison --root "$root" --out "$out/tree" \

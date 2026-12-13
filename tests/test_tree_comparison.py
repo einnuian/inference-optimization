@@ -23,6 +23,24 @@ class TestTreeComparison(TestCase):
         self.assertEqual(checkpoints("coverage")["original", 44], "prefix-matched-64-init44-256")
         self.assertEqual(checkpoints("coverage")["dense", 42], "prefix-matched-512-256")
 
+    def test_training_vocabulary_pairs_at_fixed_update(self):
+        panel = "shortlist"
+        names = checkpoints(panel)
+        self.assertEqual(set(names.values()), {
+            "prefix-shortlist-original-256", "prefix-shortlist-repeat-256",
+            "prefix-shortlist-new-256", "prefix-256", "prefix-matched-512-256", "prefix-2304"})
+        data = example(panel)
+        for _, _, case in data:
+            case[names["new", 42]]["chain"] += 1
+            case[names["repeat", 42]]["tree31"] += 1
+        records = compare(data, panel, 500)
+        self.assertEqual(len(records), 90)
+        self.assertEqual(choose(records, "new", "repeat", 42, "chain")["difference"], 1.)
+        self.assertEqual(choose(records, "new", "repeat", 42, "tree31")["difference"], -1.)
+        self.assertEqual(choose(records, "new", "repeat", 42, "tree31-chain")["difference"], -2.)
+        self.assertEqual(choose(records, "earlier-64",
+                                "original", 42, "chain")["difference"], 0.)
+
     def test_density_pairing_removes_a_shared_change_in_coverage(self):
         panel = "density"
         names = checkpoints(panel)

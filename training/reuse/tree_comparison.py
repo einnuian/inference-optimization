@@ -17,7 +17,16 @@ from .readout import frames
 from .retrieval_probe import score
 
 HISTORY = ("original", "adapter", "same-row")
+SHORTLIST = {
+    "original": "prefix-shortlist-original-256",
+    "repeat": "prefix-shortlist-repeat-256",
+    "new": "prefix-shortlist-new-256",
+    "earlier-64": "prefix-256",
+    "earlier-512": "prefix-matched-512-256",
+    "earlier-2304": "prefix-2304",
+}
 PANELS = {
+    "shortlist": tuple(SHORTLIST),
     "gates": ("original", "token", "context"),
     "history": HISTORY,
     "coverage": ("original", "dense"),
@@ -29,6 +38,8 @@ BOOTSTRAP = 20261213
 
 def checkpoints(panel):
     """Map each architecture and initial seed to the name checked by diagnostic."""
+    if panel == "shortlist":
+        return {(k, 42): v for k, v in SHORTLIST.items()}
     names = {}
     for family in PANELS[panel]:
         if panel == "density":
