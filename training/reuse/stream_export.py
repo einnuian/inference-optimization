@@ -13,6 +13,7 @@ from .native_panel import MIXED, question_block
 from .paired import export
 from .paired_decode import POLICIES
 from .peers import catalog
+from .queue_tail import tail_rows
 from .stream_benchmark import indices
 from .stream_score import collect, summarize
 
@@ -75,6 +76,7 @@ def recheck(folder, data, grading):
         output["allocations.csv"] = export(list(allocations(records, data["count"])))
     else:
         output["admission.csv"] = export(list(changes(records, data["count"])))
+    output["tail.csv"] = export(list(tail_rows(records, data["active_limit"])))
     return output
 
 

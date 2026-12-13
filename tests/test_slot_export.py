@@ -26,7 +26,7 @@ class TestAllocationExport(TestCase):
                     scores[name] = sha_file(folder/name)
                 write_json(folder/"scored.json", dict(scores=scores, runs=runs))
                 files = recheck(folder, data, grading)
-                self.assertEqual(set(files), {*FILES, "allocations.csv"})
+                self.assertEqual(set(files), {*FILES, "allocations.csv", "tail.csv"})
                 entries = list(csv.DictReader(StringIO(files["allocations.csv"])))
                 self.assertEqual(len(entries), n*4*len(CONTRASTS))
                 self.assertTrue(all(r["same_output"] == "1" for r in entries))
