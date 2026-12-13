@@ -554,3 +554,11 @@ Grouping the query, key and value projections lets the GPU compute all three in 
 3. In the allocation's folder under `$study/verification/$REUSE_COMMIT`, inspect `checks.json` and `complete.json`. The checks cover the first and last layer projections. For two warmup prompts, the runner compares whole token sequences and verification decisions. On six prompts selected by length, it compares logits, all hidden states and the cache entries that Qwen writes.
 
 The timing experiment replays a single Qwen call with the same prompt history and proposed tokens. Each of six method orders measures five replays per variant. The reported median describes the cost of checking one ordinary token, a 15-token proposal or a tree of 31 candidates. These measurements omit the prompt, draft generation and the decision about which tokens to keep. Include all three costs when comparing complete requests.
+
+### Isolate each verifier change in a complete request
+
+1. From the verified release directory, run `sbatch --output="$study/logs/%x-%j.log" training/reuse/verify_latency.sbatch --requests`.
+2. In `totals.csv`, compare ordinary Qwen, the original DSpine chain and the two ways to rank 31 branches. Each method runs with the original verifier, grouped projections, the combined cache operation and both changes together. The cache operation combines normalization, rotation and storage. Its independent test computes the value projection before the combined operation.
+3. In `comparisons.csv`, read each pair within the same proposal rule. Each timing includes the prompt, draft, verification, token selection and cache updates. The runner interleaves the 16 combinations for each prompt. The second repeat reverses the prompt and method orders. The script checks that every method returns the same tokens. It also checks that changing only the verifier preserves the number and outcome of each verification round.
+
+Each of the ten development sources contributes one prompt. The limit is 128 tokens. The two repeats count as one observation per prompt. The last two columns recompute the change in GPU time per token after removing each source in turn. The range describes sensitivity to the sources in this sample. The native comparison uses a separate run with SGLang.
