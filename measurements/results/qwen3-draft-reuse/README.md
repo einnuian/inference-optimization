@@ -230,6 +230,26 @@ The comparison with the 512-start model gave a difference of 0.004 matches per w
 
 To reproduce the CSV, pass the original and replay directories to `training.reuse.paired.load` in that order. Call `summarize` with `reference="prefix-256"` and `trials=10000`, then call `export`. The direct comparisons use `prefix-matched-512-256` and `prefix-same-row-64-256` as references.
 
+### What the learned retrieval contributes at inference
+
+[Job 14392564](retrieval-ablation-14392564.csv) changes the history read while holding the trained weights fixed at update 256. For each of the five models we reproduced the original chain and base match counts on all 256 additional windows. The base prediction omits the correction for the preceding token. We then ranked paths in trees with 15 and 31 candidates.
+
+| Model and history read | Chain | 15 candidates | 31 candidates |
+| --- | ---: | ---: | ---: |
+| Original Compact, 64 starts | 152 | 257 | 286 |
+| Original Compact, 512 starts | 191 | 295 | 334 |
+| Earlier key, learned weights | 188 | 306 | 343 |
+| Same position, learned weights | **192** | **326** | **355** |
+| Same position, contribution set to zero | 121 | 217 | 239 |
+| Same position, uniform mean | 152 | 248 | 284 |
+| Same position, latest eligible state | 116 | 202 | 229 |
+
+For the same-position model, switching off the extra read lost 71 consecutive matches on the chain. The loss averaged 0.277 per window with a paired 95% interval from 0.160 to 0.398. With 31 candidates the loss averaged 0.453 matches per window with an interval from 0.352 to 0.559. The learned weights improved 86 windows and hurt four relative to disabling the read. They also improved 59 windows and hurt seven relative to a uniform mean at the same width. We used 10,000 paired draws with seed 20261213.
+
+The learned read contributes after training. Removing a component from a trained model also changes the inputs to the final normalization. We need a separate trained control to measure the effect of spending the same parameters on a different transformation. Complete decoding also needs to include the time to retrieve states and rank branches.
+
+The experiment used revision `afb023e`. The SHA-256 of the exported summary is `79fc4259fb9e007c3655bac3f23306e35fcd1203699cf0943ecfdce62c214ffa`.
+
 ## First reuse experiment
 
 On the shared RTX A6000, fresh DSpark delivered 112.11 tokens per second. The two-check reuse policy delivered 112.47. All 20 pairs matched each other, and both approaches matched ordinary greedy Qwen on 10 of 20 pairs. Resampling ten prompts with repeats together gives a 95% interval of 0.990 to 1.014 for the rate ratio. The sample supports a tie. The rule skipped eight drafter calls in 442 verification steps.
