@@ -10,7 +10,8 @@ from training.candidate_retention import write_json
 from training.reuse.artifacts import digest, read
 from training.reuse.joint import order_for
 from training.reuse.native_engine import sgl_options, vllm_config
-from training.reuse.native_panel import PLUGIN, controlled_methods, deepspec_usage, engines, finish, make_record
+from training.reuse.native_panel import (CACHE_PROFILES, PLUGIN, controlled_methods, deepspec_usage,
+                                         engines, finish, make_record)
 from training.reuse.native_score import collect, draws, expected_checks, pairs, summary, usage
 from training.reuse.pilot import append
 from training.reuse.temperature import SETTINGS
@@ -19,6 +20,8 @@ from training.reuse.temperature import SETTINGS
 def fixture(folder, profile="joint"):
     paths = {"target": "/model/target", "dspark": "/model/dspark", "dspine": "/model/dspine",
              "xpress": "/model/xpress", "dflash-author": "/model/dflash-author"}
+    if profile in CACHE_PROFILES:
+        paths = {k: paths[k] for k in ("target", "dspine")}
     data = dict(profile=profile, cap=3, eos=[9], count=4, warm=[[3], [4]],
                 labels=["a", "b", "c", "d"], inputs=[[i] for i in range(4)], paths=paths)
     names = controlled_methods(profile)
@@ -31,6 +34,8 @@ def fixture(folder, profile="joint"):
             info.update(weights={k: Path(v).name for k, v in paths.items() if k != "target"})
             checks = dict(outputs={"/".join(m): ["a", "b"] for m in names}, routes=[1]*8,
                           attention32=[1], widths=[1, 2], truncation=[1, 2], temperature=[])
+            if profile in CACHE_PROFILES:
+                checks.update(cache_prefixes=[63, 2047], truncation=[])
             for k, p, i in expected_checks(profile):
                 setting = SETTINGS[k, p]
                 checks["temperature"].append(dict(key=k, policy=p, warm=i, depth=setting.depth,
@@ -52,6 +57,8 @@ def fixture(folder, profile="joint"):
                              if method == "controlled" else [method])
                     for j, name in enumerate(order):
                         kw = dict(rounds=1, accepted=0)
+                        if method == "controlled" and profile in CACHE_PROFILES:
+                            kw["trace"] = digest(name.split("/")[1])
                         if name == "deepspec/dspark":
                             kw["proposed"] = 7
                         if method != "controlled":

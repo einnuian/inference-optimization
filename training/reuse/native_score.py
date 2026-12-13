@@ -12,7 +12,8 @@ from .artifacts import digest, read
 from .joint import order_for
 from .math_panel import grade, verified
 from .native_engine import sgl_options, sgl_usage, vllm_config
-from .native_panel import MIXED, PLUGIN, controlled_methods, engines, groups, make_record, requests, schedule
+from .native_panel import (CACHE_PROFILES, MIXED, PLUGIN, controlled_methods, engines, groups,
+                           make_record, requests, schedule)
 from .paired import export
 from .serving import ENGINES
 from .summarize import checked_lines
@@ -40,6 +41,9 @@ def validate_run(data, method, info, checks):
             validate(checks["history"])
         if info["weights"] != expected:
             raise ValueError("Mismatched controlled checkpoint")
+        if data["profile"] in CACHE_PROFILES:
+            from .cache_cost import validate_checks
+            validate_checks(checks)
         outputs = checks["outputs"]
         if set(outputs) != {"/".join(m) for m in controlled_methods(data["profile"])}:
             raise ValueError("Incomplete warmup")
@@ -102,7 +106,7 @@ def usage(row, cap=None):
         if (not 0 <= hits <= row["proposed"] <= rounds * width or not width and rounds
                 or rounds and row["proposed"] < max(rounds, width)):
             raise ValueError("Invalid proposal counts")
-    elif method in ("target/serial", "target/hf", "transformers/generate"):
+    elif method in ("target/serial", "target-cache/serial", "target/hf", "transformers/generate"):
         if rounds != length-1 or hits:
             raise ValueError("Invalid undrafted output")
     elif method == "deepspec/dspark":
@@ -195,6 +199,9 @@ def collect(folder, data):
         validate_schedule(data["profile"], timeline)
         for name, info in identities.items():
             info["intervals_ns"] = [list(timeline[key]) for key in schedule(data["profile"]) if key[0] == name]
+    if data["profile"] in CACHE_PROFILES:
+        from .cache_cost import validate_records
+        validate_records(records, data["count"])
     return records, identities
 
 
@@ -238,6 +245,8 @@ def summary(records, data, grading):
 
 
 def reference(name):
+    if name.startswith(("target-cache/", "dspine-cache/")):
+        return "target-cache/serial"
     if name == "compact/native":
         return "target/hf"
     if name.startswith("sglang/"):

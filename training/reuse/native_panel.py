@@ -17,7 +17,8 @@ from ..candidate_retention import sha_file, write_json
 from .artifacts import device_info, digest, panel, read, resolve, snapshot, source, target_model
 from .peers import resolve_peer
 
-PROFILES = ("dspine", "dspark", "joint", "serving", "compact")
+CACHE_PROFILES = ("cache", "dspine-cache")
+PROFILES = ("dspine", "dspark", "joint", "serving", "compact", *CACHE_PROFILES)
 TARGET = ("serial", "hf")
 DSPINE = ("graph-15", "graph-tree-best-flex-shared", "graph-tree-best31-flex-shared",
           "graph-tree-best31-t20-flex-shared")
@@ -34,6 +35,9 @@ def groups(profile):
         raise ValueError(profile)
     if profile == "serving":
         return [("target", ()), ("dspark", ()), ("dflash-author", ())]
+    if profile in CACHE_PROFILES:
+        from .verify_requests import POLICIES
+        return [("target", ("serial",)), ("dspine", POLICIES[1:])]
     tables = [("target", TARGET)]
     if profile in ("dspark", "joint"):
         tables.append(("dspark", DSPARK))
@@ -48,6 +52,8 @@ def controlled_methods(profile):
     if profile == "serving":
         return []
     names = [(k, p) for k, arms in groups(profile) for p in arms]
+    if profile in CACHE_PROFILES:
+        return names + [(k+"-cache", p) for k, p in names]
     if profile == "compact":
         from .history_benchmark import METHODS
         names.extend(("compact", p) for p in METHODS)
@@ -62,7 +68,7 @@ def engines(profile):
     if profile not in PROFILES:
         raise ValueError(profile)
     result = []
-    if profile in ("joint", "dspine"):
+    if profile in ("joint", "dspine", "dspine-cache"):
         result += ["sglang/target", "sglang/dspine"]
     if profile in ("joint", "dspark", "serving"):
         result += ["vllm/target", "vllm/dspark", "vllm/dspark-open-11"]
@@ -106,6 +112,8 @@ def requests(root, study, count, profile, *, mirrored=False):
     result = dict(profile=profile, workload=workload, cap=cap, count=count, eos=eos,
                   labels=[k for k, _ in rows], inputs=[ids for _, ids in rows], warm=warm_ids,
                   paths=checkpoints, overlap=receipt)
+    if profile == "cache" and mirrored:
+        raise ValueError("Use dspine-cache to compare the two SGLang process orders")
     if profile == "compact":
         from .history_benchmark import CHECKPOINT, MODEL_PATH
         if mirrored or sha_file(root/"research-reuse-dec12"/MODEL_PATH) != CHECKPOINT:
@@ -279,7 +287,11 @@ def controlled(args):
         full, eager = methods["compact", "native"]
         checks["outputs"]["compact/native"] = [
             digest(run_one(full, eager, "fresh", x, 32, set(eos), audit=True)["ids"]) for _, x in warm]
-    methods["transformers", "generate"] = net, None
+    if profile in CACHE_PROFILES:
+        from .cache_cost import attach
+        attach(methods, checks, net, warm, set(eos))
+    else:
+        methods["transformers", "generate"] = net, None
     if ("dspark", "graph-7") in methods:
         model = methods["dspark", "graph-7"][1].model
         methods["deepspec", "dspark"] = net, author_dspark(net, model)
@@ -306,6 +318,8 @@ def controlled(args):
                         result = run_one(target, draft, p, cases[i], data["cap"], set(eos))
                     counts = {key: result[key] for key in ("rounds", "accepted", "proposed")
                               if key in result}
+                    if profile in CACHE_PROFILES:
+                        counts["trace"] = digest(result["events"])
                     append(out, make_record(k+"/"+p, rep, i, pos, result["seconds"], result["ids"],
                                            data, **counts))
                 print("PAIRED", rep, i, flush=True)

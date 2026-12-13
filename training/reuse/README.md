@@ -463,6 +463,27 @@ A drafter proposes several tokens, and Qwen checks them together. The native com
 
 The DSpark depth control computes eleven proposals and shows Qwen the first seven. Compare that arm with verifying all eleven to isolate the benefit of checking four additional positions. Compare it with computing seven to measure the effect of the longer draft computation on the first seven positions and on time. The vLLM comparison uses its own attention mask for both lengths. The DeepSpec measurement invokes the authors' `generate_one_sample` with the loaded weights and a confidence threshold of zero.
 
+### Score complete answers with the faster verifier
+
+The `cache` profile tests two ways of storing Qwen's attention state. The original code normalizes the vectors, applies position rotations and writes the key and value to the cache in separate operations. The new kernel combines those operations. Both verifiers use the same DSpine weights and the same captured draft computations.
+
+1. On a development GPU, use the frozen GSM8K input directory to measure both verifiers. The eight-question screen includes two questions from each question-length quartile.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch cache 8 "$panel"
+```
+
+2. With the verified SGLang kernel, run the same comparison alongside ordinary SGLang and the unmodified DSpine plugin. The mirrored schedule reverses the engine order for the second repeat.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspine-cache 8 "$panel" "$kernel"
+```
+
+3. For each proposal rule, check the complete output tokens and the sequence of accepted proposals against both repeats. The scorer rejects a change in either quantity between the original and fused implementations. SGLang has its own ordinary Qwen control. The comparison table gives its exact answer matches and reports a speedup for identical outputs.
+4. In `totals.csv`, compare `gpu_s_per_correct`, `gpu_s_per_1000` and `tokens_s`. Check the number correct and the number of capped answers. Each attempt contributes its full generation time. The score requires an end token and the correct number in the final answer box.
+
+For the cache effect, keep the method after the slash fixed. For the tree effect, keep the verifier fixed and compare each tree with `graph-15` and serial Qwen. For the native comparison, use `sglang/dspine` and `sglang/target` on the same GPU. A single GPU runs every method at batch size one.
+
 ### Prepare the engines
 
 1. Follow the [release instructions](#run-and-verify) and set `panel` to the directory containing the frozen GSM8K `panel.json`. Keep the verified model snapshots, peer sources and runtime directories in place. Use the existing [vLLM environment](../../baselines/hspec-setup.md) for DSpark and the [CUDA 12.9 image](../../baselines/sglang-setup.md) for DSpine.
