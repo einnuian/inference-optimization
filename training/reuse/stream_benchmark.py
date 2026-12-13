@@ -16,19 +16,27 @@ from .paired_decode import POLICIES
 from .paired_native import call
 from .pilot import append
 from .rivals import load_rival
+from . import slot_decode
 from .stream_decode import generate
 from .stream_probe import evidence
 
 ARMS = ("transformers/pairs", *(mode+"/"+key for key in POLICIES for mode in ("pairs", "refill")))
+SLOT_ARMS = ("transformers/four", *("slots/"+name for name in slot_decode.POLICIES))
 NATIVE = ("sglang/target", "sglang/dspine")
 
 
-def panel(root, study, count, profile, mirrored):
+def arms(limit):
+    if type(limit) is not int or limit not in (2, 4):
+        raise ValueError("Unregistered queue size")
+    return ARMS if limit == 2 else SLOT_ARMS
+
+
+def panel(root, study, count, profile, mirrored, *, limit=2):
     if (profile not in PROFILES or mirrored != (profile == "dspine-width")
             or count not in (8, MIXED)):
         raise ValueError("Use the development eight or the mixed thirty with the registered engine order")
     data = requests(root, study, count, profile, mirrored=mirrored)
-    return dict(data, active_limit=2, controls=list(ARMS), admission="ready", orders=["forward", "reverse"])
+    return dict(data, active_limit=limit, controls=list(arms(limit)), admission="ready", orders=["forward", "reverse"])
 
 
 def indices(count, direction):
@@ -45,7 +53,7 @@ def sequence(data, method, phase):
     for rep in (0, 1) if method == "controlled" else (phase,):
         for direction in (data["orders"] if rep == 0 else data["orders"][::-1]):
             tag = [*data["labels"], direction]
-            methods = order_for(ARMS, tag, rep) if method == "controlled" else (method,)
+            methods = order_for(arms(data["active_limit"]), tag, rep) if method == "controlled" else (method,)
             for i, name in enumerate(methods):
                 yield rep, direction, i, name
 
@@ -58,14 +66,18 @@ def record(data, key, elapsed, outputs, details, finishes):
         raise ValueError("Expected a positive elapsed time and a finish for every input")
     for ids in outputs:
         validate_ids(ids, data["cap"], data["eos"])
+    if name not in (*arms(data["active_limit"]), *NATIVE):
+        raise ValueError("Method incompatible with queue size")
     if name in NATIVE:
         kind = "queue_return"
         if any(f != elapsed for f in finishes):
             raise ValueError("The synchronous SGLang call returns all answers together")
-    elif name == "transformers/pairs":
-        kind = "pair_return"
-        if sorted(finishes) != finishes or finishes[::2] != finishes[1::2]:
-            raise ValueError("Each Transformers call returns one pair")
+    elif name.startswith("transformers/"):
+        size = data["active_limit"]
+        kind = "pair_return" if size == 2 else "batch_return"
+        if (sorted(finishes) != finishes
+                or any(len(set(finishes[i:i+size])) != 1 for i in range(0, len(index), size))):
+            raise ValueError("Each Transformers call returns a complete batch")
     else:
         kind = "host_tokens"
     return dict(method=name, repeat=rep, direction=direction, offset=i, seconds=elapsed,
@@ -74,8 +86,9 @@ def record(data, key, elapsed, outputs, details, finishes):
 
 
 def measure(engine, drafts, name, prompts, cap, eos, *, audit=False):
-    if name not in ARMS or len(prompts) < 2 or len(prompts) % 2:
-        raise ValueError("Expected a controlled method and complete pairs")
+    if name not in (*ARMS, *SLOT_ARMS) or len(prompts) < 2 or len(prompts) % 2:
+        raise ValueError("Expected a controlled method and an even number of prompts")
+    size = 4 if name in SLOT_ARMS else 2
     mode, policy = name.split("/")
     finishes = [None]*len(prompts)
     stops = sorted(eos)
@@ -89,14 +102,19 @@ def measure(engine, drafts, name, prompts, cap, eos, *, audit=False):
     begin_time = time.perf_counter()
     if mode == "transformers":
         answers = []
-        for i in range(0, len(prompts), 2):
-            ids, mask = batched(prompts[i:i+2], stops[0])
+        for i in range(0, len(prompts), size):
+            batch = prompts[i:i+size]
+            ids, mask = batched(batch, stops[0])
             full = engine.target.generate(ids, attention_mask=mask, do_sample=False, use_cache=True,
                                           max_new_tokens=cap, pad_token_id=stops[0], eos_token_id=stops)
             if not torch.equal(ids, full[:, :ids.size(1)]):
                 raise ValueError("Transformers changed an input")
             answers.extend(unpad(full[:, ids.size(1):].tolist(), cap, eos, stops[0]))
-            finishes[i] = finishes[i+1] = time.perf_counter()-begin_time
+            finishes[i:i+len(batch)] = [time.perf_counter()-begin_time]*len(batch)
+    elif mode == "slots":
+        draft = slot_decode.POLICIES[policy].draft
+        results, starts, calls = slot_decode.generate(engine, prompts, drafts[draft], policy,
+                                                      cap, eos, audit=audit, finished=mark)
     else:
         results, starts, calls = generate(engine, prompts, drafts[POLICIES[policy]], policy,
                                            cap, eos, refill=mode == "refill", audit=audit, finished=mark)
@@ -104,14 +122,24 @@ def measure(engine, drafts, name, prompts, cap, eos, *, audit=False):
     elapsed = time.perf_counter()-begin_time
     if mode == "transformers":
         return elapsed, answers, {}, finishes
-    details = evidence(results, starts, calls, cap, eos, policy, mode == "refill")
+    if mode == "slots":
+        details = slot_decode.evidence(results, starts, calls, policy, cap, eos)
+    else:
+        details = evidence(results, starts, calls, cap, eos, policy, mode == "refill")
     return elapsed, [row[0] for row in results], details, finishes
 
 
-def verify_warm(checks):
-    if (set(checks) != set(ARMS) or any(len(v) != 4 for v in checks.values())
-            or any(v != checks["pairs/serial"] for k, v in checks.items() if k != "transformers/pairs")
-            or any(v != v[::-1] for v in checks.values())):
+def warm_queue(prompts, limit):
+    if len(prompts) != 2:
+        raise ValueError("Use the two frozen warmup prompts")
+    return (prompts+prompts[::-1])*(limit//2)
+
+
+def verify_warm(checks, limit=2):
+    methods = arms(limit)
+    if (set(checks) != set(methods) or any(len(v) != 2*limit for v in checks.values())
+            or any(v != checks[methods[1]] for k, v in checks.items() if k != methods[0])
+            or any(v != warm_queue(v[:2], limit) for v in checks.values())):
         raise ValueError("Unstable output on repeated warmup requests or changed controlled tokens")
 
 
@@ -129,15 +157,24 @@ def controlled(args):
     if rev != Path(data["paths"]["dspine"]).name:
         raise ValueError("Changed DSpine revision")
     info["weights"] = {"dspine": rev}
-    engine, drafts = prepare(net, weights)
+    limit = data["active_limit"]
+    methods = arms(limit)
     eos = set(data["eos"])
     warm = [torch.tensor([ids], device="cuda") for ids in data["warm"]]
-    info["arithmetic"] = verify(engine, warm)
+    if limit == 4:
+        from . import slot_graph, slot_parity
+        engine, drafts = slot_graph.prepare(net, weights)
+        info["arithmetic"] = slot_parity.probe(engine, warm)
+        info["layouts"] = slot_graph.replay(engine, warm)
+        slot_graph.validate(info["layouts"])
+    else:
+        engine, drafts = prepare(net, weights)
+        info["arithmetic"] = verify(engine, warm)
     checks = {}
-    for name in ARMS:
-        _, rows, _, _ = measure(engine, drafts, name, warm+warm[::-1], WARM, eos, audit=True)
+    for name in methods:
+        _, rows, _, _ = measure(engine, drafts, name, warm_queue(warm, limit), WARM, eos, audit=True)
         checks[name] = list(map(digest, rows))
-    verify_warm(checks)
+    verify_warm(checks, limit)
     cases = [torch.tensor([ids], device="cuda") for ids in data["inputs"]]
     torch.cuda.reset_peak_memory_stats()
     with (dest/"timing.jsonl").open("x") as stream:
@@ -154,11 +191,13 @@ def native(args):
     data, dest, info = begin(args, args.method)
     if args.method not in NATIVE or args.phase not in (0, 1):
         raise ValueError("Use a fresh SGLang process for each phase")
-    engine = Sglang(args.method.split("/")[1], data["paths"], info, two_slots=True)
+    limit = data["active_limit"]
+    warm = warm_queue(data["warm"], limit) if limit == 4 else data["warm"]
+    engine = Sglang(args.method.split("/")[1], data["paths"], info, two_slots=limit == 2)
     try:
-        _, answers, detail = call(engine, data["warm"], WARM, data["eos"])
+        _, answers, detail = call(engine, warm, WARM, data["eos"], queue=limit == 4)
         checks = [dict(input_digest=digest(p), output=digest(ids), **usage)
-                  for p, ids, usage in zip(data["warm"], answers, detail["usage"], strict=True)]
+                  for p, ids, usage in zip(warm, answers, detail["usage"], strict=True)]
         with (dest/"timing.jsonl").open("x") as stream:
             for key in sequence(data, args.method, args.phase):
                 prompts = [data["inputs"][i] for i in indices(data["count"], key[1])]

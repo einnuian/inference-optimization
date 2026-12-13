@@ -97,7 +97,7 @@ def prepare(net, weights):
 
 def batched(prompts, pad):
     size = max(p.size(1) for p in prompts)
-    ids = prompts[0].new_full((2, size), pad)
+    ids = prompts[0].new_full((len(prompts), size), pad)
     mask = torch.zeros_like(ids)
     for i, p in enumerate(prompts):
         ids[i, -p.size(1):] = p[0]
