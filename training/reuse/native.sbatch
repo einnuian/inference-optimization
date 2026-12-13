@@ -16,7 +16,10 @@ root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/traini
 base=$(dirname "$root")
 study="$root/research-reuse-dec12"
 program=native_panel
-if [[ ${1:-} == --pairs ]]; then
+if [[ ${1:-} == --isolated ]]; then
+    program=score_isolated
+    shift
+elif [[ ${1:-} == --pairs ]]; then
     program=paired_panel
     shift
 elif [[ ${1:-} == --queue ]]; then
@@ -45,7 +48,9 @@ case "$profile" in
     *) exit 2 ;;
 esac
 case "$count" in 4|8|16|24|30|32) ;; *) exit 2 ;; esac
-if [[ $program == paired_panel ]]; then
+if [[ $program == score_isolated ]]; then
+    test "$profile:${#mode[@]}:$count" = scores:0:8
+elif [[ $program == paired_panel ]]; then
     case "$profile:${#mode[@]}:$count" in
         width:0:8|width:0:24|dspine-width:1:8|dspine-width:1:24) ;;
         *) exit 2 ;;
@@ -107,7 +112,10 @@ if [[ $profile == compact || $profile == retrieval-* ]]; then
     PYTHONPATH=.:tests "$dev" -B -c 'from test_history_graph import parity; print("GPU COPY CHECKS", parity("cuda"))'
 fi
 args=(--gpu "$gpu" --root "$root" --study "$panel" --out "$out")
-if [[ $program == paired_panel ]]; then
+if [[ $program == score_isolated ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_score_deploy test_score_deploy_report test_score_isolated test_score_cost
+    exec "$dev" -B -u -m training.reuse.score_isolated "${args[@]}"
+elif [[ $program == paired_panel ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_paired_benchmark test_paired_native test_paired_score \
         test_paired_qwen test_paired_decode test_paired_probe test_paired_panel test_paired_parity test_paired_latency test_paired_export
 elif [[ $program == stream_panel ]]; then

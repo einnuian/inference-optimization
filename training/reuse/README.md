@@ -1303,6 +1303,22 @@ sbatch --output="$study/logs/%x-%j.log" --mem=56G --time=02:25:00 \
 
 8. Within each allocation, compare every checkpoint's native chain with ordinary Qwen using `target/hf`. Compare `graph-7` and the two trees against `target/serial`. Also check `transformers/generate` and the native chain of each checkpoint. The primary width comparison uses the learned history model at 15 candidates and the original at 31. Compare both models at 15 and at 31 to separate architecture from width. Check output identity, numerical grades, GPU time per token and GPU time per correct answer. Mixed prompts use a 128-token limit and lack answer grades.
 
+### Measure one Compact deployment at a time
+
+The interleaved comparison estimates speed by rotating all policies within each question. Its GPU memory peak covers all 27 methods together. The separate deployment run measures the active memory of each policy. It uses the same eight arithmetic questions, five source checkpoints, two warmup prompts and Qwen verifier. The source checks require a completed score replay.
+
+1. Set `panel` to the frozen arithmetic directory from job 14372867. From the staged release, submit the deployment run after the score replay completes.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --dependency=afterok:14393959 \
+  training/reuse/native.sbatch --isolated scores 8 "$panel"
+```
+
+2. Review `deployments.csv` for each method and pass. The benchmark loads Qwen and prepares the shared verifier once. It keeps the student weights on the CPU until it transfers a single copy for the current method. It measures transfer, runner construction and graph capture separately. Construction includes any new projection and history buffer. Two warmup prompts precede timing. The run includes ordinary generation through Transformers, serial generation, native Compact generation and the corresponding direct policy for each accelerated implementation.
+3. Use `base_bytes` to identify the PyTorch allocation just before transfer. The run records the peaks through setup and warmup, resets the peak counter and measures eight complete answers. The request peak includes the model and verifier. Subtract the recorded base for the additional allocation above that common state. Check the difference after release for persistent allocations. The reserved pool, active allocations and logical score operands describe different quantities. Hardware counters would be needed to measure memory traffic.
+4. Compare direct and accelerated versions within the same pass. Each version runs first twice across four deployments. The second and fourth passes reverse their preceding method and prompt order. The `charged_s` field includes the three setup times and eight full requests. It excludes shared Qwen initialization, host copying, warmup, grading and teardown. The column `first_faster_request_count` projects the first strict saving at constant mean request time. A blank indicates that the mean request time did not improve. Check the actual saving on eight requests and its variation across deployments.
+5. Use `summary.csv` to review the ranges. Each method makes 32 timed attempts on eight distinct questions. The scorer checks the allocation, prompts, stop rules, hashes, every controlled output and each proposal trace across repeats. It records native token differences and grades all answers. The private files retain the answers for independent grading. Treat these repetitions as measurements of timing stability on the same questions.
+
 ### Test first-token coverage on further conversation groups
 
 The development comparison in job 14394204 suggested that the learned history read improves coverage of the first eight tokens on the ranked list. On December 13 we fixed the following test before evaluating any new groups. All twelve checkpoints come from update 256. They include the original model, the current-position adapter, denser training and the learned history read, each at seeds 42, 43 and 44.
