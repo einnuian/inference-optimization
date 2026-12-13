@@ -56,7 +56,9 @@ def cut(tree, n):
     return Packed(tree.lane[:, :n], tree.depth[:, :n], tree.visible[:, :n, :n], tree.parent[:, :n])
 
 
-def proposal(engine, request, policy, active, keep=None):
+def proposal(engine, request, policy, active, keep=None, *, prepared=None):
+    if prepared is not None and policy != "short_tree":
+        raise ValueError("Only short DSpine trees can share the vocabulary projection")
     if keep is not None and (policy != "expand" or type(keep) is not int or keep not in (15, 31, 63)):
         raise ValueError("Only a full tree can supply a variable prefix")
     i = request.cache.get_seq_length()
@@ -66,15 +68,22 @@ def proposal(engine, request, policy, active, keep=None):
     if policy == "serial":
         ids = tokens[:, i:i+1]
     else:
-        result, reused = draft.propose(tokens, i)
+        if prepared is None:
+            result, reused = draft.propose(tokens, i)
+            guesses = result.ids
+        else:
+            guesses, tree = prepared
+            if tree is None or guesses.shape != (1, 15) or tree.parent.shape != guesses.shape:
+                raise ValueError("Missing or incomplete grouped proposal")
+            reused = False
         if reused or draft.cursor != i:
             raise ValueError("Unexpected reuse or draft cursor")
-        guesses = result.ids
         if policy == "chain":
             if guesses.size(1) != 15:
                 raise ValueError("Expected the 15-position DSpine chain")
         else:
-            tree = draft.refiner.tree
+            if prepared is None:
+                tree = draft.refiner.tree
             wide = policy in ("clipped", "expand")
             expected = 63 if wide else 15 if policy == "short_tree" else 31
             if guesses.size(1) != expected:
@@ -122,12 +131,15 @@ def advance(bank, request, top, output, evidence, cap, eos, audit):
         draft.slices.append(torch.cat(states, dim=-1))
 
 
-def verify_round(engine, active, policy, cap, eos, joint, audit, finished, *, limits=None):
+def verify_round(engine, active, policy, cap, eos, joint, audit, finished, *, limits=None, group=None):
     """Verify each active request exactly once. Call the host once for all decisions."""
     if limits is None:
         limits = [None]*len(active)
-    items = [proposal(engine, r, policy, len(active), k)
-             for r, k in zip(active, limits, strict=True)]
+    if group is not None and policy != "short_tree":
+        raise ValueError("Unexpected grouped projection")
+    proposed = group(active) if group is not None else [None]*len(active)
+    items = [proposal(engine, r, policy, len(active), k, prepared=p)
+             for r, k, p in zip(active, limits, proposed, strict=True)]
     blocks = [b for b, _ in items]
     if joint:
         outputs = engine.verify(blocks)

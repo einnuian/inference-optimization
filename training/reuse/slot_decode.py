@@ -45,8 +45,10 @@ def allocation(policy, indices):
 
 
 @torch.inference_mode()
-def generate(engine, prompts, drafts, name, cap, eos, *, audit=False, finished=None):
+def generate(engine, prompts, drafts, name, cap, eos, *, audit=False, finished=None, group=None):
     policy = POLICIES[name]
+    if group is not None and policy.draft != SHORT:
+        raise ValueError("Grouped vocabulary output requires the 15-position tree")
     if (not prompts or len(engine.banks) < policy.slots or len(drafts) < policy.slots
             or policy.draft is None and any(d is not None for d in drafts)
             or policy.draft is not None and
@@ -78,7 +80,7 @@ def generate(engine, prompts, drafts, name, cap, eos, *, audit=False, finished=N
             if policy.draft == WIDE:
                 limits = allocation(policy, [i for i, _ in active])
             calls += verify_round(engine, [r for _, r in active], policy.decoder, cap, eos,
-                                  True, audit, release, limits=limits)
+                                  True, audit, release, limits=limits, group=group)
     if audit:
         for ids, steps in results:
             audit_tree(steps, ids, eos, cap)
