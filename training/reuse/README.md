@@ -337,6 +337,20 @@ For a query $x$, let $Q$ and $K$ denote the two $128\times1024$ matrices. The co
 4. To repeat the capacity comparison, use `same-row-seed-43`, `adapter-seed-43`, `same-row-seed-44` and `adapter-seed-44` as the final argument to `early.sbatch` with 64 starts. These runs vary only the initial weights within each model. The data seed stays at 42.
 5. Check that `initial_sha256` matches between retrieval and adapter within each pair and differs across seeds. Replay each `fixed-0256.pt` together with the original Compact at the corresponding seed. Keep the 256 additional groups paired across all models. Report the difference in mean consecutive matches for each seed. Repeated observations of one group across seeds count as one group when resampling.
 
+### Measure what the trained retrieval path contributes
+
+1. Set `panel` to the original features from 14371435 and `replay` to the five-model comparison from 14390027. Put all five fixed checkpoints in the Bash array `models`.
+2. From the staged source, run the following command.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --retrieval \
+    --features "$panel" --replay "$replay" --compact "${models[@]}"
+```
+
+3. Check the hashes in `study.json` and inspect `summary.csv`. The probe requires exact reproduction of the original number of consecutive matches in all 256 windows, both with and without the correction for the preceding token. Each window comes from a different conversation group.
+4. Compare each trained model with the original Compact at update 256. For each retrieval model, compare the learned read with zero contribution, a uniform mean of the eligible states and the latest eligible state. Each substitution keeps the weights fixed. Slots without an eligible state always receive zero.
+5. Interpret the paired differences separately for the chain and the two tree widths. The probe resamples whole groups 10,000 times with seed 20261213. The results measure dependence on the learned read at inference. The adapter training experiment measures what happens when we use the extra parameters for another computation from the beginning.
+
 ## Condition the predecessor correction on the current context
 
 Compact predicts seven positions in parallel. At each position, it adds a score for the preceding token. For example, after the word “bank” the base prediction can already depend on a river or a loan. The original correction for “bank” stays the same in both contexts. We test whether the correction itself should also respond to the surrounding text.

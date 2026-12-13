@@ -19,7 +19,11 @@ out="$root/research-reuse-dec12/offline/$REUSE_COMMIT/$SLURM_JOB_ID-${SLURM_REST
 sha256sum --check --quiet release.sha256
 "$python" -B -m unittest discover -s tests -p 'test_mtp_*.py'
 module=training.reuse.mtp_replay
-if [[ ${1:-} == --copy ]]; then
+if [[ ${1:-} == --retrieval ]]; then
+    shift
+    PYTHONPATH=.:tests "$python" -B -m unittest test_retrieval_probe test_continuation
+    module=training.reuse.retrieval_probe
+elif [[ ${1:-} == --copy ]]; then
     shift
     "$python" -B -m unittest discover -s tests -p 'test_copy_tree.py'
     module=training.reuse.copy_replay
