@@ -56,7 +56,9 @@ def cut(tree, n):
     return Packed(tree.lane[:, :n], tree.depth[:, :n], tree.visible[:, :n, :n], tree.parent[:, :n])
 
 
-def proposal(engine, request, policy, active):
+def proposal(engine, request, policy, active, keep=None):
+    if keep is not None and (policy != "expand" or type(keep) is not int or keep not in (15, 31, 63)):
+        raise ValueError("Only a full tree can supply a variable prefix")
     i = request.cache.get_seq_length()
     tokens = request.buffer
     draft = request.draft
@@ -74,10 +76,13 @@ def proposal(engine, request, policy, active):
         else:
             tree = draft.refiner.tree
             wide = policy in ("clipped", "expand")
-            if guesses.size(1) != (63 if wide else 31):
+            expected = 63 if wide else 15 if policy == "short_tree" else 31
+            if guesses.size(1) != expected:
                 raise ValueError("Unexpected number of proposed paths")
-            if wide and (policy == "clipped" or active == 2):
-                guesses, tree = guesses[:, :31], cut(tree, 31)
+            if keep is None and wide and (policy == "clipped" or active == 2):
+                keep = 31
+            if keep is not None and keep < expected:
+                guesses, tree = guesses[:, :keep], cut(tree, keep)
         ids = torch.cat((tokens[:, i:i+1], guesses), 1)
     parents = tree.parent if tree is not None else engine.banks[request.owner].all_pos[:ids.size(1)-1][None]
     return engine.block(request.owner, ids, i, tree), parents
@@ -117,9 +122,12 @@ def advance(bank, request, top, output, evidence, cap, eos, audit):
         draft.slices.append(torch.cat(states, dim=-1))
 
 
-def verify_round(engine, active, policy, cap, eos, joint, audit, finished):
+def verify_round(engine, active, policy, cap, eos, joint, audit, finished, *, limits=None):
     """Verify each active request exactly once. Call the host once for all decisions."""
-    items = [proposal(engine, r, policy, len(active)) for r in active]
+    if limits is None:
+        limits = [None]*len(active)
+    items = [proposal(engine, r, policy, len(active), k)
+             for r, k in zip(active, limits, strict=True)]
     blocks = [b for b, _ in items]
     if joint:
         outputs = engine.verify(blocks)
@@ -128,7 +136,7 @@ def verify_round(engine, active, policy, cap, eos, joint, audit, finished):
         outputs = [engine.verify([b])[0] for b in blocks]
         calls = len(blocks)
     tops = [o.logits.argmax(-1) for o in outputs]
-    # Synchronize once for both requests, including in the separate control.
+    # Synchronize once for the group, including in the separate control.
     pieces = [torch.cat((b.tokens[:, 1:], parents, best), 1)[0]
               for (b, parents), best in zip(items, tops, strict=True)]
     evidence = torch.cat(pieces).tolist()
