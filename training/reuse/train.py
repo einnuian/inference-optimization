@@ -27,7 +27,7 @@ from .overlap import OverlapDraft, backward_turn, sample_positions
 from .pilot import append, run_one
 from .revisit import PASSES, RULES, TURNS, check_pass, schedule
 from .selection import FEATURES, selection_panel, selection_score, validate_rollout
-from .supervision import distill, selection, validation_cut
+from .supervision import backward_prefix, distill, selection, validation_cut
 
 DATA_SHA = "396851d9209466a7e29e0ec9f8109e77cb5c21bdd7d6ea41a91f280dc9a0988e"
 SEED = 42
@@ -138,9 +138,16 @@ def train(args, target, train, valid, identity, *, intervention=None):
     overlap = args.mode in ("overlap", "detached")
     pilot = args.gpu == "cpu"
     depth = getattr(args, "capacity", None)
-    rollout = pilot or overlap or depth is not None
+    wide_prefix = args.mode == "prefix" and not pilot and args.anchors == 512
+    spaced = getattr(args, "sampler", None) == "spread"
+    continuation = getattr(args, "continuation", None)
+    rollout = pilot or overlap or depth is not None or wide_prefix or spaced or bool(continuation)
     device = "cpu" if pilot else "cuda"
-    model = OverlapDraft() if overlap else Compact()
+    if continuation:
+        from .continuation import Continuation
+        model = Continuation(continuation)
+    else:
+        model = OverlapDraft() if overlap else Compact()
     if depth is not None:
         from .capacity import deepen
         deepen(model)
@@ -170,6 +177,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
         order = visits.order
         milestones.update(p*TURNS//BATCH for p in range(1, PASSES+1))
     sig = dict(recipe(args.mode, args.gpu, order), limit=args.limit)
+    if continuation:
+        sig["continuation"] = continuation
     if depth is not None:
         sig.update(model=asdict(model.c), capacity=depth)
     if visits:
@@ -265,10 +274,21 @@ def train(args, target, train, valid, identity, *, intervention=None):
                     summary = backward_turn(model, target, row, cuts, batch, args.chunk,
                                             separate=args.mode == "detached")
                     anchors += len(cuts)
+                elif wide_prefix:
+                    cuts = sample_cuts(len(row["completion_ids"]), args.anchors, SEED, cursor)
+                    summary = backward_prefix(model, target, row, cuts, batch, args.chunk)
+                    anchors += len(cuts)
                 else:
                     # CPU pilots cross the two objectives with the same nested starts.
                     cap = args.anchors if pilot else ANCHORS
-                    cuts = sample_cuts(len(row["completion_ids"]), cap, SEED, cursor)
+                    if spaced:
+                        from .spacing import spread
+                        cuts = spread(len(row["completion_ids"]), SEED, cursor)
+                        anchors += len(cuts)
+                    else:
+                        cuts = sample_cuts(len(row["completion_ids"]), cap, SEED, cursor)
+                        if continuation:
+                            anchors += len(cuts)
                     with torch.autocast(device, dtype=torch.bfloat16):
                         loss, summary = distill(model, target, row, cuts, args.mode)
                     (loss / batch).backward()
@@ -287,6 +307,9 @@ def train(args, target, train, valid, identity, *, intervention=None):
             else:
                 v[:2] /= batch
                 metrics = describe(v)
+                if wide_prefix or spaced or continuation:
+                    metrics["anchors"] = anchors
+                    progress["anchors"] = progress.get("anchors", 0) + anchors
             if not math.isfinite(metrics["loss"]):
                 raise FloatingPointError("Nonfinite training loss")
             opt.step()
@@ -301,6 +324,11 @@ def train(args, target, train, valid, identity, *, intervention=None):
             append(log, record)
             if transfer or step < 2 or ((step+1)*scale) % 32 == 0:
                 print("UPDATE", record, flush=True)
+    if spaced or continuation:
+        from .spacing import verify_exposure
+        verify_exposure(progress)
+    if wide_prefix:
+        check_prefix_counts(progress)
     if batch != BATCH and not transfer:
         accumulation.check_counts(sig, progress)
     if depth is not None:
@@ -345,7 +373,27 @@ def evaluate(folder, target, model, path, identity):
                selected_sha256=sha_file(folder / "selected.pt"), gpu=identity))
 
 
+def check_prefix_counts(progress):
+    """Coverage job 14373435 counted these labels before training."""
+    if (progress["step"], progress["validated"], progress["anchors"], progress["rows"],
+            progress["tokens"]) != (STEPS, STEPS, 7_639_710, 53_198_004, 28_875_903):
+        raise ValueError("The 512-start run changed the registered training exposure")
+
+
 def validate_recipe(args):
+    if getattr(args, "continuation", None) is not None:
+        from .continuation import validate
+        return validate(args)
+    if getattr(args, "sampler", None) == "spread":
+        if (args.mode != "prefix" or args.anchors != ANCHORS or args.chunk != 64 or not args.features
+                or args.gpu not in ("cpu", "A6000", "L40", "L40S")
+                or args.limit != (256 if args.gpu == "cpu" else STEPS)
+                or getattr(args, "turns_per_update", BATCH) != BATCH
+                or any(getattr(args, flag, None) for flag in (
+                    "dspark_recipe", "capacity", "capacity_replay", "revisit"))
+                or getattr(args, "pause_after", None) is not None):
+            raise ValueError("Spacing requires the unmodified 64-start prefix training schedule")
+        return
     if getattr(args, "dspark_recipe", False):
         return dspark_updates.validate(args)
     if getattr(args, "pause_after", None) is not None:
@@ -373,6 +421,11 @@ def validate_recipe(args):
                 or args.sampler != "matched" and (args.sampler != "assistant" or args.mode != "overlap"
                                                    or args.anchors != 512)):
             raise ValueError("CPU pilots require a registered 256-step arm and a common validation panel")
+    elif args.mode == "prefix" and args.anchors == 512:
+        if (args.gpu not in ("A6000", "L40", "L40S") or not args.features or args.limit != STEPS
+                or args.chunk != 64 or args.sampler != "matched"
+                or getattr(args, "capacity", None) is not None):
+            raise ValueError("Use all 2,304 matched prefix updates with the pinned validation panel")
     elif args.mode == "overlap" or getattr(args, "capacity", None) is not None:
         if not args.features or args.limit != STEPS:
             raise ValueError("The new GPU objective requires the frozen panel and a full schedule")
@@ -387,9 +440,10 @@ def entry():
     parser.add_argument("--gpu", choices=("A6000", "L40", "L40S", "cpu"), required=True)
     parser.add_argument("--mode", choices=("prefix", "uniform", "overlap", "detached", "capacity"), required=True)
     parser.add_argument("--capacity-replay", type=Path)
+    parser.add_argument("--continuation", choices=("aligned", "same-row"))
     parser.add_argument("--anchors", type=int, choices=(64, 128, 256, 512), default=64)
     parser.add_argument("--chunk", type=int, choices=(16, 32, 64), default=64)
-    parser.add_argument("--sampler", choices=("matched", "assistant"), default="matched")
+    parser.add_argument("--sampler", choices=("matched", "assistant", "spread"), default="matched")
     parser.add_argument("--features", type=Path)
     parser.add_argument("--revisit", choices=RULES)
     parser.add_argument("--turns-per-update", type=int, choices=(BATCH, *accumulation.BATCHES), default=BATCH)
@@ -408,7 +462,7 @@ def entry():
     except ValueError as error:
         parser.error(str(error))
     pilot = args.gpu == "cpu"
-    has_panel = pilot or args.mode == "overlap" or args.capacity_replay is not None
+    has_panel = bool(args.features)
     args.out.mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGUSR1, request_stop)
     signal.signal(signal.SIGTERM, request_stop)

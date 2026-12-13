@@ -66,7 +66,7 @@ def loss_and_stats(prediction, draft, hidden, teacher, actual, valid, mode="pref
     return objective, summary
 
 
-def distill(model, target, row, cuts, mode):
+def prepare(model, target, row, cuts):
     """One frozen teacher pass supplies the prefix features and all label distributions."""
     prefix, answer = row["prompt_ids"], row["completion_ids"]
     ids = torch.tensor(prefix + answer, device=next(model.parameters()).device)
@@ -80,5 +80,47 @@ def distill(model, target, row, cuts, mode):
         predecessor = target.get_input_embeddings()(ids[index])
     memory = model.memory(features)
     prediction = model(memory, anchors, predecessor[:, 0])
-    draft = target.get_output_embeddings()(prediction) + model.correction(predecessor)
-    return loss_and_stats(prediction, draft, hidden, teacher, ids[index+1], valid, mode)
+    return prediction, predecessor, hidden, teacher, ids[index+1], valid
+
+
+def distill(model, target, row, cuts, mode):
+    prediction, previous, hidden, teacher, actual, valid = prepare(model, target, row, cuts)
+    draft = target.get_output_embeddings()(prediction) + model.correction(previous)
+    return loss_and_stats(prediction, draft, hidden, teacher, actual, valid, mode)
+
+
+def backward_prefix(model, target, row, cuts, batch, chunk=64):
+    """Accumulate vocabulary gradients with the same whole-reply loss as distill.
+
+    Each chunk contains complete seven-token windows. The relative weight of a
+    chunk depends on the first disagreement in each window and its valid tail.
+    Weighting chunks by count alone would change the training objective.
+    """
+    if batch <= 0 or chunk <= 0:
+        raise ValueError("Require positive batch and readout chunk sizes")
+    head = target.get_output_embeddings()
+    if any(p.requires_grad for p in head.parameters()):
+        raise ValueError("Freeze Qwen before training the drafter")
+    device = next(model.parameters()).device.type
+    mixed = device == "cuda" or head.weight.dtype == torch.bfloat16
+    with torch.autocast(device, dtype=torch.bfloat16, enabled=mixed):
+        pred, prev, hidden, teacher, actual, valid = prepare(model, target, row, cuts)
+    mass = weights(teacher.argmax(-1), actual, valid, "prefix").sum()
+    grad = torch.empty_like(pred)
+    parts = []
+    for i in range(0, len(cuts), chunk):
+        s = slice(i, i + chunk)
+        x = pred[s].detach().requires_grad_(True)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=mixed):
+            draft = head(x) + model.correction(prev[s])
+            loss, stats = loss_and_stats(x, draft, hidden[s], teacher[s], actual[s], valid[s])
+        # Every start has at least its first valid label with weight 1.5.
+        (loss * (stats[7] / mass) / batch).backward()
+        grad[s] = x.grad
+        stats[:2] *= stats[[7, 6]]
+        parts.append(stats)
+        del draft, x, loss
+    pred.backward(grad)
+    totals = torch.stack(parts).sum(0)
+    totals[:2] /= totals[[7, 6]]
+    return totals

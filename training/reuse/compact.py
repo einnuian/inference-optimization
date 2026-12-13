@@ -79,8 +79,8 @@ class Compact(nn.Module):
         # Normalize each layer separately. A token's transform never mixes time steps.
         return self.features(torch.cat([rms(t) for t in features], -1))
 
-    def forward(self, memory, anchors, embeddings):
-        """Row a predicts token a+1. Only memory[0:a] and embedding[a] are visible."""
+    def mix(self, memory, anchors, embeddings):
+        """Only rows strictly before an anchor and its own embedding are visible."""
         c = self.c
         offsets = torch.arange(-c.window, 0, device=memory.device)
         indexes = anchors[:, None] + offsets
@@ -93,7 +93,12 @@ class Compact(nn.Module):
         mask = F.pad(valid, (0, c.slots), value=True)[:, None, None, :]
         for layer in self.mixers:
             x = layer(x, ctx, mask)
-        return self.final(self.project(rms(x)))
+        return rms(x), bank, valid, indexes
+
+    def forward(self, memory, anchors, embeddings):
+        """The first slot for anchor a predicts the token at a+1."""
+        x, _, _, _ = self.mix(memory, anchors, embeddings)
+        return self.final(self.project(x))
 
     def correction(self, preceding):
         return self.bias_out(rms(self.bias_in(rms(preceding))))
