@@ -393,6 +393,26 @@ For a query $x$, let $Q$ and $K$ denote the two $128\times1024$ matrices. The co
 4. To repeat the capacity comparison, use `same-row-seed-43`, `adapter-seed-43`, `same-row-seed-44` and `adapter-seed-44` as the final argument to `early.sbatch` with 64 starts. These runs vary only the initial weights within each model. The data seed stays at 42.
 5. Check that `initial_sha256` matches between retrieval and adapter within each pair and differs across seeds. Replay each `fixed-0256.pt` together with the original Compact at the corresponding seed. Keep the 256 additional groups paired across all models. Report the difference in mean consecutive matches for each seed. Repeated observations of one group across seeds count as one group when resampling.
 
+### Combine denser supervision with a trained history read
+
+Our original Compact gains matches when we raise the limit on sampled positions. The history read gains matches at the lower limit. The next experiment tests whether the two changes help each other. We fix the data order and initial weights at seed 42. We use the same 2,048 replies and train for 256 updates.
+
+1. Set `panel` to the feature directory from job 14371435.
+2. From the verified source directory, train both models on CPUs.
+
+```bash
+for rule in same-row adapter
+do
+    sbatch --time=11:55:00 --output="$study/logs/%x-%j.log" \
+      training/reuse/early.sbatch prefix 512 "$panel" matched "$rule"
+done
+```
+
+3. Verify 3,235,040 input tokens, 850,568 prediction starts and 5,923,351 labels in each training record. Check the hash of each fixed checkpoint against `trained.json`.
+4. Replay both models with their 64-start versions and both original Compact controls. Use the same 256 additional groups and the fixed weights at update 256 for all six models.
+
+The primary outcome is consecutive matches with 31 candidates. Compare the history read with the adapter at 512 starts. Subtract the corresponding difference at 64 starts, keeping all measurements of each group together. A positive result means that additional supervision increases the relative benefit of the history read. Report the single-path outcome and both comparisons with original Compact as well. Each interval conditions on the six fixed checkpoints. Complete GPU timings measure the cost of the added operations separately.
+
 ### Check whether training gains transfer from a chain to a tree
 
 For a fixed search rule, we measure the additional matches from a change to training. We then measure the same gain on the original single path. Subtracting the chain gain from the tree gain describes how much the search changes the advantage of the trained model. For example, gaining ten matches on a chain and two in a tree gives a difference of −8 across the same windows.

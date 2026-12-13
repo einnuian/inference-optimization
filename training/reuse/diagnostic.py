@@ -141,7 +141,10 @@ def read_compact(path, *, receipt=None):
     spec = payload["signature"]
     if "init_seed" in spec and "progress" in payload:
         raise ValueError("Initialization trials require the fixed checkpoint")
-    fixed = "gate" in spec or "init_seed" in spec or spec.get("continuation") == "adapter"
+    dense_read = "continuation" in spec and spec.get("anchors") == 512
+    if dense_read and "progress" in payload:
+        raise ValueError("Dense architecture trials require the fixed checkpoint")
+    fixed = dense_read or "gate" in spec or "init_seed" in spec or spec.get("continuation") == "adapter"
     if fixed and "progress" not in payload:
         if receipt is None:
             receipt = read(path.parent/"trained.json")
@@ -181,7 +184,7 @@ def read_compact(path, *, receipt=None):
         progress = receipt["progress"] if receipt is not None else payload.get("progress")
         model = restore(spec, progress)
         variant = "gate-" if "gate" in spec else ""
-        name = "prefix-" + variant + model.rule + "-64"
+        name = f"prefix-{variant}{model.rule}-{spec['anchors']}"
     elif spec.get("sampler") == "spread":
         from .revisit import ORIGINAL
         from .spacing import verify_exposure

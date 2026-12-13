@@ -338,10 +338,10 @@ def train(args, target, train, valid, identity, *, intervention=None):
             append(log, record)
             if transfer or step < 2 or ((step+1)*scale) % 32 == 0:
                 print("UPDATE", record, flush=True)
-    if init_seed is not None:
+    if init_seed is not None or (architecture and args.anchors == 512):
         from .initialization import check_counts
         check_counts(args.anchors, progress)
-    if spaced or architecture:
+    if spaced or (architecture and args.anchors == 64):
         from .spacing import verify_exposure
         verify_exposure(progress)
     if wide_prefix:

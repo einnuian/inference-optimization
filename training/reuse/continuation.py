@@ -71,6 +71,11 @@ class Continuation(Compact):
         return self.final(self.project(x) + self.gate(x).tanh() * retrieved)
 
 
+def matched_starts(cap, history, device):
+    """Cross the same-row read and its parameter control with the denser pilot."""
+    return cap == 64 or (cap == 512 and history in ("same-row", "adapter") and device == "cpu")
+
+
 def validate(args):
     from .gated import RULES as GATES
     history = getattr(args, "continuation", None)
@@ -78,27 +83,33 @@ def validate(args):
     allowed = (history in VARIANTS and gate is None) or (gate in GATES and history is None)
     limits = {"cpu": 256, "A6000": 2304, "L40": 2304, "L40S": 2304}
     if (not allowed or args.mode != "prefix" or args.sampler != "matched"
-            or args.anchors != 64 or args.chunk != 64 or not args.features
+            or not matched_starts(args.anchors, history, args.gpu) or args.chunk != 64 or not args.features
             or args.gpu not in limits or args.limit != limits[args.gpu]
             or getattr(args, "turns_per_update", 8) != 8
             or any(getattr(args, key, None) is not None for key in
                    ("capacity", "capacity_replay", "revisit", "pause_after"))
             or getattr(args, "dspark_recipe", False)):
-        raise ValueError("Use one architecture change and the matched 64-start prefix schedule")
+        raise ValueError("Use one architecture change and a registered matched prefix schedule")
 
 
 def restore(spec, progress):
     from .revisit import ORIGINAL
     from .selection import FEATURES
     from .spacing import verify_exposure
-    if (spec["mode"] != "prefix" or spec["order"] != ORIGINAL or spec["anchors"] != 64
+    if (spec["mode"] != "prefix" or spec["order"] != ORIGINAL
+            or not matched_starts(spec["anchors"], spec.get("continuation"), spec["gpu"])
             or spec["seed"] != 42 or spec["batch"] != 8 or spec["chunk"] != 64
             or spec["steps"] != 2304 or spec["selection"] != FEATURES or spec["sampler"] != "matched"
             or (spec["gpu"], spec["limit"]) not in (("cpu", 256), ("A6000|l40|l40s", 2304))
             or {"intervention", "capacity", "revisit", "update_by", "transfer"} & spec.keys()
             or len({"continuation", "gate"} & spec.keys()) != 1):
         raise ValueError("Changed the matched architecture experiment")
-    if progress is not None:
+    if spec["anchors"] == 512:
+        from .initialization import check_counts
+        if progress is None:
+            raise ValueError("Provide the completed dense training record")
+        check_counts(512, progress)
+    elif progress is not None:
         verify_exposure(progress)
         if progress["step"] != spec["limit"]:
             raise ValueError("Expected the fixed training exposure")
