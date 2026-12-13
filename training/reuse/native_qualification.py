@@ -22,8 +22,10 @@ def qualify(args):
     root = args.root
     source(root)
     torch.manual_seed(42)
+    profile = args.profile or "joint"
+    if profile not in ("compact", "joint", "fold"):
+        raise ValueError("CPU qualification supports joint, compact and fold")
     for count in (30, 32):
-        profile = "compact" if args.profile == "compact" else "joint"
         data = requests(root, args.study, count, profile)
         print("INPUTS", count, data["workload"], max(map(len, data["inputs"])), digest(data), flush=True)
     net = target_model(Path(data["paths"]["target"]), device="cpu", disable_mmap=True)
@@ -35,20 +37,25 @@ def qualify(args):
                             attention_mask=torch.ones_like(prompt), pad_token_id=eos[0])
     baseline = ordinary[0, prompt.size(1):].tolist()
     validate_ids(baseline, cap, eos)
-    if profile == "compact":
+    if profile in ("compact", "fold"):
         from . import history_benchmark as history
-        methods = history.methods_for(history.load(root), decoder, net, capture=False)
         warm = [("a", prompt.repeat(1, 3)), ("b", prompt)]
-        checks = check_adapters(methods, warm) + history.checks(methods, warm)
-        print("HISTORY CHECKS", len(checks), flush=True)
-        for (_, p), (target, draft) in methods.items():
+        if profile == "fold":
+            from .fold_benchmark import prepare as fold_methods
+            methods, stats = fold_methods(history.load(root), decoder, net, warm, capture=False)
+            print("FOLDED PROJECTION", stats, flush=True)
+        else:
+            methods = history.methods_for(history.load(root), decoder, net, capture=False)
+            checks = check_adapters(methods, warm) + history.checks(methods, warm)
+            print("HISTORY CHECKS", len(checks), flush=True)
+        for (key, p), (target, draft) in methods.items():
             if hasattr(draft, "generate_tree"):
                 ids, events = draft.generate_tree(target, prompt, cap, set(eos), audit=True)
                 audit_tree(events, ids, set(eos), cap)
             else:
                 ids, events = generate(target, prompt, draft, cap, set(eos), audit=True)
                 replay(events, ids, set(eos), cap)
-            print("POLICY", "compact", p, len(events), ids == serial, ids == baseline, flush=True)
+            print("POLICY", key, p, len(events), ids == serial, ids == baseline, flush=True)
             if ids != (baseline if p == "native" else serial):
                 raise ValueError("Compact differs from the corresponding Qwen verifier")
         return

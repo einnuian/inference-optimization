@@ -34,12 +34,16 @@ def validate_run(data, method, info, checks):
         raise ValueError("Requests or Qwen revision changed")
     if method == "controlled":
         expected = {k: Path(p).name for k, p in paths.items() if k != "target"}
-        if data["profile"] == "compact":
+        if data["profile"] in ("compact", "fold"):
             from .history_benchmark import CHECKPOINT, validate
             if data["compact"] != CHECKPOINT:
                 raise ValueError("Unexpected Compact revision")
             expected["compact"] = CHECKPOINT
-            validate(checks["history"])
+            if data["profile"] == "fold":
+                from .fold_benchmark import validate_checks
+                validate_checks(checks["folding"])
+            else:
+                validate(checks["history"])
         if data["profile"] in RETRIEVAL_PROFILES:
             from .retrieval_benchmark import validate_checks, validate_hashes
             validate_hashes(data["profile"], data["students"])
@@ -226,6 +230,9 @@ def collect(folder, data):
         validate_records(records, data["count"])
     if data["profile"] in ROUTE_PROFILES:
         from .route_benchmark import validate_records
+        validate_records(records, data["count"])
+    if data["profile"] == "fold":
+        from .fold_benchmark import validate_records
         validate_records(records, data["count"])
     if data["profile"] in RETRIEVAL_PROFILES:
         from .retrieval_benchmark import validate_records

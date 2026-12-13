@@ -22,7 +22,7 @@ DEPTH_PROFILES = ("depth", "dspine-depth")
 ROUTE_PROFILES = ("adaptive", "dspine-adaptive")
 WIDTH_PROFILES = ("width", "dspine-width")
 RETRIEVAL_PROFILES = ("retrieval-256", "retrieval-2304")
-PROFILES = ("dspine", "dspark", "joint", "serving", "compact", *CACHE_PROFILES, *DEPTH_PROFILES,
+PROFILES = ("dspine", "dspark", "joint", "serving", "compact", "fold", *CACHE_PROFILES, *DEPTH_PROFILES,
             *ROUTE_PROFILES, *WIDTH_PROFILES, *RETRIEVAL_PROFILES)
 TARGET = ("serial", "hf")
 DSPINE = ("graph-15", "graph-tree-best-flex-shared", "graph-tree-best31-flex-shared",
@@ -77,6 +77,9 @@ def controlled_methods(profile):
     if profile == "compact":
         from .history_benchmark import METHODS
         names.extend(("compact", p) for p in METHODS)
+    if profile == "fold":
+        from .fold_benchmark import methods as projection_methods
+        names.extend(projection_methods())
     if profile in RETRIEVAL_PROFILES:
         from .retrieval_benchmark import methods
         names.extend(methods(profile))
@@ -151,7 +154,7 @@ def requests(root, study, count, profile, *, mirrored=False):
         raise ValueError("Use dspine-width for the mirrored SGLang comparison")
     if profile == "adaptive" and mirrored:
         raise ValueError("Use dspine-adaptive to compare both SGLang process orders")
-    if profile == "compact":
+    if profile in ("compact", "fold"):
         from .history_benchmark import CHECKPOINT, MODEL_PATH
         if mirrored or sha_file(root/"research-reuse-dec12"/MODEL_PATH) != CHECKPOINT:
             raise ValueError("Use the pinned Compact weights and interleaved request order")
@@ -331,6 +334,12 @@ def controlled(args):
         methods.update(history.methods_for(history.load(args.root).cuda(), decoder, net, capture=True))
         info["weights"]["compact"] = history.CHECKPOINT
         checks["history"] = history.checks(methods, warm)
+    if profile == "fold":
+        from .fold_benchmark import prepare as fold_methods
+        from .history_benchmark import CHECKPOINT, load as original
+        group, checks["folding"] = fold_methods(original(args.root).cuda(), decoder, net, warm, capture=True)
+        methods.update(group)
+        info["weights"]["compact"] = CHECKPOINT
     if profile in RETRIEVAL_PROFILES:
         from . import retrieval_benchmark
         group, checks["retrieval"] = retrieval_benchmark.bind(args.root, data, decoder, net, warm)
@@ -375,7 +384,7 @@ def controlled(args):
                         result = run_one(target, draft, p, cases[i], data["cap"], set(eos))
                     counts = {key: result[key] for key in ("rounds", "accepted", "proposed")
                               if key in result}
-                    if (profile in CACHE_PROFILES+DEPTH_PROFILES+ROUTE_PROFILES+WIDTH_PROFILES+RETRIEVAL_PROFILES
+                    if (profile in CACHE_PROFILES+DEPTH_PROFILES+ROUTE_PROFILES+WIDTH_PROFILES+RETRIEVAL_PROFILES+("fold",)
                             and k != "transformers"):
                         counts["trace"] = digest(result["events"])
                     if profile in WIDTH_PROFILES and k == "dspine":

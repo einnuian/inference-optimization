@@ -20,4 +20,8 @@ export REUSE_COMMIT=$(basename "$PWD")
 sha256sum --check --quiet release.sha256
 "$python" -B -m unittest test_native_panel test_graphdraft test_temperature test_static_qwen test_serving \
     test_native_score test_engine_schedule test_task_cost
-exec "$python" -B -u -m training.reuse.native_panel cpu-check --root "$root" --study "${1:?Supply the frozen GSM8K folder}" --out "$TMPDIR"
+profile=${2:-joint}
+if [[ $profile == fold ]]; then
+    "$python" -B -m unittest test_fold_benchmark test_folded test_fold_probe
+fi
+exec "$python" -B -u -m training.reuse.native_panel cpu-check --profile "$profile" --root "$root" --study "${1:?Supply the frozen GSM8K folder}" --out "$TMPDIR"

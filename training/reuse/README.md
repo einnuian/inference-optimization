@@ -276,6 +276,25 @@ sbatch training/reuse/ranking_probe.sbatch fold "$panel" "$original"
 
 The matrix product preserves the formula in real arithmetic. In BF16 the operations round at different points. The recorded differences in scores and paths measure this effect. Check live request time separately.
 
+### Timing the folded projection
+
+1. Set `panel` to the frozen arithmetic study. From the release directory, run the CPU check with the original Qwen and Compact weights.
+
+```bash
+sbatch training/reuse/check_native.sbatch "$panel" fold
+```
+
+2. After the CPU check, compare the original Compact chain with the two captured chains and the two 31-candidate trees. Each GPU allocation also runs ordinary generation and our original drafter through Transformers. Use the same verified release for each command.
+
+```bash
+sbatch training/reuse/native.sbatch fold 8 "$panel"
+sbatch training/reuse/native.sbatch fold 30 "$panel"
+```
+
+3. For the complete arithmetic answers, report GPU time per correct attempt, counting the time spent on all attempts. Report per-token cost and exact agreement with ordinary Qwen separately. Pair the original and folded chains at the same capture setting. Compare both trees at the same width. Keep the native comparison and controlled comparison distinct.
+
+Each warmup checks both captured proposals against their corresponding eager implementation. Each controlled arm must produce repeatable verification paths and the same controlled answer as serial Qwen. The folding test stores the additional matrix size in bytes and the time to assemble it once in `controlled/checks.json`. A separate test compares both output paths on the same seven vectors with alternating order. Each of eight paired measurements averages 16 graph replays. For a workload with multiple requests, add the one-time preparation cost once to the total folded request time.
+
 ### Reproducing a CPU disagreement
 
 Two replays of the same public replacement weights disagree on one additional validation window. Keep the two checkpoints, saved Qwen vectors, software revision and thread count fixed. Request only CPUs on each node type. The A6000 constraint identifies hosts with the earlier CPU configuration.
