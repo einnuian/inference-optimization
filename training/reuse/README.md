@@ -324,3 +324,14 @@ For example, if the anchor is 40, a key at 35 can point to states 36 through 39 
 3. At update 256, compare both `fixed-0256.pt` files with the original 64-start prefix model. Verify that all three runs use the same 2,048 turns, 129,260 starts, 897,637 labels and 3,235,040 input tokens. Count consecutive matches on the same 128 validation windows and replay the comparison on the additional groups.
 
 The comparison between both retrieval models isolates the shift in key position. Comparing each with the original Compact also includes the cost of the extra parameters. A deployment comparison requires timing the retrieval, drafting and Qwen verification together on the same GPU.
+
+## Training coverage and spacing
+
+Training starts identify the places in an answer where the drafter learns to predict the next seven tokens. When two starts lie close together, their training windows can share labels. We measure how often each answer token receives supervision.
+
+The first comparison raises the cap from 64 to 512 starts per turn. Both schedules train on the same turns. The wider sample changes both the coverage and the number of labels. The second comparison keeps the cap at 64. A randomly shifted grid spreads the full windows across each answer. The shorter windows at the end stay fixed so that each slot receives the same number of labels.
+
+1. Set `panel` to the previously verified validation feature directory.
+2. For the 256-update CPU runs, use `sbatch training/reuse/early.sbatch prefix 64 "$panel" matched`, `sbatch training/reuse/early.sbatch prefix 64 "$panel" spread` and `sbatch training/reuse/early.sbatch prefix 512 "$panel" matched`.
+3. For the full 2,304-update runs on an A6000, L40 or L40S, use `sbatch training/reuse/overlap.sbatch --prefix-spread "$panel"` and `sbatch training/reuse/overlap.sbatch --prefix-512 "$panel"`. The 512-start trainer splits the vocabulary projection into groups of 64 starts. Each group contributes its share of the loss for the complete answer.
+4. To train either retrieval model on the full schedule, use `sbatch training/reuse/overlap.sbatch --continuation aligned "$panel"` or `sbatch training/reuse/overlap.sbatch --continuation same-row "$panel"`. Each run checks the label counts before saving the final training receipt.
