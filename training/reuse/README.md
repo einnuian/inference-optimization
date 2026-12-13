@@ -1381,6 +1381,27 @@ python -m training.reuse.branch_summary --panel "$lock" --replay "$replay" --out
 
 6. Read the single row with `primary=1` in `effects.csv`. Multiply its difference and interval by 100 to express the change in percentage points. In `seeds.csv`, divide the counts in `first8` by 256. The denominator includes short continuations. The chain and tree columns count consecutive matches across all starts. In `references.csv`, check how often the two Qwen protocols agree on their first token and on their complete continuation. The protocol comparison changes the history computation and how Qwen computes the labels.
 
+### Separate changes to the history from changes to Qwen's reference
+
+The two recording procedures can change both the earlier Qwen states supplied to Compact and the reference tokens used for scoring. A direct comparison between procedures combines the two effects. To measure each effect separately, score a fixed prediction under each reference and repeat this comparison with the other history.
+
+1. Set `lock`, `replay` and `panel` to the output directories of jobs 14394607, 14394646 and 14372867. From revision `a668765`, submit the score comparison. Job 14395159 ran it on ins021.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=01:15:00 --constraint=mem512 --mem=76G \
+  training/reuse/mtp_replay.sbatch --cross-references --study "$panel" --lock "$lock" --replay "$replay"
+```
+
+2. For each of the nine different continuations, verify the two original score rows for each checkpoint before swapping the reference tokens. The job checks all columns in both rows. Where both references are identical, the score for a given history is already known for both references.
+3. Set `cross` to the new job directory. With the analysis code at `6ddba23`, regenerate all four combinations. The comparison uses the same groups, starts and 12 fitted checkpoints throughout.
+
+```bash
+python3 -m training.reuse.cross_reference_report \
+  --lock "$lock" --replay "$replay" --cross "$cross" --out "$dest"
+```
+
+4. In `levels.csv`, use the row with `history=recorded_causal`, `reference=recorded_causal` and `metric=first8` to reproduce the original gain. For each row, divide the counts by 768. The paired estimates use the same 10,000 resamples of conversation groups. In `changes.csv`, each main effect changes one factor from the original computation to the streamed one. The `held_at` field identifies the setting of the other factor. The interaction measures how much the reference effect changes across histories.
+
 ### Check how rebuilding the prefix changes Qwen and Compact
 
 1. Set `features` to job 14371435 and `contexts` to job 14393909. From revision `6252aa2`, compare both versions of the confirmed Qwen states. Job 14394020 uses 16 threads on ins043.

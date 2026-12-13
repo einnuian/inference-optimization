@@ -316,6 +316,21 @@ Recomputing Qwen's history and generating the reference one token at a time chan
 
 The [per-window data](compact-confirm-windows-14394646.csv) reproduce the input to the [paired estimates](compact-confirm-effects-14394646.csv), [seed totals](compact-confirm-seeds-14394646.csv) and [reference agreement](compact-confirm-references-14394646.csv). Job 14394646 ran revision `ab9ff81`. The SHA-256 of `matches.csv` is `b459ee3b6c644f1a8006c498a13c5532651d3c4d1032c7bcc05b995b987a54f6`.
 
+### Which Qwen computation changes the ranking result?
+
+The 8.59-point gain above uses the recorded history and the recorded Qwen reference. Recomputing the states and targets together gave 8.72 points. Job 14395159 on ins021 measures the effect of each change. For a given history, the score is identical under both references whenever both continuations agree. The job reproduced all 216 original measurement rows on the nine differing continuations and scored each prediction against the other reference.
+
+| States supplied to Compact | Qwen reference | History read | Dense training | Difference in percentage points | Paired 95% interval |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Recorded | Recorded | 562 | 496 | 8.59 | 4.30 to 13.02 |
+| Recorded | Streamed | 562 | 492 | 9.11 | 4.69 to 13.67 |
+| Recomputed | Recorded | 560 | 497 | 8.20 | 3.91 to 12.63 |
+| Recomputed | Streamed | 560 | 493 | 8.72 | 4.43 to 13.15 |
+
+The eight-choice lead falls by three matches when only the states change. It rises by four when only the references change. The net effect is one additional match in 768 attempts. Each comparison uses the same 256 groups and three fitted initializations. These paired checks measure sensitivity to the computation. Generalization to a new task remains open. The intervals for the difference in consecutive matches with 31 candidates all include zero.
+
+The [four paired comparisons](compact-cross-levels-14395159.csv) give the sums, differences and intervals. The [changes by model](compact-cross-changes-14395159.csv) count gains and losses. The [216 rescored rows](compact-cross-swapped-14395159.csv) preserve the history label in `protocol`. Each uses the opposite reference. The [reproduction procedure](../../../training/reuse/README.md#separate-changes-to-the-history-from-changes-to-qwens-reference) describes the integrity checks.
+
 ### What the learned retrieval contributes at inference
 
 [Job 14392564](retrieval-ablation-14392564.csv) changes the history read while holding the trained weights fixed at update 256. For each of the five models we reproduced the original chain and base match counts on all 256 additional windows. The base prediction omits the correction for the preceding token. We then ranked paths in trees with 15 and 31 candidates.
