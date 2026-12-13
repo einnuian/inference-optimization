@@ -723,6 +723,13 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch rout
 3. Compare `adaptive` with `d15-w31` and `d23-w31` in `paths.jsonl`. Count every advance as one Qwen call after prefill. For the adaptive rule, count every nonterminal advance of at least 16 as one subsequent long proposal. Its first proposal always uses 15 positions.
 4. Within each fixed depth, compare 15, 31, 47 and 63 candidates. The larger trees use the same ranking and supply the same first 31 paths at every start. Each candidate count follows its own sequence through the answer. The adaptive rule runs independently with one cache. The 47- and 63-candidate replays estimate call counts. A GPU implementation needs separate checks of memory layout, token agreement and time.
 
+### Summarize the replay of adaptive depth and wider trees
+
+1. Pass the arithmetic folder on its own to `python3 -m training.reuse.route_summary "$math"`. For the 30 mixed prompts, run `python3 -m training.reuse.route_summary "$first" "$additional"`. Add `--contrasts` to obtain paired changes in verification calls.
+2. Inspect the reported agreement of the 15-position and 31-position trajectories with the earlier CPU runs. The exporter verifies each prompt and answer against the ordered inputs from jobs 14390049, 14390050 and 14392260. It checks every step against the verified count and the proposal length. A change in a control trajectory identifies a numerical or implementation difference to investigate.
+3. Count the short passes, long passes and switches on the adaptive path. At constant prefill cost, `break_even_cost_ratio` equals the reference call count divided by the new call count. For example, a ratio of 1.05 allows a 5% increase in mean round time before the saved calls cease to help. Check this estimate against the measured GPU times for both fixed depths.
+4. Interpret the intervals as exploratory. The exporter draws 10,000 paired samples within each question length quartile or each source of mixed prompts. It keeps all methods together on each draw.
+
 ## Measure when a longer proposal helps
 
 1. From the staged source directory, submit the controlled comparison on the 30 conversation prompts. Use the same selection file and wheel as in the fixed depth study.
