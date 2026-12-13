@@ -261,6 +261,21 @@ Add `--trace-ranks` to a compact validation replay with `--replay "$panel"`. Aft
 
 Run `python3 -m training.reuse.on_path "$panel" --replay "$paired_replay"` to compare two hypothetical trees with fourteen nodes each. One tree follows both leading choices at the root for seven positions. The other places a single second choice at each of the seven positions along the main path. The summary also counts how far the model would advance with the opening token supplied or its first mistake corrected. A supplied token contributes to the total. The analysis leaves the checkpoint selection and the GPU timings unchanged.
 
+### Measuring projection rounding in Compact
+
+NarrowSpec, Section 2.3, precomputes the product of two output matrices. Compact also uses a learned RMS normalization and predecessor scores. We compute `W diag(gamma) P` once in FP32, then store the result in BF16. For each slot `x`, divide the base scores by `sqrt(mean((P x)^2) + epsilon)` before adding the transition scores. The output matrix now has 1,024 inputs per token. Qwen keeps its original 4,096 inputs and full vocabulary.
+
+1. Set `panel` to the saved features from job 14371435 and `original` to the paired replay from job 14392844.
+2. From the release directory, submit the CPU check.
+
+```bash
+sbatch training/reuse/ranking_probe.sbatch fold "$panel" "$original"
+```
+
+3. In `paired.csv`, compare consecutive matches for the two chains and the two 31-candidate trees. The program first verifies every unmodified chain against the recorded checkpoint. It uses all 256 additional groups. The `keep` columns protect the seven greedy choices and then fill the remaining positions in score order. Each displaced path takes one position in the original tree.
+
+The matrix product preserves the formula in real arithmetic. In BF16 the operations round at different points. The recorded differences in scores and paths measure this effect. Check live request time separately.
+
 ### Reproducing a CPU disagreement
 
 Two replays of the same public replacement weights disagree on one additional validation window. Keep the two checkpoints, saved Qwen vectors, software revision and thread count fixed. Request only CPUs on each node type. The A6000 constraint identifies hosts with the earlier CPU configuration.
