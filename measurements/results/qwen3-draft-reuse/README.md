@@ -89,6 +89,24 @@ The `shortlist` column uses the highest-scoring next token from the same candida
 
 Jobs 14389735 and 14389736 generated the two halves. Job 14389737 paired them at revision `d18d913`. The data check traced 20,717 generated turns through 55 source exports. Training and validation shared 27 source exports. Across 18,618 training turns and 2,098 validation turns, we found zero shared turn, conversation or group identifiers and zero identical prompt token sequences. One generated turn fell outside the retained splits. The check covers exact overlaps in the local data. Similar wording and prior exposure in released models remain possible.
 
+## Ranking and reusing previous text with our drafter
+
+We keep Compact's weights at update 2,304 and use the same 256 validation windows throughout. Each window begins at a fixed point in a conversation. We count consecutive correct proposals up to the first error or the end of a seven-token block. The [branching comparison](compact-rank-14390489.csv) changes how we allocate candidates. The [history comparison](compact-copy-14390561.csv) allows earlier text to supply candidates within the same tree size.
+
+| Proposal rule | 15 candidates | 31 candidates |
+| --- | ---: | ---: |
+| Rank complete paths | 430 | 483 |
+| Rank complete paths with halved scores | 405 | 451 |
+| Copy one following token | 441 | 491 |
+| Copy a continuation of the current text | 488 | 539 |
+| Also query with promising branches | **500** | **556** |
+
+The original single chain matched 293 tokens. The earlier recursive tree matched 406 at width 15. Ranking entire paths raised that count by 24. Increasing the width to 31 added 53 more. Halving the scores at width 31 lost 32 matches.
+
+To copy a continuation, we find the longest recent phrase of up to eight tokens that occurred earlier. We copy up to four following tokens from text that Qwen already processed. The last row also lets the first four ranked nodes extend the query. For example, a proposed word can complete a phrase that appears earlier in the prompt. The search can then propose what followed that phrase. Each copied token occupies one of the same 31 positions, and Qwen verifies every candidate.
+
+At width 31, branch queries and copying improved 39 windows and hurt four relative to path ranking alone. Across all windows, 73 additional matches give a mean gain of 0.285 tokens per window. The exploratory paired 95% interval runs from 0.188 to 0.391. Relative to copying from the current text alone, the additional queries supplied 17 matches. These windows informed development. Testing whole sequences establishes how often a running decoder revisits useful phrases. Measuring GPU time also accounts for lookup and tree construction.
+
 ## First reuse experiment
 
 On the shared RTX A6000, fresh DSpark delivered 112.11 tokens per second. The two-check reuse policy delivered 112.47. All 20 pairs matched each other, and both approaches matched ordinary greedy Qwen on 10 of 20 pairs. Resampling ten prompts with repeats together gives a 95% interval of 0.990 to 1.014 for the rate ratio. The sample supports a tie. The rule skipped eight drafter calls in 442 verification steps.
