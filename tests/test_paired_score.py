@@ -79,7 +79,9 @@ class PairedAccounting(unittest.TestCase):
                 self.assertAlmostEqual(a["gpu_s_per_correct"], 20/14)
                 b = next(x for x in pairs if x["method"] == "joint/depth31"
                          and x["reference"] == "separate/depth31")
-                self.assertEqual((b["omit_min"], b["omit_max"], b["speedup"]), (2., 2., 2.))
+                self.assertEqual((b["throughput_ratio_omit_min"], b["throughput_ratio_omit_max"],
+                                  b["throughput_ratio"], b["exact_output_speedup"]), (2., 2., 2., 2.))
+                self.assertNotIn("speedup", b)
                 self.assertEqual(b["correct_saving"], .5)
                 self.assertTrue(b["same_advances"])
                 self.assertEqual(b["identical_answers"], 16)
@@ -96,6 +98,21 @@ class PairedAccounting(unittest.TestCase):
             self.assertEqual(b["correct_saving"], "")
             self.assertFalse(b["same_advances"])
             self.assertEqual(b["identical_answers"], 15)
+            self.assertEqual(b["exact_output_speedup"], "")
+            self.assertEqual(b["throughput_ratio"], 2.)
+            self.assertNotIn("speedup", b)
+
+    def test_token_lengths_can_inflate_a_rate_without_finishing_earlier(self):
+        with TemporaryDirectory() as tmp:
+            data = sample(Path(tmp), False)
+            records, _ = collect(Path(tmp), data)
+            for row in records["joint/chain"].values():
+                row["ids"] = [[2, 5, 9], [1, 3, 9]]
+            _, pairs, _ = summarize_runs(records, data, grader)
+            b = next(x for x in pairs if x["method"] == "joint/chain" and x["reference"] == "joint/serial")
+            self.assertEqual(b["throughput_ratio"], 2.)
+            self.assertEqual(b["correct_saving"], 0.)
+            self.assertEqual(b["exact_output_speedup"], "")
 
     def test_reject_reordered_runs_devices_or_data(self):
         with TemporaryDirectory() as tmp:

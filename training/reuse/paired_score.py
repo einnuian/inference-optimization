@@ -122,7 +122,9 @@ def contrast(rows, reference):
         raise ValueError("Need matching pairs and repeats")
     ratio = a["tokens_s"]/b["tokens_s"]
     c, d = a["gpu_s_per_correct"], b["gpu_s_per_correct"]
-    return dict(speedup=ratio, token_saving=1-1/ratio, correct_saving=1-c/d if c and d else "",
+    exact = all(x["outputs"] == y["outputs"] for x, y in zip(rows, reference, strict=True))
+    return dict(throughput_ratio=ratio, exact_output_speedup=b["seconds"]/a["seconds"] if exact else "",
+                token_saving=1-1/ratio, correct_saving=1-c/d if c and d else "",
                 identical_answers=sum(i == j for x, y in zip(rows, reference)
                                       for i, j in zip(x["outputs"], y["outputs"])),
                 identical_groups=sum(x["outputs"] == y["outputs"] for x, y in zip(rows, reference)))
@@ -171,15 +173,16 @@ def summarize_runs(records, data, grading):
             def subset(drop=None, rep=None):
                 def keep(x):
                     return x["key"][1] != drop and (rep is None or x["key"][0] == rep)
-                return contrast(list(filter(keep, rows)), list(filter(keep, reference)))["speedup"]
+                return contrast(list(filter(keep, rows)), list(filter(keep, reference)))["throughput_ratio"]
             sensitivity = [subset(i) for i in groups]
             result = contrast(rows, reference)
             matched = (all(x["steps"] == y["steps"] and x["outputs"] == y["outputs"]
                            for x, y in zip(rows, reference)) if base == primary else "")
             comparisons.append(dict(method=name, reference=base, **result,
-                                    same_advances=matched, speedup_first=subset(rep=0),
-                                    speedup_second=subset(rep=1), omit_min=min(sensitivity),
-                                    omit_max=max(sensitivity)))
+                                    same_advances=matched, throughput_ratio_first=subset(rep=0),
+                                    throughput_ratio_second=subset(rep=1),
+                                    throughput_ratio_omit_min=min(sensitivity),
+                                    throughput_ratio_omit_max=max(sensitivity)))
     return scores, comparisons, ledger
 
 
