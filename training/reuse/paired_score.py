@@ -11,6 +11,7 @@ from .native_engine import sgl_usage
 from .native_panel import engines, question_block, schedule
 from .native_score import same_card, validate_run, validate_schedule
 from .paired import export
+from .paired_latency import aggregate, endpoints
 from .paired_benchmark import ARMS, PROFILES, group_record, panel, sequence, verify_warm
 from .paired_probe import POLICIES, summarize
 from .summarize import checked_lines
@@ -65,9 +66,11 @@ def process(path, data, method, phase, timeline):
     timeline[method, phase] = info["begin_ns"], info["end_ns"]
     rows = checked_lines(path/"timing.jsonl", receipt["sha256"])
     for key, row in zip(sequence(data, method, phase), rows, strict=True):
-        if row != group_record(data, key, row["seconds"], row["ids"], row["details"]):
+        primary = {k: v for k, v in row.items() if k != "observed"}
+        if primary != group_record(data, key, row["seconds"], row["ids"], row["details"]):
             raise ValueError("Missing or mismatched request, order or method")
         evidence(row, data)
+        endpoints(row, data, evidence)
     return info, rows
 
 
@@ -139,6 +142,7 @@ def summarize_runs(records, data, grading):
         if set(table) != set(keys):
             raise ValueError("Missing repeat or incomplete group coverage")
         rows = []
+        first = len(ledger)
         for key in keys:
             rep, i = key
             row = table[key]
@@ -149,15 +153,23 @@ def summarize_runs(records, data, grading):
                          outputs=list(map(digest, outputs)), steps=steps)
             rows.append(point)
             stats = row["details"].get("stats", {})
+            ready = endpoints(row, data, evidence)
+            if ready:
+                delivered = row.get("observed", row)["ids"]
+                answers = [grading(j, ids) for j, ids in zip(data["pairs"][i], delivered, strict=True)]
+                ready.update(delivered_grade_a=answers[0], delivered_grade_b=answers[1],
+                             delivered_tokens_a=len(delivered[0]), delivered_tokens_b=len(delivered[1]))
             ledger.append(dict(method=name, repeat=rep, group=i, seconds=row["seconds"],
                                tokens_a=len(outputs[0]), tokens_b=len(outputs[1]),
                                grade_a=grades[0], grade_b=grades[1], calls=stats.get("calls", ""),
-                               overlap=stats.get("overlap", "")))
+                               overlap=stats.get("overlap", ""), **ready))
         metrics[name] = rows
         repeated = sum(table[0, i]["ids"] == table[1, i]["ids"] for i in groups)
         calls = [row["details"]["stats"]["calls"] for row in table.values() if "stats" in row["details"]]
         scores.append(dict(method=name, **totals(rows), repeat_groups=repeated,
                            calls=sum(calls) if calls else ""))
+        if data.get("latency"):
+            scores[-1].update(aggregate(ledger[first:]))
     for name, rows in metrics.items():
         refs = ["successive/serial", "successive/chain", "successive/depth31", "transformers/batch",
                 "joint/serial", "joint/chain", "joint/depth15", "joint/depth23",

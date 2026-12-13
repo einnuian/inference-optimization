@@ -18,6 +18,7 @@ from .joint import order_for
 from .native_panel import LIMIT, begin, finish, requests, validate_ids
 from .paired_decode import POLICIES, generate
 from .paired_probe import summarize
+from .paired_latency import trace
 from .paired_qwen import PairedQwen
 from .pilot import append, run_one
 from .rivals import load_rival
@@ -33,7 +34,8 @@ def panel(root, study, count, profile, mirrored):
     if profile not in PROFILES or mirrored != (profile == "dspine-width") or count not in (8, 24):
         raise ValueError("Use groups of two from the development eight or the remaining 24")
     data = requests(root, study, count, profile, mirrored=mirrored)
-    return dict(data, pairs=[list(range(i, i+2)) for i in range(0, count, 2)], controls=list(ARMS))
+    return dict(data, pairs=[list(range(i, i+2)) for i in range(0, count, 2)],
+                controls=list(ARMS), latency=True)
 
 
 def sequence(data, method, phase):
@@ -114,7 +116,7 @@ def unpad(rows, cap, eos, pad):
     return result
 
 
-def measure(engine, drafts, name, prompts, cap, eos, *, audit=False):
+def measure(engine, drafts, name, prompts, cap, eos, *, audit=False, mark=None):
     mode, policy = name.split("/")
     if mode == "transformers":
         stops = sorted(eos)
@@ -131,15 +133,24 @@ def measure(engine, drafts, name, prompts, cap, eos, *, audit=False):
         return elapsed, unpad(rows, cap, eos, stops[0]), {}
     states = drafts[POLICIES[policy]]
     if mode == "successive":
-        # This is the elapsed time for two consecutive original decode calls.
-        rows = [run_one(engine.banks[0], states[0], POLICIES[policy] or policy, p, cap, eos, audit)
-                for p in prompts]
-        return (sum(x["seconds"] for x in rows), [x["ids"] for x in rows],
+        # Retain the original sum, then measure both return times on a second pass.
+        if mark is not None:
+            torch.cuda.synchronize()
+            start = time.perf_counter()
+        rows = []
+        for i, p in enumerate(prompts):
+            rows.append(run_one(engine.banks[0], states[0], POLICIES[policy] or policy, p, cap, eos, audit))
+            if mark is not None:
+                mark(i, time.perf_counter()-start)
+        elapsed = time.perf_counter()-start if mark is not None else sum(x["seconds"] for x in rows)
+        return (elapsed, [x["ids"] for x in rows],
                 dict(rounds=[x["rounds"] for x in rows], accepted=[x["accepted"] for x in rows]))
     joint = mode == "joint"
     torch.cuda.synchronize()
     start = time.perf_counter()
-    pair, calls = generate(engine, prompts, states, policy, cap, eos, joint=joint, audit=audit)
+    when = None if mark is None else lambda i: mark(i, time.perf_counter()-start)
+    pair, calls = generate(engine, prompts, states, policy, cap, eos, joint=joint, audit=audit,
+                           finished=when)
     torch.cuda.synchronize()
     elapsed = time.perf_counter()-start
     stats = summarize(pair, calls, cap, eos, policy, joint)
@@ -187,7 +198,15 @@ def controlled(args):
         for key in sequence(data, "controlled", None):
             rep, i, offset, name = key
             prompts = [cases[j] for j in data["pairs"][i]]
-            record = group_record(data, key, *measure(engine, drafts, name, prompts, data["cap"], eos))
+            def one(mark):
+                return measure(engine, drafts, name, prompts, data["cap"], eos, mark=mark)
+
+            if name == "transformers/batch":
+                record = group_record(data, key, *one(None))
+            else:
+                result, observed = trace(key, one)
+                record = group_record(data, key, *result)
+                record["observed"] = observed
             append(stream, record)
             if offset+1 == len(ARMS):
                 print("COMPLETED GROUP", rep, i, flush=True)

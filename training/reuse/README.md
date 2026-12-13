@@ -1000,3 +1000,11 @@ python3 -m training.reuse.paired_export --folder "$allocation" --root "$root" --
 ```
 
 The exporter verifies the input questions, hardware identities and both repeats. It regrades every completion. For the first paired release at `daacc9b`, it reconstructs the original headers and checks every saved value. Each exported table uses the new names. The original files stay in place.
+
+### Separate completion times from the rate for a pair
+
+The first paired release (`daacc9b`) records elapsed time for a whole pair. The follow-up keeps the same command and primary timing. Each method that exposes two completion times gets a second pass with one clock reading at each completion. The order of those passes reverses on the second repeat. Every duration begins when the timed method receives the two tokenized prompts.
+
+1. In `groups.csv`, read `latency_a` and `latency_b` with the `endpoint` column. For `host_tokens`, the decoder has the complete answer on the CPU. For `single_return`, the earlier one-request decoder has returned the answer. For `batch_return`, Transformers or SGLang has returned both answers together. A synchronous batch exposes a single return time. The two equal values describe that interface. The engine may finish its internal calculations for one answer earlier.
+2. For the extra timed passes, check the two delivered lengths and grades alongside the primary results. The observation records when the first answer finishes even when the second answer reaches the length limit. Subtract `mean_first_ready_s` from `mean_both_ready_s` to find the average gap between completions.
+3. In `totals.csv`, inspect `tracked_same_groups`. The time ratio divides elapsed time with completion clocks by the original elapsed time. Reporting the ratio requires identical sequences and counters across both passes in every group. Run variation and the cost of collecting the extra times both affect this ratio. The primary throughput and cost calculations use the original timing pass only.

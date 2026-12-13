@@ -92,7 +92,7 @@ fi
 args=(--gpu "$gpu" --root "$root" --study "$panel" --out "$out")
 if [[ $program == paired_panel ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_paired_benchmark test_paired_native test_paired_score \
-        test_paired_qwen test_paired_decode test_paired_probe test_paired_panel test_paired_parity
+        test_paired_qwen test_paired_decode test_paired_probe test_paired_panel test_paired_parity test_paired_latency test_paired_export
 fi
 cmd=(-B -u -m "training.reuse.$program")
 prepare=("${args[@]}" --count "$count" --profile "$profile")
