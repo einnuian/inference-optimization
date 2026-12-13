@@ -341,6 +341,28 @@ Here $s=h_i$ for the context model and $s=e_p$ for the token control. The symbol
 
 During training, the drafter receives the recorded predecessor for each transition. During generation, it receives its own preceding prediction or the current anchor. The tree calculation evaluates multiple predecessors at once. The context model always computes its scales from the drafter's own predicted states. The evaluation code consults the reference continuation after proposing the block.
 
+### Compare the two corrections during training
+
+1. Set `panel` to the verified validation feature directory. Use the same random seed, initialization, training order and up to 64 starts per reply for the original model and both gates.
+2. From the verified release directory, run the two CPU pilots. Each processes 2,048 replies in 256 updates.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/early.sbatch prefix 64 "$panel" matched gate-token
+sbatch --output="$study/logs/%x-%j.log" training/reuse/early.sbatch prefix 64 "$panel" matched gate-context
+```
+
+3. After both pilots finish, set `runs` to the release directory under `$study/pilot`. Set `original` to the original matched 64-start model's `fixed-0256.pt`. Replay all three models on the same saved Qwen histories.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/diagnostic.sbatch \
+    --replay "$panel" --trace-ranks --compact "$original" \
+    "$runs/prefix-matched-64-gate-token/fixed-0256.pt" \
+    "$runs/prefix-matched-64-gate-context/fixed-0256.pt"
+```
+
+4. Compare consecutive predictions on the 128 selection windows and the 256 additional windows separately. The original model measures the effect of adding each gate. The token gate controls for the added parameters when testing the effect of context. The checkpoints and their training receipts must agree on the weight digest, inputs and training exposure.
+5. For a full training comparison, use `sbatch training/reuse/overlap.sbatch --gate token "$panel"` and `sbatch training/reuse/overlap.sbatch --gate context "$panel"` on the development GPU partition. The full schedule saves the final weights at update 2,304. Each deployment comparison also needs the original Compact, the corresponding single path and ordinary Qwen on the same device.
+
 ## Training coverage and spacing
 
 Training starts identify the places in an answer where the drafter learns to predict the next seven tokens. When two starts lie close together, their training windows can share labels. We measure how often each answer token receives supervision.
