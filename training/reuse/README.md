@@ -656,6 +656,22 @@ python3 -m training.reuse.transfer_summary --contrasts "$even_run" "$odd_run"
 
 The exporter checks the prompt and answer hashes, token counts, stop flags and order against the earlier experiments. It verifies every advance of the five previously measured conversation controls. For each contrast, it divides the total number of new calls by the number in the control. A positive saving means that the change removes calls. Each of the 10,000 draws keeps the compared methods together for a given answer. The math comparison resamples within question-length quartiles. The conversation comparison resamples the 64 groups.
 
+### Choose the next DSpine depth from the previous advance
+
+A short proposal can return 15 matches and one Qwen token. Begin at depth 15. When the last check advances at least 16 tokens, use 23 positions for the next proposal. Otherwise use 15. Both computations share the same stored history. Every tree gives Qwen 31 candidate nodes.
+
+1. Set `math` to the recorded L40S directory described above. Set `additional` to the directory with the twenty recorded CPU answers from job 14371660.
+2. From the verified release, run the three CPU replays.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch routes math "$math"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch routes first "$study"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch routes additional "$additional"
+```
+
+3. Compare `adaptive` with `d15-w31` and `d23-w31` in `paths.jsonl`. Count every advance as one Qwen call after prefill. For the adaptive rule, count every nonterminal advance of at least 16 as one subsequent long proposal. Its first proposal always uses 15 positions.
+4. Within each fixed depth, compare 15, 31, 47 and 63 candidates. The larger trees use the same ranking and supply the same first 31 paths at every start. Each candidate count follows its own sequence through the answer. The adaptive rule runs independently with one cache. The 47- and 63-candidate replays estimate call counts. A GPU implementation needs separate checks of memory layout, token agreement and time.
+
 ## Reduce the time Qwen spends verifying a proposal
 
 Grouping the query, key and value projections lets the GPU compute all three in one launch. The same operation groups the gate and up projections in each feed-forward layer. Each weight stays at its original address. The grouped kernel keeps the original matrix tiles and the order of the partial sums. The second change combines query and key normalization, rotary position encoding and cache writes. It preserves the separate BF16 rounding of each product.

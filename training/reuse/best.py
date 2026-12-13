@@ -8,7 +8,9 @@ from .fork import Packed
 
 def reference(logp, rows=15):
     """Expand the highest-mass pending edge. Break ties by parent, then lane index."""
-    if (logp.ndim != 4 or logp.shape[-2:] != (16, 16) or not 1 <= rows <= 31
+    # The reference can price 63 candidates offline. GPU kernels enforce
+    # their own supported widths and continue to use up to 31 candidates.
+    if (logp.ndim != 4 or logp.shape[-2:] != (16, 16) or not 1 <= rows <= 63
             or logp.size(0) < 1 or logp.size(1) not in (7, 11, 15, 23, 31)
             or not torch.isfinite(logp).all() or (logp > 0).any()):
         raise ValueError("Expect a finite table of log probabilities")
