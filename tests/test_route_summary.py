@@ -27,6 +27,11 @@ class RouteSummaryTest(unittest.TestCase):
             self.assertEqual((x["checks"], x["new_checks"], x["fewer"]), (4*n, 3*n, n))
             self.assertEqual((x["saving"], x["low"], x["high"]), (25, 25, 25))
             self.assertAlmostEqual(x["break_even_cost_ratio"], 4/3)
+            values[0]["d31-w63"] = 2
+            for pair, ref in zip(contrasts(values)[-2:], ("d23-w63", "d15-w31"), strict=True):
+                self.assertEqual((pair["method"], pair["reference"]), ("d31-w63", ref))
+                self.assertEqual((pair["fewer"], pair["ties"], pair["new_checks"]), (1, n-1, 4*n-2))
+                self.assertAlmostEqual(pair["saving"], 50/n)
             with self.assertRaises(ValueError):
                 contrasts(values[:-1])
             with self.assertRaises(ValueError):

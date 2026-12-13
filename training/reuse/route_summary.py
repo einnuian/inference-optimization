@@ -75,6 +75,8 @@ def contrasts(rows):
     pairs = [("d15-w31", "d23-w31"), ("d23-w31", "d31-w31"),
              ("d23-w31", "adaptive"), ("d15-w31", "adaptive")]
     pairs += [(f"d{d}-w31", f"d{d}-w{width}") for d in DEPTHS for width in (15, 47, 63)]
+    # Separate the depth effect after widening from the joint change to both axes.
+    pairs += [("d23-w63", "d31-w63"), ("d15-w31", "d31-w63")]
     out = []
     for ref, arm in pairs:
         a, b = (np.array([r[key] for r in rows]) for key in (ref, arm))
