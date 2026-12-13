@@ -23,6 +23,10 @@ if [[ ${1:-} == --compare ]]; then
     shift
     PYTHONPATH=.:tests "$python" -B -m unittest test_tree_comparison test_retrieval_probe test_gated test_initialization
     module=training.reuse.tree_comparison
+elif [[ ${1:-} == --first-choices ]]; then
+    shift
+    PYTHONPATH=.:tests "$python" -B -m unittest test_first_choices test_tree_comparison test_retrieval_probe
+    module=training.reuse.width_probe
 elif [[ ${1:-} == --literal ]]; then
     shift
     PYTHONPATH=.:tests "$python" -B -m unittest test_literal_attention test_literal_probe test_retrieval_probe
