@@ -874,6 +874,24 @@ The remaining columns of the first command give optimistic bounds. For an answer
 
 All six bounds use future information or assume perfect proposals. They measure the opportunity available on these trajectories. Only the four score rules and the chain use predictions available during decoding.
 
+### Verify two requests on separate attention histories
+
+Each request owns its prompt, ordered keys and values, proposal tree and accepted tokens. We prefill each prompt separately. At each subsequent call, we concatenate rows for the Qwen matrix products. We split those rows before applying attention to the two histories. The separate control follows exactly the same order of proposals and host decisions, and runs each verification on its own.
+
+The first pair comes from the eight GSM8K development questions. The original DSpine chain proposes 15 tokens. The three trees use 31 candidates at depths 15, 23 and 31. Two more versions build 63 candidates at depth 31. Both keep the first 31 candidates while the two requests are active. After one terminates, the clipped version still keeps 31. The expanded version uses all 63. The extra comparison with the original 31-candidate implementation measures the work of constructing the larger tree.
+
+1. Set `study` to the experiment root. For a short check use a cap of 32. For a longer check use 512.
+
+```bash
+math="$study/native-runs/a357127bd1ce73ac86a7b3aaa772e6e090876150/L40S-14391272-0"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch pair "$math" 512
+```
+
+2. Check each answer against ordinary Transformers and serial Qwen. Compare the outputs and advances of each joint execution against the separate control.
+3. Verify the number of Qwen calls after prefill. Separate verification uses the sum of both request counts. Joint verification uses the larger of the two counts. A request that ends at prefill takes zero calls.
+
+The CPU test checks the recorded paths and termination. Speed, GPU time and the released SGLang plugin require separate GPU measurements.
+
 ### Time additional DSpine candidates at fixed depth
 
 The [eight-question replay](../../measurements/results/qwen3-draft-reuse/math-depth-routes-14392481.csv) motivates a comparison at depths 23 and 31. At depth 31 the wider tree reduced the number of calls from 121 to 110. Equal prefill times would let a 63-candidate call cost up to 10% more than a 31-candidate call before losing that gain. At depth 23 the corresponding allowance is 3.39%.

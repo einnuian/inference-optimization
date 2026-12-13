@@ -21,7 +21,12 @@ sha256sum --check --quiet release.sha256
 "$python" -B -m unittest test_ranking_probe test_grid test_graphdraft test_mtp_tree test_temperature
 output="$root/research-reuse-dec12/offline/$REUSE_COMMIT"
 out="$output/$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
-case "${1:?Choose 0, 1, score, compact, fold, transfer, discount or routes}" in
+case "${1:?Choose 0, 1, score, compact, fold, transfer, discount, pair or routes}" in
+    pair)
+        test "$#" = 3
+        "$python" -B -m unittest test_paired_qwen test_paired_decode test_paired_probe
+        exec "$python" -B -m training.reuse.paired_probe --root "$root" --out "$out" --math "$2" --cap "$3"
+        ;;
     fold)
         test "$#" = 3
         "$python" -B -m unittest test_folded test_fold_probe
