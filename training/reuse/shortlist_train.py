@@ -191,8 +191,17 @@ def run(folder, teacher, data, panel, identity):
     spec = signature(order, initial)
     students, optimizers = initialize(initial)
     del initial
+    fit(folder, teacher, data, panel, identity, order, spec, students, optimizers,
+        resume=restore, advance=update, finish=publish)
+
+
+def fit(folder, teacher, data, panel, identity, order, spec, students, optimizers,
+        *, resume, advance, finish):
+    """Run aligned students on the same fixed milestones and batch boundaries."""
+    if set(students) != set(optimizers) or list(students) != spec["arms"]:
+        raise ValueError("Student set or training order changed")
     last = folder/"last.pt"
-    p = restore(last, students, optimizers, spec)
+    p = resume(last, students, optimizers, spec)
     stem = f"{identity['slurm']}-{uuid.uuid4().hex[:8]}"
     write_json(folder/f"run-{stem}.json", dict(runtime=identity, signature=spec,
                initial_progress=p, trainable=sum(x.numel() for x in students["original"].parameters())))
@@ -205,12 +214,12 @@ def run(folder, teacher, data, panel, identity):
             step = p["step"]
             if not stopped() and step in MILESTONES and p["validated"] != step:
                 metrics = {}
-                for k in RULES:
+                for k in students:
                     m = validate_rollout(students[k], teacher, panel, stopped)
                     if m is None:
                         break
                     metrics[k] = m
-                if len(metrics) == len(RULES):
+                if len(metrics) == len(students):
                     p["validated"] = step
                     p["curve"][str(step)] = metrics
                     append(log, dict(step=step, validation=metrics))
@@ -220,11 +229,11 @@ def run(folder, teacher, data, panel, identity):
             if stopped():
                 raise SystemExit(75)
             if step == LIMIT:
-                publish(folder, students, spec, p)
+                finish(folder, students, spec, p)
                 print("TRAINED", p, flush=True)
                 return
             t = time.perf_counter()
-            record = update(students, optimizers, teacher, data, order, p, stopped)
+            record = advance(students, optimizers, teacher, data, order, p, stopped)
             if record is None:
                 continue
             record["seconds"] = time.perf_counter()-t
