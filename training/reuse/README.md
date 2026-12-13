@@ -363,6 +363,20 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/diagnostic.sbatch \
 4. Compare consecutive predictions on the 128 selection windows and the 256 additional windows separately. The original model measures the effect of adding each gate. The token gate controls for the added parameters when testing the effect of context. The checkpoints and their training receipts must agree on the weight digest, inputs and training exposure.
 5. For a full training comparison, use `sbatch training/reuse/overlap.sbatch --gate token "$panel"` and `sbatch training/reuse/overlap.sbatch --gate context "$panel"` on the development GPU partition. The full schedule saves the final weights at update 2,304. Each deployment comparison also needs the original Compact, the corresponding single path and ordinary Qwen on the same device.
 
+### Apply the branch ranking rule to Compact
+
+1. Set `weights` to the checkpoint that produced the Compact predictions in `replay`. Set `panel` to the original validation features. Run the CPU comparison from the verified release directory.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --ranking \
+    --features "$panel" --replay "$replay" --compact "$weights"
+```
+
+2. Check the three agreement counts in `checks.json`. All three must be zero before using `tree.csv`. The code reproduces the original Compact predictions on the same 256 additional windows. Each window comes from a distinct group. These windows already informed development.
+3. Compare the full chain with the original 15-node tree and the new 15-node search. Within the new search, vary the number of nodes at a fixed score divisor. Then hold the number of nodes fixed and change the divisor. Every version uses the same seven positions and 16 candidates per position.
+
+The table reports total consecutive matches and the mean change per window. The 95% intervals use 10,000 paired draws of the 256 groups. A seven-token window can contribute at most seven matches. The score excludes Qwen's correction. It measures progress on fixed prefixes. Timing full answers also captures how each choice changes the next prefix.
+
 ## Training coverage and spacing
 
 Training starts identify the places in an answer where the drafter learns to predict the next seven tokens. When two starts lie close together, their training windows can share labels. We measure how often each answer token receives supervision.
