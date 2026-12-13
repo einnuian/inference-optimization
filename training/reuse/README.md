@@ -600,6 +600,47 @@ done
 
 The additional windows already guided experiments. Their intervals describe variation across these groups with the three fitted pairs fixed. Six models trained on the same replies give three paired estimates of sensitivity to starting weights.
 
+## Test extra training positions with a smaller output vocabulary
+
+Each Compact student starts from the same random weights. Each sees the same 2,048 replies on one CPU node. A single frozen Qwen pass supplies the three students with identical features and labels. The original loss uses up to 64 starts per reply and scores all 151,936 tokens. The other two students retain that loss and add a second objective.
+
+| Student | Additional starts | Output IDs in the additional objective |
+| --- | --- | --- |
+| Original | None | None |
+| Repeat | Cycle through complete windows from the first 64 draws | Shared set for this reply |
+| New | Use complete windows from draws 65 through 512 | Shared set for this reply |
+
+The extra windows each have seven labels. Both students receive the same number of extra windows. We collect Qwen's two highest scoring tokens at each distinct position across both sets of extra windows. We take the union and sort by token ID. Both students use that vocabulary, including candidates from the new positions. The comparison asks whether assigning the labels at new starts helps more than revisiting the earlier starts with the same candidate set. Both students can encounter a target token in multiple windows.
+
+We normalize the teacher and student probabilities over the shared set. At every extra slot, we weight the forward Kullback–Leibler divergence by 0.75. Cross-entropy for Qwen's best token and cosine distance to the target state each receive a weight of 0.25. We average the slots equally. The primary loss keeps its original prefix weights. The weight of the extra loss is the ratio of extra starts to primary starts, capped at one. We divide the sum of the primary loss and the weighted extra loss by one plus that weight. Generation uses the original full vocabulary.
+
+1. In a verified source release for commit `88be95e740b772df62157fe19be1669f88c123cb`, set `study` to the experiment directory. Submit the training job from that release.
+
+```bash
+cd "$study/source/88be95e740b772df62157fe19be1669f88c123cb"
+unset REUSE_COMMIT
+panel="$study/offline/cee8f2a1f9714c5394acd5f6bdaae3e4c9041f2c/14371435-0"
+train_id=$(sbatch --parsable training/reuse/shortlist.sbatch "$panel")
+```
+
+2. In the same shell, change to a verified evaluation release that includes `775ae0f3`. Submit the chain and tree comparisons together. The evaluation checks the training release, sampling record, checkpoint hashes and shared initialization.
+
+```bash
+cd "$study/source/775ae0f334f4ff49a60972b0a77a052cb73eda4c"
+joint="$study/pilot/88be95e740b772df62157fe19be1669f88c123cb/shortlist"
+sbatch --constraint=mem512 --time=01:25:00 --dependency="afterok:$train_id" \
+    --kill-on-invalid-dep=yes training/reuse/diagnostic.sbatch --with-trees shortlist \
+    "$panel" --compact \
+    "$study/pilot/fe87a3d5e11bd112d54303201dcc4ac45e433f57/prefix-matched-64/fixed-0256.pt" \
+    "$study/pilot/d259a58dcc671131beb2ff7dba35a1c60bd4a1b3/prefix-matched-512/fixed-0256.pt" \
+    "$study/training/adcd65113cab0e5d2965c3a8cb53231b0b829254/A6000-prefix-2304/last.pt" \
+    "$joint/original-0256.pt" "$joint/repeat-0256.pt" "$joint/new-0256.pt"
+```
+
+3. On the 256 additional groups, compare the number of consecutive chain matches for New against Repeat at update 256. Compare both with Original to estimate the net effect of adding the extra objective. Inspect the changes at 15 and 31 tree candidates on the same windows. Treat the older 64-start run as a reproduction check. The 512-start and 2,304-update runs show what the earlier training procedures achieve at different exposures.
+
+4. In `trained.json`, divide `candidate_rows` by `auxiliary_rows` to get the mean number of classes per extra prediction. Divide `combined_positions` and `primary_positions` by 1,630,622 to measure how much of the answer text receives supervision. The class count measures the size of the student output computation. Qwen still scores the full vocabulary once per distinct extra position. The CPU timing includes shared computation and rotating execution order. Measure actual training and serving costs separately on a GPU.
+
 ## Compare each change with the released implementation and ordinary Qwen
 
 A drafter proposes several tokens, and Qwen checks them together. The native comparisons measure the time each complete implementation takes. The controlled comparisons show how much of that change comes from the proposal rule. For DSpine, we compare our 31-node tree with Tencent's SGLang implementation and ordinary Qwen in SGLang. We then compare that tree with a 15-token chain on the same controlled verifier. The last pair shares the target arithmetic, checkpoint and runtime.
