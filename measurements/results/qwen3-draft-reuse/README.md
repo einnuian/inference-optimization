@@ -313,6 +313,20 @@ The learned read contributes after training. Removing a component from a trained
 
 The experiment used revision `afb023e`. The SHA-256 of the exported summary is `79fc4259fb9e007c3655bac3f23306e35fcd1203699cf0943ecfdce62c214ffa`.
 
+### Test whether Compact can copy a token using the learned history weights
+
+[Job 14393674](compact-votes-14393674.csv) on ins040 used the same retrieval checkpoint as job 14392564. At update 256, the learned read combines earlier Qwen states into a vector. We tested whether the same weights also identify a token worth predicting. Each earlier state voted for the token at its position or the next confirmed token. The votes for repeated tokens add together. Each additional score equals the total vote times the natural logarithm of 16. A vote of one multiplies that token's odds against a token with zero votes by 16 before rounding. Equal weights over the same positions provide a control.
+
+| Additional signal | Chain matches | Matches with 15 candidates | Matches with 31 candidates |
+| --- | ---: | ---: | ---: |
+| Original retrieval | 192 | 326 | 355 |
+| Equal weights on tokens at those positions | 194 | 327 | 357 |
+| Learned weights on tokens at those positions | 196 | 324 | 356 |
+| Equal weights on successors | 194 | 327 | 358 |
+| Learned weights on successors | 183 | 317 | 354 |
+
+[Paired differences](compact-votes-14393674-changes.csv) use one window from each of 256 conversation groups. We resample whole groups 10,000 times with seed 20261213. The largest chain gain amounts to four matches. Four windows improve and three decline. The mean change per window is 0.016 and the 95% interval runs from −0.023 to 0.066. Using the learned weights on successors costs nine matches. With successor votes, the learned weights give the correct first token a unique lead on 15 windows. The original chain already matches that first token on 13 of them. We retain the original retrieval model for timing. These exploratory intervals describe this checkpoint on a reused development set.
+
 ### What changes when we fold the output matrix
 
 [Job 14392894](compact-folding-14392894.csv) replays all 256 additional windows using the same original Compact weights. Each unmodified chain reproduces the previous match length from job 14392844. The [projection test](../../../training/reuse/README.md#measuring-projection-rounding-in-compact) uses the identity in NarrowSpec, Section 2.3, with a separate normalization factor for each slot. We compute the narrower matrix once and store it in BF16. It adds 311,164,928 bytes alongside Qwen's original 1,244,659,712-byte output matrix.

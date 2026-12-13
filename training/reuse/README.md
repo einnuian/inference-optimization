@@ -460,6 +460,22 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --retri
 4. Compare each trained model with the original Compact at update 256. For each retrieval model, compare the learned read with zero contribution, a uniform mean of the eligible states and the latest eligible state. Each substitution keeps the weights fixed. Slots without an eligible state always receive zero.
 5. Interpret the paired differences separately for the chain and the two tree widths. The probe resamples whole groups 10,000 times with seed 20261213. The results measure dependence on the learned read at inference. The adapter training experiment measures what happens when we use the extra parameters for another computation from the beginning.
 
+### Test whether a history weight can identify a useful token
+
+1. Use the features and replay from the preceding retrieval comparison. Set `same_row` to the same-position checkpoint at update 256. Run the following command in the release directory.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --literal \
+    --features "$panel" --replay "$replay" --compact "$same_row"
+```
+
+2. In `literal.csv`, check the five rows for each window. Each proposal keeps the learned state update. The four new methods add votes to the vocabulary scores before the correction for the preceding token. At a history position, `current` selects the token there and `next` selects its confirmed successor. The latest successor can be the current input token. The draft never sees a future label. The `mass` column measures the vote for the first target token. The `unique_best` column marks a unique lead for that token in the vote alone.
+3. From the repository root, reproduce the paired comparison for job 14393674. The command checks the exact published records. Compare its output with `compact-votes-14393674-changes.csv` in the same folder.
+
+```bash
+python3 -m training.reuse.literal_summary measurements/results/qwen3-draft-reuse/compact-votes-14393674.csv
+```
+
 ### Compare trained Compact variants during live decoding
 
 The primary comparison holds the 31-candidate tree fixed and changes the model that supplies its scores. At update 256 we compare the original model, learned retrieval and the original model trained with 512 starts. At update 2,304 we compare the original model, retrieval and the adapter with the same number of parameters as retrieval. The first comparison uses the exact checkpoints from 14390027. The later comparison checks the original weights against 14372475 and reads both new fixed checkpoints from the training runs at revision `9dc735c`.
