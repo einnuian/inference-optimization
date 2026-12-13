@@ -172,12 +172,28 @@ def official(net, draft, policy, prompt, cap, eos):
         raise ValueError("Ordinary generation changed the prompt")
     result = dict(ids=ids, seconds=elapsed, rounds=len(ids)-1, accepted=0)
     if policy == "dspark":
-        if (sample.num_output_tokens != len(ids) or sample.verify_count != len(sample.proposal_lengths)
-                or len(ids) > 1 and not sample.verify_count
-                or not all(0 < w <= 7 for w in sample.proposal_lengths)):
-            raise ValueError("Missing DeepSpec proposals")
-        result.update(rounds=sample.verify_count, accepted=sum(sample.accepted_draft_lengths))
+        result.update(deepspec_usage(sample, len(ids), cap))
     return result
+
+
+def deepspec_usage(sample, length, cap):
+    """DeepSpec can finish the final block before slicing the answer at the cap."""
+    proposals = sample.proposal_lengths
+    accepted = sample.accepted_draft_lengths
+    emitted = sample.acceptance_lengths
+    n = sample.verify_count
+    if (sample.num_output_tokens != length or not 1 <= length <= cap
+            or not n == len(proposals) == len(accepted) == len(emitted)
+            or length > 1 and not n):
+        raise ValueError("Missing DeepSpec proposals")
+    for i, (width, hits, count) in enumerate(zip(proposals, accepted, emitted)):
+        if (any(type(v) is not int for v in (width, hits, count)) or not 1 <= width <= 7
+                or not 0 <= hits <= width or count != hits+1
+                and not (i == n-1 and count == hits == width)):
+            raise ValueError("Invalid DeepSpec block")
+    if (min(cap, 1+sum(emitted)) != length or n and 1+sum(emitted[:-1]) > cap):
+        raise ValueError("Invalid DeepSpec termination")
+    return dict(rounds=n, accepted=sum(accepted), proposed=sum(proposals))
 
 
 def author_dspark(net, model):
@@ -271,8 +287,10 @@ def controlled(args):
                         result = official(target, draft, p, cases[i], data["cap"], eos)
                     else:
                         result = run_one(target, draft, p, cases[i], data["cap"], set(eos))
+                    counts = {key: result[key] for key in ("rounds", "accepted", "proposed")
+                              if key in result}
                     append(out, make_record(k+"/"+p, rep, i, pos, result["seconds"], result["ids"],
-                                           data, rounds=result["rounds"], accepted=result["accepted"]))
+                                           data, **counts))
                 print("PAIRED", rep, i, flush=True)
     info["peak"] = torch.cuda.max_memory_allocated()
     finish(dest, info, checks)

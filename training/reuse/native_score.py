@@ -80,23 +80,33 @@ def same_card(base, other):
         raise ValueError("Different allocation, inputs, target revision or GPU")
 
 
-def usage(row):
+def usage(row, cap=None):
     method = row["method"]
     length, rounds, hits = len(row["ids"]), row["rounds"], row["accepted"]
     if (type(rounds) is not int or type(hits) is not int or min(hits, rounds) < 0
             or rounds > length or length > 1 and not method.endswith("/target") and not rounds):
         raise ValueError("Invalid round counts")
+    if "proposed" in row and type(row["proposed"]) is not int:
+        raise ValueError("Invalid proposal counter type")
     if method.startswith("sglang/"):
         sgl_usage(dict(spec_verify_ct=rounds, spec_num_proposed_drafts=row["proposed"],
                        spec_num_correct_drafts=hits), length, method.split("/")[1])
     elif method.startswith("vllm/"):
         width = 11 if method == "vllm/dspark-open-11" else ENGINES[method.split("/")[1]][1]
-        if not 0 <= hits <= row["proposed"] <= rounds * width or not width and rounds:
+        if (not 0 <= hits <= row["proposed"] <= rounds * width or not width and rounds
+                or rounds and row["proposed"] < max(rounds, width)):
             raise ValueError("Invalid proposal counts")
     elif method in ("target/serial", "target/hf", "transformers/generate"):
         if rounds != length-1 or hits:
             raise ValueError("Invalid undrafted output")
-    elif method != "deepspec/dspark" and not length-1 <= rounds+hits <= length:
+    elif method == "deepspec/dspark":
+        # Older receipts have no proposal total. DeepSpec counts hits before slicing.
+        proposed = row.get("proposed", 7*rounds)
+        allowance = 7 if cap is None or length == cap else 0
+        if (not max(hits, rounds) <= proposed <= rounds*7
+                or not length-1 <= rounds+hits <= length+allowance):
+            raise ValueError("Invalid DeepSpec counts")
+    elif not length-1 <= rounds+hits <= length:
         raise ValueError("Accepted positions and corrections disagree with length")
 
 
@@ -168,7 +178,9 @@ def collect(folder, data):
                     expected = make_record(name, rep, i, j, row["seconds"], row["ids"], data)
                     if any(row[k] != v for k, v in expected.items()):
                         raise ValueError("Request order, identity or policy changed")
-                    usage(row)
+                    if data.get("mirrored") and name == "deepspec/dspark" and "proposed" not in row:
+                        raise ValueError("Missing DeepSpec proposal total")
+                    usage(row, data["cap"])
                     records[name][rep, i] = row
                     position += 1
         if len(rows) != position:

@@ -18,5 +18,6 @@ export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK" PYTHONUNBUFFERED=1 PYTHONDONTWRITE
 export PYTHONPATH=".:tests" HF_HUB_DISABLE_PROGRESS_BARS=1
 export REUSE_COMMIT=$(basename "$PWD")
 sha256sum --check --quiet release.sha256
-"$python" -B -m unittest test_native_panel test_graphdraft test_temperature test_static_qwen test_serving
+"$python" -B -m unittest test_native_panel test_graphdraft test_temperature test_static_qwen test_serving \
+    test_native_score test_engine_schedule test_task_cost
 exec "$python" -B -u -m training.reuse.native_panel cpu-check --root "$root" --study "${1:?Supply the frozen GSM8K folder}" --out "$TMPDIR"

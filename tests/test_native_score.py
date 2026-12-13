@@ -1,6 +1,7 @@
 """Check paired scoring under output drift, capping, mismatched cards and missing attempts."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -9,7 +10,7 @@ from training.candidate_retention import write_json
 from training.reuse.artifacts import digest, read
 from training.reuse.joint import order_for
 from training.reuse.native_engine import sgl_options, vllm_config
-from training.reuse.native_panel import PLUGIN, controlled_methods, engines, finish, make_record
+from training.reuse.native_panel import PLUGIN, controlled_methods, deepspec_usage, engines, finish, make_record
 from training.reuse.native_score import collect, draws, expected_checks, pairs, summary, usage
 from training.reuse.pilot import append
 from training.reuse.temperature import SETTINGS
@@ -51,6 +52,8 @@ def fixture(folder, profile="joint"):
                              if method == "controlled" else [method])
                     for j, name in enumerate(order):
                         kw = dict(rounds=1, accepted=0)
+                        if name == "deepspec/dspark":
+                            kw["proposed"] = 7
                         if method != "controlled":
                             kw.update(rounds=int(bool(width)), proposed=width)
                         append(stream, make_record(name, rep, i, j, 1., [2, 9], data, **kw))
@@ -124,3 +127,32 @@ class TestNativeScore(unittest.TestCase):
         for name in ("vllm/dspark", "sglang/dspine", "target/serial", "dspine/graph-15"):
             with self.assertRaises(ValueError):
                 usage(dict(method=name, rounds=1, accepted=20, proposed=7, ids=[2, 9]))
+
+    def test_deepspec_final_block(self):
+        def check(widths, hits, emitted, length, cap):
+            sample = SimpleNamespace(num_output_tokens=length, verify_count=len(widths),
+                                     proposal_lengths=widths, accepted_draft_lengths=hits,
+                                     acceptance_lengths=emitted)
+            info = deepspec_usage(sample, length, cap)
+            usage(dict(method="deepspec/dspark", ids=[4]*length, **info), cap)
+            return info
+        self.assertEqual(check([], [], [], 1, 7)["rounds"], 0)
+        self.assertEqual(check([7, 2], [2, 2], [3, 2], 6, 10)["proposed"], 9)
+        self.assertEqual(check([7, 7], [2, 3], [3, 4], 8, 10)["accepted"], 5)
+        self.assertEqual(check([7, 7], [2, 7], [3, 8], 4, 4)["accepted"], 9)
+        for bad in [([7], [], [1], 2, 5), ([7], [8], [9], 10, 20),
+                    ([7], [3], [3], 4, 4), ([3, 7], [3, 0], [3, 1], 5, 5),
+                    ([7], [2], [3], 3, 5), ([7, 7], [4, 1], [5, 2], 4, 4)]:
+            with self.assertRaises(ValueError):
+                check(*bad)
+
+    def test_corrupt_native_totals(self):
+        row = dict(rounds=2, accepted=2, proposed=14, ids=[5, 2, 9])
+        for method in ("vllm/dspark", "deepspec/dspark"):
+            for changed in (dict(proposed=3.2), dict(proposed=True), dict(proposed=1),
+                            dict(proposed=15), dict(accepted=15), dict(rounds=0)):
+                with self.assertRaises(ValueError):
+                    usage(dict(method=method, **(row|changed)), 10)
+        with self.assertRaises(ValueError):
+            usage(dict(method="deepspec/dspark", **row), 10)
+        usage(dict(method="deepspec/dspark", **row), 3)

@@ -10,7 +10,7 @@ from .check_narrow import CPUVerifier
 from .decode import generate
 from .graphdraft import prepare
 from .joint import check_adapters
-from .native_panel import author_dspark, groups, requests, truncation_checks, validate_ids
+from .native_panel import author_dspark, deepspec_usage, groups, requests, truncation_checks, validate_ids
 from .pilot import load_model, replay
 from .rivals import load_rival
 from .temperature import check_scores
@@ -46,7 +46,8 @@ def qualify(args):
             validate_ids(output, cap, eos)
             if sample.verify_count == 0 or output != baseline:
                 raise ValueError("Native DSpark disagrees on the startup request")
-            print("DEEPSPEC", sample.verify_count, "rounds", len(output), "tokens", flush=True)
+            info = deepspec_usage(sample, len(output), cap)
+            print("DEEPSPEC", info, len(output), "tokens", flush=True)
             del author
         else:
             weights, _ = load_rival(root, key, decoder, "cpu")
