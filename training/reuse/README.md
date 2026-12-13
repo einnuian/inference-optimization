@@ -1303,6 +1303,23 @@ sbatch --output="$study/logs/%x-%j.log" --mem=56G --time=02:25:00 \
 
 8. Within each allocation, compare every checkpoint's native chain with ordinary Qwen using `target/hf`. Compare `graph-7` and the two trees against `target/serial`. Also check `transformers/generate` and the native chain of each checkpoint. The primary width comparison uses the learned history model at 15 candidates and the original at 31. Compare both models at 15 and at 31 to separate architecture from width. Check output identity, numerical grades, GPU time per token and GPU time per correct answer. Mixed prompts use a 128-token limit and lack answer grades.
 
+### Test first-token coverage on further conversation groups
+
+The development comparison in job 14394204 suggested that the learned history read improves coverage of the first eight tokens on the ranked list. On December 13 we fixed the following test before evaluating any new groups. All twelve checkpoints come from update 256. They include the original model, the current-position adapter, denser training and the learned history read, each at seeds 42, 43 and 44.
+
+Our primary measure is the difference in first-token coverage between the learned read and dense training. A success means that Qwen's first greedy continuation token occurs in the first eight of the sixteen shortlisted candidates. Use the original causal recording with the registered cut and the original conditional ranking. Average the three paired differences for each group. Report the mean across all 256 groups, the per-seed results and a two-sided percentile interval from 10,000 resamples of whole groups with seed 20261213. Keep the fitted initializations together on every draw.
+
+We also record consecutive matches in a chain and in flexible trees with 15 and 31 positions. We measure first-token coverage at one, two, four and sixteen choices. These comparisons and a second recording from a prefix followed by single-token Qwen steps measure sensitivity. The two protocols share a cut, anchor and maximum continuation length. We retain every selected group even when Qwen stops early. The study compares rankings and paths. The GPU runs measure actual generation cost.
+
+1. From the pinned release, set `panel` to the frozen arithmetic panel from job 14372867. Before any inference, run the source and membership checks.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --branch-panel --study "$panel"
+```
+
+2. Check the summary in `panel.json`. The sampler traces training and validation turns to the generation exports and verifies the earlier 64-prompt sample. It takes the next 256 eligible groups in the same hash order. It excludes the 128 selection windows, the 256 earlier additional windows and the 64 conversation groups. It checks conversation identities and groups within the local data. It checks tokenized prompts against training inputs, earlier panels, warmups, mixed benchmarks and 32 arithmetic prompts. Two groups can originate from a shared export. These checks cover exact matches in our local data.
+3. Record the membership digest and the checksum of `panel.json` before running the evaluation. Keep `members.json` private. The sampler fixes the input identities and cut positions without evaluating any of the models.
+
 ### Check how rebuilding the prefix changes Qwen and Compact
 
 1. Set `features` to job 14371435 and `contexts` to job 14393909. From revision `6252aa2`, compare both versions of the confirmed Qwen states. Job 14394020 uses 16 threads on ins043.
