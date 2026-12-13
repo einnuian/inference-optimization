@@ -126,6 +126,31 @@ At the original score scale, moving from depth 15 to 31 saved 14 of 478 checks. 
 
 The `original` columns use the shorter pass. The `cut15`, `cut23` and `full31` columns all use the longer pass. The SHA-256 values for the private files `paths.jsonl` are `76eb1057bbab6bd85b07a48086cd6388d11a66126defd6545a9e44c63d5c0208` and `dd8924b1a72a585aaff4176e15811e620e649a22c9f73cf0bb29f64f3f7424d4`, in job order.
 
+### Depth and previous text on eight complete arithmetic answers
+
+[Job 14392260](math-transfer-14392260.csv) recovered Qwen's causal hidden states on CPU using all eight completed answers from L40S job 14391272. We evaluated every method on the same 1,911 tokens. Each prediction used only the committed prefix. The counts below include the calls after prefill. Each call covers at most one more token than the proposed path length.
+
+| Method | Original tree | Search the current prefix | Also search proposed branches | Extend at maximum depth |
+| --- | ---: | ---: | ---: | ---: |
+| Compact, depth 7 | 496 | 470 | **468** | 497 |
+| DSpark, depth 11 | 195 | 195 | **194** | **194** |
+| DSpine, depth 15 | **146** | 148 | 148 | 147 |
+
+Compact's branch lookup saved 5.65% of checks. Seven questions improved and one tied. The paired 95% interval spans 4.50% to 6.85%. The same lookup saved one call for DSpark and cost two for DSpine. These counts leave the cost of the search open.
+
+| DSpine, 31 candidates | Compute 15 | Compute 31, use 15 | Compute 31, use 23 | Compute 31, use 31 |
+| --- | ---: | ---: | ---: | ---: |
+| Original scores | 146 | 146 | **120** | 121 |
+| Halved scores | 149 | 149 | 127 | **123** |
+
+Holding the longer computation and the original scores fixed, depth 15 reached 16 tokens in 86 of 146 checks. With depth 23, 63 of 120 checks advanced more than 16 tokens. All eight questions used fewer calls. The saving was 17.81% with a paired 95% interval from 14.07% to 21.23%. We resampled two questions within each of four length groups 10,000 times with seed 20261212.
+
+Both short and truncated computations needed 146 calls, yet their step lengths differed on two questions. The GPU required 147 checks per repeat with the original depth-15 tree. The CPU replay took one fewer check on question 3. We use these measurements to select experiments. A timed comparison must include the actual cost and numerical behavior of each pass.
+
+For the remaining 24 questions, the primary comparison uses separate 23-position and 15-position passes with the same 31-candidate tree, original scores and fused Qwen verifier. The primary outcome is GPU-seconds per correct answer. We also compare with the chain, serial Qwen, native DSpine and ordinary SGLang. The 31-position cuts explain changes in path length at fixed proposal cost. They serve as secondary comparisons.
+
+The replay used revision `726cb3a`. The SHA-256 of `progress.jsonl` is `f650969fa152997a82e46ac822fd9488d1fa112923e94e77fab03f6a2af32933`. The [paired exporter](../../../training/reuse/README.md#compare-reuse-and-depth-across-the-three-drafters) checks each input, answer and stopping decision before exporting counts.
+
 ## Ranking and reusing previous text with our drafter
 
 We keep Compact's weights at update 2,304 and use the same 256 validation windows throughout. Each window begins at a fixed point in a conversation. We count consecutive correct proposals up to the first error or the end of a seven-token block. The [branching comparison](compact-rank-14390489.csv) changes how we allocate candidates. The [history comparison](compact-copy-14390561.csv) allows earlier text to supply candidates within the same tree size.
