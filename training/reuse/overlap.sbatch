@@ -17,7 +17,23 @@ umask 077
 root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
 limit=2304
 revisit=""
-if [[ ${1:-} == --dspark-recipe ]]; then
+if [[ ${1:-} == --continuation ]]; then
+    if (( $# != 3 )); then echo "Pass --continuation, rule and panel folder" >&2; exit 2; fi
+    case "$2" in aligned|same-row) ;; *) exit 2 ;; esac
+    features=$3
+    label="prefix-matched-64-$2"
+    args=(--mode prefix --anchors 64 --sampler matched --continuation "$2")
+elif [[ ${1:-} == --prefix-spread ]]; then
+    if (( $# != 2 )); then echo "Pass --prefix-spread and the pinned panel" >&2; exit 2; fi
+    features=$2
+    label="prefix-spread-64"
+    args=(--mode prefix --anchors 64 --sampler spread)
+elif [[ ${1:-} == --prefix-512 ]]; then
+    if (( $# != 2 )); then echo "Pass --prefix-512 and the pinned panel" >&2; exit 2; fi
+    features=$2
+    label="prefix-matched-512"
+    args=(--mode prefix --anchors 512 --sampler matched)
+elif [[ ${1:-} == --dspark-recipe ]]; then
     if (( $# < 2 || $# > 3 )); then echo "Pass --dspark-recipe, panel folder and optional pause update" >&2; exit 2; fi
     limit=360
     features=$2
@@ -74,13 +90,17 @@ echo "Allocation $SLURM_JOB_ID on $(hostname), source $REUSE_COMMIT"
 nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv,noheader
 sha256sum --check --quiet release.sha256
 "$python" -B -m unittest discover -s tests -p 'test_overlap*.py'
-if [[ $1 == --dspark-recipe ]]; then
+if [[ $1 == --prefix-512 || $1 == --prefix-spread || $1 == --continuation ]]; then
+    PYTHONPATH=".:tests" "$python" -B -m unittest test_prefix_coverage test_compact test_early_training test_spacing test_continuation
+elif [[ $1 == --dspark-recipe ]]; then
     PYTHONPATH=".:tests" "$python" -B -u tests/check_dspark_updates.py --repo "$root/sources/deepspec" --device cuda
 elif [[ $1 == --capacity ]]; then
     PYTHONPATH=".:tests" "$python" -B -m unittest test_capacity test_revisit
 elif [[ -n "$revisit" ]]; then
     PYTHONPATH=".:tests" "$python" -B -m unittest test_revisit
 fi
-PYTHONPATH=".:tests" "$python" -B -u tests/check_overlap_reference.py --root "$root" --device cuda
+if [[ $1 != --prefix-512 && $1 != --prefix-spread && $1 != --continuation ]]; then
+    PYTHONPATH=".:tests" "$python" -B -u tests/check_overlap_reference.py --root "$root" --device cuda
+fi
 exec "$python" -B -u -m training.reuse.train --root "$root" --gpu "$gpu" --out "$out" \
     --features "$features" --limit "$limit" "${args[@]}"

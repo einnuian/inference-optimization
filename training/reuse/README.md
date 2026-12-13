@@ -305,3 +305,33 @@ The optional stopping point changes only where execution pauses. A planned pause
 We use these runs to test the settings in combination. The matched experiments above isolate the effects of the loss, coverage and number of turns per update.
 
 The four-way timing comparison uses the transfer at revision `83ca3846848d0933598eb38fb2ca81d6d24acc0c` and the three one-pass controls at update 2,304. Replay all four `last.pt` files together after training finishes. Supply the four directories to `--recipe-runs` with the same panel and replay. The receipt records updates and consumed turns separately for every model. The ten-pass model sees ten times as many turns as each control.
+
+## Learning from earlier continuations
+
+Compact predicts seven tokens from the current token and up to 32 earlier Qwen states. When a phrase recurs, a previous occurrence can supply evidence about its continuation. We test whether the drafter learns to retrieve that evidence.
+
+For a current anchor at position $a$, slot $j$ predicts token $a+j+1$, where $j$ runs from zero through six. Suppose a similar prefix ends at position $p-1$. The first slot can use the Qwen state at $p$, which contains information about token $p+1$. The second slot can use the state at $p+1$. Every value must belong to the committed history, so $p+j<a$.
+
+Both variants compute a query for each slot and a key for each earlier position. They retrieve a weighted sum of the normalized Qwen layer 33 states in the original feature space. Each slot learns a signed weight for adding the sum to its projected state before final normalization. The weight starts at zero, which preserves the initial predictions.
+
+- The `aligned` model uses the key at $p-1$ to retrieve the value at $p+j$.
+- The `same-row` model uses the key at $p+j$ to retrieve that same value. Both models see identical value rows and have 68,517,888 trainable parameters.
+
+For example, if the anchor is 40, a key at 35 can point to states 36 through 39 for slots zero through three. Slot four would require state 40. The mask excludes that pair because Qwen has yet to process token 40. If a slot has no eligible pair, its retrieval contributes zero.
+
+1. On a CPU node, check both variants with `PYTHONPATH=.:tests python3 -m unittest test_continuation test_compact test_compact_graph`.
+2. With `panel` set to the registered validation folder, submit `sbatch training/reuse/early.sbatch prefix 64 "$panel" matched aligned` and `sbatch training/reuse/early.sbatch prefix 64 "$panel" matched same-row`.
+3. At update 256, compare both `fixed-0256.pt` files with the original 64-start prefix model. Verify that all three runs use the same 2,048 turns, 129,260 starts, 897,637 labels and 3,235,040 input tokens. Count consecutive matches on the same 128 validation windows and replay the comparison on the additional groups.
+
+The comparison between both retrieval models isolates the shift in key position. Comparing each with the original Compact also includes the cost of the extra parameters. A deployment comparison requires timing the retrieval, drafting and Qwen verification together on the same GPU.
+
+## Training coverage and spacing
+
+Training starts identify the places in an answer where the drafter learns to predict the next seven tokens. When two starts lie close together, their training windows can share labels. We measure how often each answer token receives supervision.
+
+The first comparison raises the cap from 64 to 512 starts per turn. Both schedules train on the same turns. The wider sample changes both the coverage and the number of labels. The second comparison keeps the cap at 64. A randomly shifted grid spreads the full windows across each answer. The shorter windows at the end stay fixed so that each slot receives the same number of labels.
+
+1. Set `panel` to the previously verified validation feature directory.
+2. For the 256-update CPU runs, use `sbatch training/reuse/early.sbatch prefix 64 "$panel" matched`, `sbatch training/reuse/early.sbatch prefix 64 "$panel" spread` and `sbatch training/reuse/early.sbatch prefix 512 "$panel" matched`.
+3. For the full 2,304-update runs on an A6000, L40 or L40S, use `sbatch training/reuse/overlap.sbatch --prefix-spread "$panel"` and `sbatch training/reuse/overlap.sbatch --prefix-512 "$panel"`. The 512-start trainer splits the vocabulary projection into groups of 64 starts. Each group contributes its share of the loss for the complete answer.
+4. To train either retrieval model on the full schedule, use `sbatch training/reuse/overlap.sbatch --continuation aligned "$panel"` or `sbatch training/reuse/overlap.sbatch --continuation same-row "$panel"`. Each run checks the label counts before saving the final training receipt.
