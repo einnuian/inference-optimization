@@ -330,6 +330,26 @@ The direct tree improves 123 windows against the chain and loses one token on on
 
 This CPU comparison measures agreement at recorded starts. The separate GPU test includes the original and folded chain, the original and folded tree, native Compact and ordinary Qwen. It measures matrix preparation and isolated projection time separately from complete requests. Revision `6497a90` produced the CSV with SHA-256 `d8aad6055a20ba94fec3cef2852d68dbdfa139e466f880b95c1e36321f73d902`.
 
+## Does Compact benefit from a context-dependent correction?
+
+Compact predicts seven positions at a time. Its original correction for a preceding token uses the same scores wherever that token occurs. We train two alternatives. One scales the 128 intermediate values in the correction using the preceding token. The other computes its scales using the predicted state at the current position. Both start with a scale of one. Each has 68,779,008 trainable parameters. The [training procedure](../../../training/reuse/README.md#condition-the-predecessor-correction-on-the-current-context) describes the calculation.
+
+CPU jobs 14390449 and 14390450 trained the two models on ins013. Both used seed 42 and 2,048 replies in the same order. We checked all 256 updates. Each pair used the same number of prediction starts, the same number of valid labels and the same sum of training weights. The first update had the same measured loss. Each model saw 129,260 starts and 897,637 valid labels.
+
+[Job 14390451](compact-gates-14390451.csv) compared both models with the original Compact on ins013. The selection set contains 128 windows. The additional set contains 256 windows, one per conversation group. Two of those windows have a single token. The final column counts consecutive matches across the additional set.
+
+| Method | Selection total | First of 256 | First two of 254 | Additional total |
+| --- | ---: | ---: | ---: | ---: |
+| Original | **71** | 97 | 35 | 152 |
+| Preceding token | 67 | 102 | 36 | 166 |
+| Current context | 63 | **103** | **38** | **169** |
+
+The context gate gains 0.066 matches per additional window against the original. Its paired 95% interval spans 0.016 to 0.125. The token gate gains 0.055 with an interval from 0.004 to 0.109. Both changes add 524,288 parameters. The comparison between gates isolates the source of the scale. Context helps on ten windows and hurts on eight. Its mean advantage is 0.012 matches per window. The interval runs from −0.031 to 0.059. The difference in first-two agreement is 0.79 percentage points, with an interval from −0.78 to 2.37.
+
+The selection windows favor the original model. We keep all three checkpoints fixed at update 256. The estimates use 10,000 paired resamples of the conversation groups with seed 20261211. They describe reused development groups at one initialization. The recorded greedy continuations measure agreement. Complete generation also depends on the time required to score and verify each proposal.
+
+The gate training and replay use revision `630302e`. The SHA-256 of the paired comparison is `594248cca989a114ff69dae7b2fa5a22c803a73c6f7c7f7fa862c164b2957366`.
+
 ## First reuse experiment
 
 On the shared RTX A6000, fresh DSpark delivered 112.11 tokens per second. The two-check reuse policy delivered 112.47. All 20 pairs matched each other, and both approaches matched ordinary greedy Qwen on 10 of 20 pairs. Resampling ten prompts with repeats together gives a 95% interval of 0.990 to 1.014 for the rate ratio. The sample supports a tie. The rule skipped eight drafter calls in 442 verification steps.
