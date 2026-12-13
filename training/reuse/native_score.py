@@ -27,7 +27,7 @@ def expected_checks(profile):
     return {(k, p, i) for k, p in controls if (k, p) in SETTINGS for i in (0, 1)}
 
 
-def validate_run(data, method, info, checks, *, two_slots=False):
+def validate_run(data, method, info, checks, *, two_slots=False, warm=None):
     paths = data["paths"]
     if (info["method"] != method or info["requests"] != digest(data)
             or info["target"] != Path(paths["target"]).name):
@@ -100,7 +100,8 @@ def validate_run(data, method, info, checks, *, two_slots=False):
             raise ValueError("Missing evidence of the longer draft")
     else:
         raise ValueError("Unknown native engine")
-    if [x["input_digest"] for x in checks] != list(map(digest, data["warm"])):
+    expected_prompts = data["warm"] if warm is None else warm
+    if [x["input_digest"] for x in checks] != list(map(digest, expected_prompts)):
         raise ValueError("Mismatched warmup inputs")
 
 

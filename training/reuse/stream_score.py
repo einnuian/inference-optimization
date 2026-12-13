@@ -12,7 +12,8 @@ from .native_score import same_card, validate_run, validate_schedule
 from .paired import export
 from .paired_parity import validate
 from .paired_score import contrast, evidence, totals
-from .stream_benchmark import ARMS, NATIVE, indices, panel, record, sequence, verify_warm
+from . import slot_decode, slot_graph, slot_parity
+from .stream_benchmark import NATIVE, arms, indices, panel, record, sequence, verify_warm, warm_queue
 from .stream_probe import verify
 from .summarize import checked_lines
 
@@ -25,7 +26,10 @@ def validate_timing(data, key, row):
         evidence(row, data)
         return
     detail = row["details"]
-    verify(row["ids"], detail, data["cap"], data["eos"], policy, family == "refill")
+    if family == "slots":
+        slot_decode.verify(row["ids"], detail, policy, data["cap"], data["eos"])
+    else:
+        verify(row["ids"], detail, data["cap"], data["eos"], policy, family == "refill")
     # A completion after round t must precede any completion after round t+1.
     # A new prompt can also finish during prefill at the same round count.
     clock = sorted((t+len(s), f) for (_, t), s, f in
@@ -36,12 +40,14 @@ def validate_timing(data, key, row):
 
 def collect(folder, data):
     profile = data["profile"]
+    limit = data["active_limit"]
+    methods = arms(limit)
     if (profile not in ("width", "dspine-width") or data.get("mirrored", False) != (profile == "dspine-width")
-            or data["count"] not in (8, MIXED) or data["controls"] != list(ARMS)
-            or data["active_limit"] != 2 or data["admission"] != "ready"
+            or data["count"] not in (8, MIXED) or data["controls"] != list(methods)
+            or data["admission"] != "ready"
             or data["orders"] != ["forward", "reverse"]):
         raise ValueError("Changed capacity, panel or timing schedule")
-    records = {k: {} for k in (*ARMS, *engines(profile))}
+    records = {k: {} for k in (*methods, *engines(profile))}
     timeline, runs = {}, []
     for method, phase in schedule(profile):
         path = folder/method
@@ -58,10 +64,15 @@ def collect(folder, data):
         if method == "controlled":
             if info["weights"] != {"dspine": Path(data["paths"]["dspine"]).name}:
                 raise ValueError("Unexpected drafter")
-            verify_warm(checks)
-            validate(info["arithmetic"])
+            verify_warm(checks, limit)
+            if limit == 4:
+                slot_parity.validate(info["arithmetic"], fixed=True)
+                slot_graph.validate(info["layouts"])
+            else:
+                validate(info["arithmetic"])
         else:
-            validate_run(data, method, info, checks, two_slots=True)
+            warm = warm_queue(data["warm"], limit) if limit == 4 else data["warm"]
+            validate_run(data, method, info, checks, two_slots=limit == 2, warm=warm)
             if any(prev[k] != info[k] for prev in runs if prev["phase"] is not None
                    for k in ("kernel_sha", "plugin", "packages", "torch", "cuda")):
                 raise ValueError("Native versions changed between processes")
@@ -81,7 +92,8 @@ def collect(folder, data):
 def summarize(records, data, grading):
     """One time per complete queue. Count all costs before dividing by correct answers."""
     n = data["count"]
-    if ((grading is None) != (n == MIXED) or set(records) != set(ARMS) | set(engines(data["profile"]))):
+    limit = data["active_limit"]
+    if ((grading is None) != (n == MIXED) or set(records) != set(arms(limit)) | set(engines(data["profile"]))):
         raise ValueError("Unexpected grading or missing baselines")
     keys = [(i, d) for i in (0, 1) for d in ("forward", "reverse")]
     per_method, queues, answers, comparisons = [], [], [], []
@@ -107,6 +119,10 @@ def summarize(records, data, grading):
                                calls=detail.get("calls", ""), shared=detail.get("shared", ""),
                                solo=detail.get("solo", ""), endpoint=row["endpoint"],
                                mean_finish=statistics.mean(row["finishes"])))
+            if limit == 4:
+                extra = {k: detail.get(k, "") for k in ("checks", "drafts", "rows")}
+                extra.update({f"active_{k+1}": v for k, v in enumerate(detail.get("occupancy", [""]*4))})
+                queues[-1].update(extra)
             for j, i in enumerate(order):
                 answers.append(dict(**header, arrival=j+1, case=i+1, tokens=len(row["ids"][j]),
                                     grade=grades[j], output_sha256=item["outputs"][j],
@@ -120,7 +136,14 @@ def summarize(records, data, grading):
                                mean_finish=statistics.mean(t for r in values.values() for t in r["finishes"])))
     for name, batches in aligned.items():
         mode, key = name.split("/")
-        refs = ["transformers/pairs", "refill/serial", "refill/chain", *NATIVE]
+        # All four-slot queue arms share baselines. Additional comparisons
+        # vary only width, number of active requests or allocation at the tail.
+        if limit == 4:
+            refs = ["transformers/four", "slots/serial4", "slots/chain4", *NATIVE]
+            if mode == "slots":
+                refs += ["slots/"+k for k in ("tree4", "one63", "two31", "two15", "four15")]
+        else:
+            refs = ["transformers/pairs", "refill/serial", "refill/chain", *NATIVE]
         if mode == "refill":
             refs += ["pairs/"+key]
         if key == "expand" and mode in ("refill", "pairs"):
@@ -138,7 +161,8 @@ def summarize(records, data, grading):
 
 def score(args):
     data = read(args.out/"requests.json")
-    if data != panel(args.root, args.study, data["count"], data["profile"], data.get("mirrored", False)):
+    if data != panel(args.root, args.study, data["count"], data["profile"], data.get("mirrored", False),
+                     limit=data["active_limit"]):
         raise ValueError("Changed questions, prompts or active capacity")
     records, runs = collect(args.out, data)
     grading = None
