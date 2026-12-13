@@ -5,12 +5,34 @@ import torch
 
 from test_temperature import Target, Toy, bridge
 from training.reuse.best import audit
-from training.reuse.graphdraft import LONG_SPINE, layout, pattern_for, prepare
+from training.reuse.graphdraft import LONG_SPINE, MID_SPINE, layout, pattern_for, prepare
 from training.reuse.ranking_probe import walk
 from training.reuse.tree import Proposal, audit_tree, follow
 
 
 class DepthGraphs(unittest.TestCase):
+    @torch.inference_mode()
+    def test_twenty_three_positions_do_not_compute_the_extra_eight(self):
+        torch.manual_seed(37)
+        net = Target(Toy().eval())
+        drafts = prepare((net.model, bridge(net.model)), "dspine", MID_SPINE, net, capture=False)
+        tokens = torch.randint(0, 41, (1, 73))
+        for start in (48, 72):
+            grids = []
+            for policy, draft in drafts.items():
+                self.assertEqual((draft.window, draft.width), (24, 24))
+                if start == 48:
+                    draft.begin(tokens, net(tokens[:, :start]), None, start)
+                else:
+                    draft.collect(net(tokens[:, 48:start]), 24)
+                block, _ = draft.propose(tokens[:, :start+1], start)
+                cand, scores = draft.refiner.last_grid
+                grids.append(scores.clone())
+                self.assertEqual(scores.shape, (1, 23, 16, 16))
+                tree = audit(draft.refiner.tree, (scores/MID_SPINE[policy].divisor).log_softmax(-1))
+                self.assertTrue(torch.equal(block.ids, tree.tokens(cand)))
+            self.assertTrue(torch.equal(*grids))
+
     @torch.inference_mode()
     def test_same_forward_at_every_cut_and_after_long_commits(self):
         torch.manual_seed(420)

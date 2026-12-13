@@ -26,6 +26,12 @@ LONG_SPINE = {
     for d in (15, 23, 31) for suffix, t in (("", 1.), ("-t20", 2.))
 }
 
+MID_SPINE = {
+    f"graph-tree-best31-d23{suffix}-flex-shared":
+        Setting("graph-tree-best31-flex-shared", 23, 31, t)
+    for suffix, t in (("", 1.), ("-t20", 2.))
+}
+
 
 def layout(pos, cursor, count, capacity, pattern):
     """Expose the prefix and only the current block, even after a short acceptance."""
@@ -40,6 +46,8 @@ def layout(pos, cursor, count, capacity, pattern):
 
 
 def pattern_for(key, policy, device):
+    if key == "dspine" and policy in MID_SPINE:
+        return torch.ones((24, 24), dtype=torch.bool, device=device).tril()
     if key == "dspine" and policy in LONG_SPINE:
         return torch.ones((32, 32), dtype=torch.bool, device=device).tril()
     if (key, policy) in SETTINGS:
@@ -65,7 +73,8 @@ class GraphDraft(ParallelDraft):
     """Share the model across policies. Give each policy private mutable storage."""
     def __init__(self, weights, key, policy, target, capacity=1536):
         long = LONG_SPINE.get(policy) if key == "dspine" else None
-        scale = long or SETTINGS.get((key, policy))
+        middle = MID_SPINE.get(policy) if key == "dspine" else None
+        scale = long or middle or SETTINGS.get((key, policy))
         control = scale.control if scale is not None else policy
         if key in {"xpress", "dspine"}:
             model, self.refiner = weights
