@@ -189,7 +189,10 @@ class TreeQwen(StaticQwen):
 
 
 class Proposal:
-    def __init__(self, bridge, mode):
+    def __init__(self, bridge, mode, *, depth=None):
+        if depth is not None and (mode != "tree-best31-flex" or depth not in (15, 23, 31)):
+            raise ValueError("Expected a 31-node DSpine tree with a supported depth")
+        self.depth = depth
         self.base = bridge
         self.write_layer = bridge.write_layer
         self.mode = mode
@@ -219,6 +222,10 @@ class Proposal:
         if mode in ("tree-best", "tree-best31"):
             from .best import search_tree
             self.last_grid = cand[None], scores[None]
+            if self.depth is not None:
+                if scores.shape != (31, 16, 16) or cand.shape != (31, 16):
+                    raise ValueError("Depth controls need the entire 31-position proposal")
+                scores = scores[:self.depth]
             ranking = scores if self.divisor == 1. else scores.float()/self.divisor
             self.tree = search_tree(ranking[None], rows)
         else:
