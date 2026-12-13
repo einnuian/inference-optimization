@@ -12,7 +12,7 @@ from .artifacts import digest, read
 from .joint import order_for
 from .math_panel import grade, verified
 from .native_engine import sgl_options, sgl_usage, vllm_config
-from .native_panel import MIXED, PLUGIN, controlled_methods, engines, groups, make_record, requests
+from .native_panel import MIXED, PLUGIN, controlled_methods, engines, groups, make_record, requests, schedule
 from .paired import export
 from .serving import ENGINES
 from .summarize import checked_lines
@@ -100,28 +100,61 @@ def usage(row):
         raise ValueError("Accepted positions and corrections disagree with length")
 
 
+def read_process(folder, data, method, phase, timeline):
+    path = folder/method
+    if phase is not None:
+        path = path/f"phase-{phase}"
+    receipt = read(path/"complete.json")
+    if sha_file(path/"checks.json") != receipt["checks"]:
+        raise ValueError("Changed checks")
+    info = receipt["identity"]
+    validate_run(data, method, info, read(path/"checks.json"))
+    rows = checked_lines(path/"timing.jsonl", receipt["sha256"])
+    if data.get("mirrored"):
+        if info["phase"] != phase or not 0 < info["begin_ns"] < info["end_ns"]:
+            raise ValueError("Missing phase or invalid process time")
+        if phase is not None and (len(rows) != data["count"] or any(x["repeat"] != phase for x in rows)):
+            raise ValueError("Engine repeated a request in the wrong process")
+        timeline[method, phase] = (info["begin_ns"], info["end_ns"])
+    return info, rows
+
+
+def validate_schedule(profile, timeline):
+    runs = schedule(profile)
+    if set(runs) != set(timeline):
+        raise ValueError("Incomplete engine order")
+    previous = 0
+    for key in runs:
+        start, end = timeline[key]
+        if start <= previous or start >= end:
+            raise ValueError("Engine order changed or processes overlapped")
+        previous = end
+
+
 def collect(folder, data):
     controlled = controlled_methods(data["profile"])
     names = ["/".join(m) for m in controlled]
     native = engines(data["profile"])
     records = {name: {} for name in names + native}
-    checks, identities = {}, {}
+    identities, timeline = {}, {}
     for method in (["controlled"] if names else []) + native:
-        path = folder/method
-        receipt = read(path/"complete.json")
-        if sha_file(path/"checks.json") != receipt["checks"]:
-            raise ValueError("Changed checks")
-        info = identities[method] = receipt["identity"]
-        checks[method] = read(path/"checks.json")
-        same_card(next(iter(identities.values())), info)
-        validate_run(data, method, info, checks[method])
-        if method != "controlled":
-            family = method.split("/")[0]
-            base = identities[family+"/target"]
-            for k in ("packages", "kernel_sha", "patched_build", "plugin"):
-                if info.get(k) != base.get(k):
-                    raise ValueError("Native control uses different software")
-        rows = checked_lines(path/"timing.jsonl", receipt["sha256"])
+        phases = (0, 1) if data.get("mirrored") and method != "controlled" else (None,)
+        rows = []
+        for phase in phases:
+            info, part = read_process(folder, data, method, phase, timeline)
+            first = identities.setdefault(method, info)
+            same_card(next(iter(identities.values())), info)
+            if phase == 1:
+                fields = set(info) | set(first)
+                if any(info.get(k) != first.get(k) for k in fields-{"begin_ns", "end_ns", "phase"}):
+                    raise ValueError("Engine identity changed across repeats")
+            if method != "controlled":
+                family = method.split("/")[0]
+                base = identities[family+"/target"]
+                for k in ("packages", "kernel_sha", "patched_build", "plugin"):
+                    if info.get(k) != base.get(k):
+                        raise ValueError("Native control uses different software")
+            rows.extend(part)
         position = 0
         for rep in range(2):
             seq = range(data["count"]) if not rep else reversed(range(data["count"]))
@@ -140,6 +173,10 @@ def collect(folder, data):
                     position += 1
         if len(rows) != position:
             raise ValueError("Unexpected extra requests")
+    if data.get("mirrored"):
+        validate_schedule(data["profile"], timeline)
+        for name, info in identities.items():
+            info["intervals_ns"] = [list(timeline[key]) for key in schedule(data["profile"]) if key[0] == name]
     return records, identities
 
 
@@ -220,10 +257,37 @@ def pairs(metrics, weights, scored):
     return rows
 
 
+def order_effect(records, data):
+    """Compare the two matched directions before pooling over repetitions."""
+    n = data["count"]
+    native = engines(data["profile"])
+    result = []
+    for name, left in records.items():
+        for ref in native:
+            if name == ref:
+                continue
+            right = records[ref]
+            row = dict(method=name, reference=ref)
+            for rep in (0, 1):
+                tag = "forward" if rep == 0 else "reverse"
+                a, b = ([r[rep, i] for i in range(n)] for r in (left, right))
+                sec, base = (sum(x["seconds"] for x in seq) for seq in (a, b))
+                count, other = (sum(len(x["ids"]) for x in seq) for seq in (a, b))
+                row[f"identical_{tag}"] = sum(x["ids"] == y["ids"] for x, y in zip(a, b))
+                row[f"seconds_{tag}"] = sec
+                row[f"reference_seconds_{tag}"] = base
+                row[f"time_ratio_{tag}"] = base/sec
+                row[f"throughput_ratio_{tag}"] = (count/sec)/(other/base)
+            row["ratio_shift_pct"] = 100*(row["time_ratio_reverse"]/row["time_ratio_forward"]-1)
+            result.append(row)
+    return result
+
+
 def score(args):
     from transformers import AutoTokenizer
     data = read(args.out/"requests.json")
-    if data != requests(args.root, args.study, data["count"], data["profile"]):
+    if data != requests(args.root, args.study, data["count"], data["profile"],
+                        mirrored=data.get("mirrored", False)):
         raise ValueError("Input receipt failed reconstruction")
     records, identities = collect(args.out, data)
     scored = data["workload"] == "gsm8k"
@@ -239,7 +303,10 @@ def score(args):
     totals, measures = summary(records, data, grading)
     comparisons = pairs(measures, draws(data["count"]), scored)
     files = {}
-    for filename, rows in (("totals.csv", totals), ("comparisons.csv", comparisons)):
+    outputs = [("totals.csv", totals), ("comparisons.csv", comparisons)]
+    if data.get("mirrored"):
+        outputs.append(("order.csv", order_effect(records, data)))
+    for filename, rows in outputs:
         path = args.out/filename
         path.write_text(export(rows))
         files[filename] = sha_file(path)

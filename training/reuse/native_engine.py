@@ -138,7 +138,7 @@ def measure(args):
             raise ValueError("vLLM did not propose more than seven tokens per round")
         print("WARMUP", args.method, checks, flush=True)
         with (dest/"timing.jsonl").open("x") as out:
-            for rep in range(2):
+            for rep in range(2) if args.phase is None else (args.phase,):
                 order = range(data["count"]) if not rep else reversed(range(data["count"]))
                 for i in order:
                     seconds, ids, usage = engine.call(data["inputs"][i], data["cap"], data["eos"])

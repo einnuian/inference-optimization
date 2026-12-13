@@ -15,6 +15,11 @@ umask 077
 root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
 base=$(dirname "$root")
 study="$root/research-reuse-dec12"
+mode=()
+if [[ ${1:-} == --mirrored ]]; then
+    mode=(--mirrored)
+    shift
+fi
 profile=${1:?Pass dspine, dspark, serving or joint}
 count=${2:?Pass 30 for mixed or 4, 8, 16 or 32 for scored}
 panel=${3:?Pass the frozen GSM8K directory}
@@ -49,10 +54,10 @@ out="$study/native-runs/$REUSE_COMMIT/$gpu-$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-
 echo "Allocation $SLURM_JOB_ID on $(hostname), source $REUSE_COMMIT"
 nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv,noheader
 sha256sum --check --quiet release.sha256
-PYTHONPATH=.:tests "$dev" -B -m unittest test_native_panel test_native_score test_serving test_task_cost
+PYTHONPATH=.:tests "$dev" -B -m unittest test_native_panel test_native_score test_engine_schedule test_serving test_task_cost
 args=(--gpu "$gpu" --root "$root" --study "$panel" --out "$out")
 cmd=(-B -u -m training.reuse.native_panel)
-"$dev" "${cmd[@]}" prepare "${args[@]}" --count "$count" --profile "$profile"
+"$dev" "${cmd[@]}" prepare "${args[@]}" --count "$count" --profile "$profile" "${mode[@]}"
 
 function prepare_sglang() {
     module load apptainer/1.4.5
@@ -89,10 +94,12 @@ function prepare_sglang() {
 }
 
 function run_native_method() {
-    echo "START $1 $(date -Iseconds)"
+    local phase=()
+    if [[ ${2:--} != - ]]; then phase=(--phase "$2"); fi
+    echo "START $1 ${phase[*]} $(date -Iseconds)"
     case "$1" in
-        sglang/*) "${sgl[@]}" "${cmd[@]}" engine "${args[@]}" --method "$1" ;;
-        vllm/*) PATH="$(dirname "$vllm"):$PATH" "$vllm" "${cmd[@]}" engine "${args[@]}" --method "$1" ;;
+        sglang/*) "${sgl[@]}" "${cmd[@]}" engine "${args[@]}" --method "$1" "${phase[@]}" ;;
+        vllm/*) PATH="$(dirname "$vllm"):$PATH" "$vllm" "${cmd[@]}" engine "${args[@]}" --method "$1" "${phase[@]}" ;;
         controlled) PYTORCH_ALLOC_CONF=expandable_segments:True "$dev" "${cmd[@]}" controlled "${args[@]}" ;;
         *) return 2 ;;
     esac
@@ -105,16 +112,25 @@ case "$profile" in
     joint) prepare_sglang; methods=(vllm/target sglang/target vllm/dspark controlled
                                    sglang/dspine vllm/dspark-open-11 vllm/dflash-author) ;;
 esac
-# Each engine uses a fresh process. Reverse process order in alternate allocations.
+# The mirrored design starts a fresh process for each native repeat on the same card.
 failed=0
-for ((i=0; i<${#methods[@]}; i++)); do
-    index=$i
-    if (( SLURM_JOB_ID % 2 )); then index=$((${#methods[@]}-1-i)); fi
-    if ! run_native_method "${methods[index]}"; then
-        echo "FAILED METHOD ${methods[index]}" >&2
-        failed=1
-    fi
-done
+if (( ${#mode[@]} )); then
+    while IFS=$'\t' read -r method phase; do
+        if ! run_native_method "$method" "$phase" </dev/null; then
+            echo "FAILED METHOD $method $phase" >&2
+            failed=1
+        fi
+    done < "$out/schedule.tsv"
+else
+    for ((i=0; i<${#methods[@]}; i++)); do
+        index=$i
+        if (( SLURM_JOB_ID % 2 )); then index=$((${#methods[@]}-1-i)); fi
+        if ! run_native_method "${methods[index]}"; then
+            echo "FAILED METHOD ${methods[index]}" >&2
+            failed=1
+        fi
+    done
+fi
 if ((failed)); then exit 1; fi
 "$dev" "${cmd[@]}" score "${args[@]}"
 cat "$out/totals.csv"

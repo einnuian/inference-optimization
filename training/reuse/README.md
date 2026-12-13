@@ -387,6 +387,18 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch serving 32 
 
 The 95% intervals use 10,000 paired resamples of prompts within benchmark or length group. Each draw keeps both repeats. Four questions give only one item per length group, so the four-question run reports point estimates. The panels measure development performance. A final test needs fresh prompts.
 
+### Measure the effect of engine order
+
+1. For a comparison on one physical GPU, add `--mirrored` before the profile. Each native engine starts a fresh process, warms up and handles the same questions in each half. The second half reverses both engine and question order. Between halves, the controlled decoder measures each question twice. The second repeat reverses the order of the controlled methods for each question.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspine 8 "$panel" "$kernel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspark 8 "$panel"
+```
+
+2. Check `schedule.tsv` and the recorded intervals in `scored.json`. For DSpine, the first half runs ordinary SGLang and then SGLang with DSpine. The second half runs DSpine first. Scoring requires both halves to use the same GPU, software versions, inputs and allocation. A missing or overlapping interval invalidates the comparison.
+3. In `order.csv`, check how many sequences agree in each direction. Divide reference time by method time to compare latency. The column `ratio_shift_pct` measures how much that ratio changes in the second half relative to the first. Compare throughput separately when output lengths differ. Both engine order and the order of the questions change, so a shift measures sensitivity to the schedule. The two repeats share each question and contribute one pair to resampling.
+
 ## Does the ranking change transfer to new conversations?
 
 The 30 development prompts helped select a score divisor of two. We now freeze the rule and test it on 64 additional conversations from our local Qwen validation split. The primary comparison uses DSpine with 31 candidates. DSpark at depth eleven tests transfer. Both comparisons use the same model weights and candidate scores at any shared prefix. The two search rules differ only in the divisor applied before normalization.

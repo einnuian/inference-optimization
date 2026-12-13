@@ -68,7 +68,14 @@ def engines(profile):
     return result
 
 
-def requests(root, study, count, profile):
+def schedule(profile):
+    """Place the interleaved controlled methods between opposite native orders."""
+    native = engines(profile)
+    middle = [("controlled", None)] if controlled_methods(profile) else []
+    return [(m, 0) for m in native]+middle+[(m, 1) for m in reversed(native)]
+
+
+def requests(root, study, count, profile, *, mirrored=False):
     from transformers import AutoTokenizer
     from ..qualify_released import PROMPTS
     from .math_panel import CAP, tokenize, verified
@@ -93,9 +100,12 @@ def requests(root, study, count, profile):
     for key, _ in groups(profile)[1:]:
         draft = resolve_peer(root, key)[0] if key in ("dspine", "xpress") else resolve(root, key)[0]
         checkpoints[key] = str(draft)
-    return dict(profile=profile, workload=workload, cap=cap, count=count, eos=eos,
-                labels=[k for k, _ in rows], inputs=[ids for _, ids in rows], warm=warm_ids,
-                paths=checkpoints, overlap=receipt)
+    result = dict(profile=profile, workload=workload, cap=cap, count=count, eos=eos,
+                  labels=[k for k, _ in rows], inputs=[ids for _, ids in rows], warm=warm_ids,
+                  paths=checkpoints, overlap=receipt)
+    if mirrored:
+        result["mirrored"] = True
+    return result
 
 
 def validate_ids(ids, cap, eos):
@@ -116,14 +126,26 @@ def make_record(method, rep, idx, order, elapsed, ids, data, **counters):
 def begin(args, method):
     data = read(args.out/"requests.json")
     dest = args.out/method
+    phase = args.phase
+    if data.get("mirrored"):
+        if (method, phase) not in schedule(data["profile"]):
+            raise ValueError("Process outside the frozen engine order")
+        if phase is not None:
+            dest = dest/f"phase-{phase}"
+    elif phase is not None:
+        raise ValueError("The original schedule uses both repeats in one process")
     dest.mkdir(parents=True, exist_ok=False)
     info = device_info(args.gpu)
     info.update(requests=digest(data), method=method)
+    if data.get("mirrored"):
+        info.update(phase=phase, begin_ns=time.monotonic_ns())
     print("BEGIN", info, flush=True)
     return data, dest, info
 
 
 def finish(dest, info, checks):
+    if "begin_ns" in info:
+        info["end_ns"] = time.monotonic_ns()
     write_json(dest/"checks.json", checks)
     write_json(dest/"complete.json", dict(identity=info, checks=sha_file(dest/"checks.json"),
                                          sha256=sha_file(dest/"timing.jsonl")))
@@ -266,11 +288,17 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--method", choices=engines("joint"))
+    parser.add_argument("--mirrored", action="store_true")
+    parser.add_argument("--phase", type=int, choices=(0, 1))
     args = parser.parse_args()
     if args.action == "prepare":
-        data = requests(args.root, args.study, args.count, args.profile)
+        data = requests(args.root, args.study, args.count, args.profile, mirrored=args.mirrored)
         args.out.mkdir(parents=True, exist_ok=False)
         write_json(args.out/"requests.json", data)
+        if args.mirrored:
+            with (args.out/"schedule.tsv").open("x") as stream:
+                for method, phase in schedule(args.profile):
+                    print(method, "-" if phase is None else phase, sep="\t", file=stream)
         print("FROZEN", args.count, data["workload"], digest(data))
     elif args.action == "engine":
         from .native_engine import measure
