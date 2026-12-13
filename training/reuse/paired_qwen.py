@@ -60,7 +60,7 @@ def layout(bank, block, fixed):
 
 
 def bank_attention(bank, index, attn, block, positions, cos, sin, route, q, k, v):
-    """The two requests never share an attention denominator or physical row."""
+    """Requests never share an attention denominator or physical row."""
     key, value = bank.bank[index]
     if bank.fixed:
         from .ordered import chronological
@@ -76,8 +76,10 @@ def bank_attention(bank, index, attn, block, positions, cos, sin, route, q, k, v
 
 
 class PairedQwen:
-    """Decode at most two independent requests on a total of up to 64 rows."""
-    def __init__(self, target, capacity=1536, *, fixed=True):
+    """Decode independent requests with two or four caches and at most 64 rows."""
+    def __init__(self, target, capacity=1536, *, fixed=True, owners=2):
+        if type(owners) is not int or owners not in (2, 4):
+            raise ValueError("Use two or four private cache banks")
         sample = target.get_input_embeddings().weight
         if (capacity < 64 or capacity % 64 or
                 fixed and (not sample.is_cuda or sample.dtype != torch.bfloat16)):
@@ -85,12 +87,12 @@ class PairedQwen:
         self.target = target
         self.fixed = fixed
         self.capacity = capacity
-        self.banks = [TreeQwen(target, capacity, fixed=fixed, ordered=fixed) for _ in range(2)]
+        self.banks = [TreeQwen(target, capacity, fixed=fixed, ordered=fixed) for _ in range(owners)]
         self.graphs = {}
 
     def block(self, owner, ids, start, tree=None):
         """Convert one logical cursor to storage slots before graph replay."""
-        if type(owner) is not int or owner not in (0, 1) or ids.ndim != 2 or ids.size(0) != 1:
+        if type(owner) is not int or not 0 <= owner < len(self.banks) or ids.ndim != 2 or ids.size(0) != 1:
             raise ValueError("Use one sequence and a known cache bank")
         bank = self.banks[owner]
         n = ids.size(1)
@@ -107,8 +109,9 @@ class PairedQwen:
         return Block(owner, ids, bank.all_pos[start:start+n], depth, visible)
 
     @staticmethod
-    def key(blocks):
-        if (not 1 <= len(blocks) <= 2 or len({b.owner for b in blocks}) != len(blocks)
+    def key(blocks, owners=2):
+        if (not 1 <= len(blocks) <= owners or len({b.owner for b in blocks}) != len(blocks)
+                or any(type(b.owner) is not int or not 0 <= b.owner < owners for b in blocks)
                 or sum(b.tokens.size(1) for b in blocks) > 64):
             raise ValueError("Use distinct cache owners and at most 64 rows")
         return tuple(b.key for b in blocks)
@@ -147,7 +150,7 @@ class PairedQwen:
 
     @torch.inference_mode()
     def capture(self, blocks):
-        key = self.key(blocks)
+        key = self.key(blocks, len(self.banks))
         if not self.fixed or key in self.graphs:
             raise ValueError("Capture each shape once with fixed CUDA arithmetic")
         worker = torch.cuda.Stream()
@@ -168,7 +171,7 @@ class PairedQwen:
 
     @torch.inference_mode()
     def verify(self, blocks):
-        key = self.key(blocks)
+        key = self.key(blocks, len(self.banks))
         if not self.fixed:
             return self.step(blocks)
         if key not in self.graphs:
