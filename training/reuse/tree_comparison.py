@@ -16,10 +16,12 @@ from .paired import export, load
 from .readout import frames
 from .retrieval_probe import score
 
+HISTORY = ("original", "adapter", "same-row")
 PANELS = {
     "gates": ("original", "token", "context"),
-    "history": ("original", "adapter", "same-row"),
+    "history": HISTORY,
     "coverage": ("original", "dense"),
+    "density": tuple(f"{name}-{cap}" for cap in (64, 512) for name in HISTORY),
 }
 FIELDS = ("base", "chain", "tree15", "tree31")
 BOOTSTRAP = 20261213
@@ -29,6 +31,10 @@ def checkpoints(panel):
     """Map each architecture and initial seed to the name checked by diagnostic."""
     names = {}
     for family in PANELS[panel]:
+        if panel == "density":
+            recipe = family.replace("original", "matched")
+            names[family, 42] = "prefix-256" if recipe == "matched-64" else f"prefix-{recipe}-256"
+            continue
         for seed in ((42,) if panel == "gates" else (42, 43, 44)):
             body = {"original": "matched-64", "dense": "matched-512",
                     "token": "gate-token-64", "context": "gate-context-64"}.get(family, family+"-64")
@@ -64,21 +70,31 @@ def compare(rows, panel, trials=10000):
         values["tree31-tree15"] = values["tree31"]-values["tree15"]
         estimates[family] = values
 
+    pairs = [(candidate, control) for j, candidate in enumerate(PANELS[panel])
+             for control in PANELS[panel][:j]]
+    if panel == "density":
+        # First vary the model at fixed coverage or vary coverage at fixed model.
+        # Then compare the changes within the very same conversation.
+        pairs = [(a, b) for a, b in pairs if a.rsplit("-", 1)[0] == b.rsplit("-", 1)[0]
+                 or a.rsplit("-", 1)[1] == b.rsplit("-", 1)[1]]
+        for j, family in enumerate(HISTORY):
+            high, low = (estimates[f"{family}-{cap}"] for cap in (512, 64))
+            estimates[family+"-gain"] = {f: high[f]-low[f] for f in high}
+            pairs.extend((family+"-gain", name+"-gain") for name in HISTORY[:j])
     results = []
-    for j, candidate in enumerate(PANELS[panel]):
-        for control in PANELS[panel][:j]:
-            for metric, x in estimates[candidate].items():
-                y = estimates[control][metric]
-                for k in [*range(len(seeds)), *([None] if len(seeds) > 1 else [])]:
-                    a, b = ((x.mean(axis=1), y.mean(axis=1)) if k is None else (x[:, k], y[:, k]))
-                    delta = a-b
-                    low, high = np.quantile(draws @ delta/n, [.025, .975])
-                    results.append(dict(method=candidate, reference=control,
-                                        seed="mean" if k is None else seeds[k], metric=metric,
-                                        groups=n, mean=a.mean(), reference_mean=b.mean(),
-                                        difference=delta.mean(), low=low, high=high,
-                                        improved=int((delta > 0).sum()), worse=int((delta < 0).sum()),
-                                        draws=trials))
+    for candidate, control in pairs:
+        for metric, x in estimates[candidate].items():
+            y = estimates[control][metric]
+            for k in [*range(len(seeds)), *([None] if len(seeds) > 1 else [])]:
+                a, b = ((x.mean(axis=1), y.mean(axis=1)) if k is None else (x[:, k], y[:, k]))
+                delta = a-b
+                low, high = np.quantile(draws @ delta/n, [.025, .975])
+                results.append(dict(method=candidate, reference=control,
+                                    seed="mean" if k is None else seeds[k], metric=metric,
+                                    groups=n, mean=a.mean(), reference_mean=b.mean(),
+                                    difference=delta.mean(), low=low, high=high,
+                                    improved=int((delta > 0).sum()), worse=int((delta < 0).sum()),
+                                    draws=trials))
     return results
 
 

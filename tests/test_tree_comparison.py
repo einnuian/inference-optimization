@@ -23,6 +23,26 @@ class TestTreeComparison(TestCase):
         self.assertEqual(checkpoints("coverage")["original", 44], "prefix-matched-64-init44-256")
         self.assertEqual(checkpoints("coverage")["dense", 42], "prefix-matched-512-256")
 
+    def test_density_pairing_removes_a_shared_change_in_coverage(self):
+        panel = "density"
+        names = checkpoints(panel)
+        self.assertEqual(set(names.values()), {
+            "prefix-256", "prefix-matched-512-256", "prefix-adapter-64-256",
+            "prefix-same-row-64-256", "prefix-adapter-512-256", "prefix-same-row-512-256"})
+        data = example(panel)
+        for i, _, row in data:
+            row[names["same-row-512", 42]]["tree31"] += 1 + i % 2
+            row[names["adapter-512", 42]]["tree31"] += i % 2
+        records = compare(data, panel, 500)
+        self.assertEqual(len(records), 72)
+        rec = choose(records, "same-row-gain", "adapter-gain", 42, "tree31")
+        self.assertEqual((rec["mean"], rec["reference_mean"]), (1.5, .5))
+        self.assertEqual((rec["difference"], rec["low"], rec["high"]), (1, 1, 1))
+        self.assertEqual(choose(records, "same-row-512", "same-row-64", 42, "tree31")["difference"], 1.5)
+        self.assertEqual(choose(records, "same-row-512", "adapter-512", 42, "tree31")["difference"], 1)
+        self.assertFalse(any(r["method"] == "adapter-512" and
+                             r["reference"] == "original-64" for r in records))
+
     def test_reversal_and_difference_in_differences(self):
         data = example("gates")
         for _, _, scores in data:

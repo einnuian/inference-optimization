@@ -431,6 +431,21 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --compa
 
 The two trees use the original scores and 16 shortlisted tokens per position. The smaller tree contains the first 15 paths of the larger one. The reference continuation enters only when scoring the proposed paths. The 95% intervals use 10,000 paired draws with seed 20261213. Each draw keeps all methods, widths and initializations for a group together. The mean over seeds describes these fitted models. The intervals describe variation across the development conversations.
 
+### Compare the six combinations on one CPU node
+
+A close tie in the draft scores can change a greedy prediction across processors. The combined command runs the chain and tree measurements on the same machine with the same number of threads.
+
+1. Set `weights` to a Bash array containing the six fixed checkpoints from the density comparison. Include original Compact, the adapter and same-position retrieval at each sampling cap. Use seed 42 throughout.
+2. After all six training runs finish, submit the replay from the verified source directory.
+
+```bash
+sbatch --constraint=mem512 --output="$study/logs/%x-%j.log" \
+    training/reuse/diagnostic.sbatch --with-trees density "$panel" --compact "${weights[@]}"
+```
+
+3. Check the prediction records in the output folder and both CSV files in its `tree` subdirectory. The code verifies every chain match before calculating the paired differences.
+4. For the primary comparison in `tree/comparisons.csv`, select `method=same-row-512`, `reference=adapter-512` and `metric=tree31`. For the change in this advantage, use `method=same-row-gain` and `reference=adapter-gain`. Each gain subtracts matches under the lower cap from matches under the higher cap on the same window.
+
 ### Measure what the trained retrieval path contributes
 
 1. Set `panel` to the original features from 14371435 and `replay` to the five-model comparison from 14390027. Put all five fixed checkpoints in the Bash array `models`.
