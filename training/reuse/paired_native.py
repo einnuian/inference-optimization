@@ -12,9 +12,10 @@ from .paired_benchmark import WARM, group_record, sequence
 from .pilot import append
 
 
-def call(engine, prompts, cap, eos):
-    if len(prompts) != 2:
-        raise ValueError("A comparison group has two prompts")
+def call(engine, prompts, cap, eos, *, queue=False):
+    size = 8 if queue else 2
+    if type(queue) is not bool or len(prompts) != size:
+        raise ValueError("Use a pair or the full eight-request queue")
     inputs = [list(x) for x in prompts]
     params = dict(temperature=0., max_new_tokens=cap, stop_token_ids=eos, ignore_eos=False,
                   no_stop_trim=True, skip_special_tokens=False)
@@ -24,7 +25,7 @@ def call(engine, prompts, cap, eos):
     outputs = [list(x["output_ids"]) for x in rows]
     torch.cuda.synchronize()
     elapsed = time.perf_counter()-start
-    if len(outputs) != 2 or inputs != prompts:
+    if len(outputs) != size or inputs != prompts:
         raise ValueError("Native engine changed the number or content of the prompts")
     usage = []
     for prompt, ids, row in zip(prompts, outputs, rows, strict=True):

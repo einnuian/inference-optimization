@@ -27,7 +27,7 @@ def expected_checks(profile):
     return {(k, p, i) for k, p in controls if (k, p) in SETTINGS for i in (0, 1)}
 
 
-def validate_run(data, method, info, checks):
+def validate_run(data, method, info, checks, *, two_slots=False):
     paths = data["paths"]
     if (info["method"] != method or info["requests"] != digest(data)
             or info["target"] != Path(paths["target"]).name):
@@ -89,7 +89,7 @@ def validate_run(data, method, info, checks):
         return
     family, variant = method.split("/")
     if family == "sglang":
-        if (info["options"] != sgl_options(variant, paths) or info["plugin"] != PLUGIN
+        if (info["options"] != sgl_options(variant, paths, two_slots=two_slots) or info["plugin"] != PLUGIN
                 or not re.fullmatch("[a-f0-9]{64}", info["kernel_sha"])):
             raise ValueError("Unexpected DSpine configuration")
     elif family == "vllm":
