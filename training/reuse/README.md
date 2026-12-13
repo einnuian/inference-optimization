@@ -1323,6 +1323,15 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/vocabulary.sbatch --forec
 2. In `counts.csv`, use `historical` and `restricted` for the reproduction. The main test uses `prompt`, depth 23 and `best`. The `projected_rows` column counts vocabulary rows per drafter call, summed over the answer. Multiply by depth for the number of proposed position and vocabulary row pairs. The CPU program takes columns from the full scores, so these counts describe a possible reduced implementation.
 3. In `advances.jsonl`, start at position zero and advance by the reported number of positions until the last output token. Check the total against `calls`. The first call for each adaptive rule must have the same advance as unrestricted DSpine. A missing token at a hypothetical start can have no effect if generation skips that start.
 
+4. Set `ten` and `twenty` to the two output directories. From the repository root, verify every step and the earlier reproduction. Run the analysis with a new destination directory.
+
+```bash
+python -m training.reuse.forecast_report --ten "$ten" --twenty "$twenty" \
+  --original measurements/results/qwen3-draft-reuse/vocabulary-14373604.csv --out "$dest"
+```
+
+5. Inspect `replication.csv` for differences in any earlier count. In `effects.csv`, positive values of `saved_fraction` mean fewer checks. The pooled primary row compares the combined method with the full-first frequency method across 30 answers. Each bootstrap draw keeps all examples from the same benchmark together. We draw ten benchmarks with replacement 10,000 times using seed 20261213. We retain the first and second panels separately to show how much each contributes.
+
 ### Measure one Compact deployment at a time
 
 The interleaved comparison estimates speed by rotating all policies within each question. Its GPU memory peak covers all 27 methods together. The separate deployment run measures the active memory of each policy. It uses the same eight arithmetic questions, five source checkpoints, two warmup prompts and Qwen verifier. The source checks require a completed score replay.
