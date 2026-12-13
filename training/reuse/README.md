@@ -420,6 +420,22 @@ sbatch --dependency="afterok:$a:$b" --kill-on-invalid-dep=yes --time=00:35:00 \
 
 The summary reports the relative drop in total checks and its paired 95% interval from 10,000 draws of whole conversations. A positive value means fewer checks with a divisor of two. The shortlist path follows the highest scoring successor at each position. The 15-candidate arms describe sensitivity to tree size. A speed claim requires timed generation on the same GPU against the native drafter and ordinary Qwen.
 
+## Can DSpine use positions beyond its original fifteen?
+
+DSpine gives each new query access to earlier positions. Extending this causal mask leaves the first fifteen queries with the same visible inputs. The larger matrix operations can still change their rounded scores. We record agreement of the entire candidate list, the transition scores and the greedy path at each start.
+
+1. Set `transfer` to the directory containing the verified twenty extra Qwen responses. Submit both CPU runs from the verified release directory.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/spine_depth.sbatch
+sbatch --output="$study/logs/%x-%j.log" training/reuse/spine_depth.sbatch --transfer "$transfer"
+```
+
+2. In each job's `paths.jsonl`, read the four counts in order. The original forward pass predicts fifteen tokens. The longer pass predicts 31. The final three counts use that same longer pass and permit depths of 15, 23 and 31. Compare the first two counts to measure changes in the original positions. Compare the last three to isolate the value of the extra positions. Each tree keeps 31 candidate nodes. The single path serves as a separate control.
+3. For every policy, start at the first generated token and advance through the fixed Qwen answer. Each step counts consecutive matching predictions and the next token Qwen supplies, subject to the end of the answer. Check the number of visits and the fraction of shared starts that gain or lose tokens. The oracle grants a perfect extension after a full match and chooses its length using the future answer. Its bound applies when every other original step stays fixed. Redistributing a fixed tree can also change shorter matches.
+
+The 30 prompts came from earlier development work. Ten answers came from the A6000 run and twenty from a CPU reference. These counts describe fixed answers. A speed comparison needs timed generation against native DSpine, ordinary Qwen and the controlled 15-position drafter on the same physical GPU.
+
 ## Reduce the time Qwen spends verifying a proposal
 
 Grouping the query, key and value projections lets the GPU compute all three in one launch. The same operation groups the gate and up projections in each feed-forward layer. Each weight stays at its original address. The grouped kernel keeps the original matrix tiles and the order of the partial sums. The second change combines query and key normalization, rotary position encoding and cache writes. It preserves the separate BF16 rounding of each product.

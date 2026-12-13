@@ -87,9 +87,12 @@ def block_visibility(positions, start, width):
 
 
 class RivalDraft(ParallelDraft):
-    def __init__(self, parts, key, policy, target):
+    def __init__(self, parts, key, policy, target, *, replay_depth=15):
         model, self.refiner = parts
-        super().__init__(model, "fresh", width=16)
+        if replay_depth != 15 and (key != "dspine" or replay_depth not in (23, 31)
+                                   or next(model.parameters()).device.type != "cpu"):
+            raise ValueError("Extended DSpine blocks require the CPU replay")
+        super().__init__(model, "fresh", width=1+replay_depth)
         if key not in {"xpress", "dspine"} or policy not in (("fresh", "full") if key == "xpress" else ("fresh",)):
             raise ValueError((key, policy))
         self.key, self.mode = key, policy
