@@ -139,6 +139,9 @@ def compact_score(model, target, frame, teacher, *, trace_ranks=False):
 def read_compact(path, *, receipt=None):
     payload = torch.load(path, map_location="cpu", weights_only=True)
     spec = payload["signature"]
+    if "arms" in spec or "arm" in payload:
+        from .shortlist_replay import read_student
+        return read_student(path, payload, receipt)
     if "init_seed" in spec and "progress" in payload:
         raise ValueError("Initialization trials require the fixed checkpoint")
     dense_read = "continuation" in spec and spec.get("anchors") == 512
@@ -278,8 +281,14 @@ def read_compact(path, *, receipt=None):
 
 def compact_models(paths):
     models, revisions = {}, {}
+    study = None
     for p in paths:
         name, model, rev = read_compact(p)
+        if name.startswith("prefix-shortlist-"):
+            run = sha_file(p.parent/"trained.json")
+            if study is not None and run != study:
+                raise ValueError("All shortlist arms must come from one joint run")
+            study = run
         if name in models:
             raise ValueError("Duplicate checkpoint name")
         models[name], revisions[name] = model, rev
