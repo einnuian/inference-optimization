@@ -21,11 +21,16 @@ sha256sum --check --quiet release.sha256
 "$python" -B -m unittest test_ranking_probe test_grid test_graphdraft test_mtp_tree test_temperature
 output="$root/research-reuse-dec12/offline/$REUSE_COMMIT"
 out="$output/$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
-case "${1:?Choose 0, 1, score, compact, fold, transfer, discount, pair, stream, slots, score-context, score-replay, prefix-drift, history-steps, spark-table or routes}" in
+case "${1:?Choose 0, 1, score, compact, fold, transfer, discount, pair, stream, slots, score-context, score-replay, prefix-drift, fresh-reference, history-steps, spark-table or routes}" in
     spark-table)
         test "$#" = 4
         "$python" -B -m unittest test_spark_table test_transfer_probe test_discount
         exec "$python" -B -m training.reuse.spark_table --root "$root" --out "$out" --part "$2" --earlier "$3" --later "$4"
+        ;;
+    fresh-reference)
+        test "$#" = 2
+        "$python" -B -m unittest test_fresh_reference test_score_context test_literal_probe
+        exec "$python" -B -m training.reuse.fresh_reference --root "$root" --out "$out" --features "$2"
         ;;
     prefix-drift)
         test "$#" = 3
