@@ -1256,6 +1256,19 @@ sbatch training/reuse/native.sbatch scores 8 "$panel"
 
 7. For each model, compare its native chain with ordinary Qwen in the same implementation. Use `target/serial` for the accelerated verifier. Compare `compact-cached` with `compact-scores` for the same weights and search rule. Compare `compact-folded` with `compact` to measure the narrower projection on its own. Each timed request includes prompt processing, construction of its private history and all accepted-row updates. The run records one-time matrix construction and storage separately in `controlled/checks.json`. Each paired sample consists of one question with both repeats across every method.
 
+### Count the cost of constructing the vocabulary projection
+
+1. With the original responses, frozen panel and tokenizer available, set `allocation` to the completed scores run. Rebuild the answer grades and timing tables from the latest checkout. The command writes a CSV table to standard output.
+
+```bash
+python3 -m training.reuse.score_cost --folder "$allocation" --root "$root" --study "$panel" --tokenizer "$tokenizer"
+```
+
+2. For each method, compare the request total in `timed_seconds` with `charged_seconds`. The second column adds one construction of the folded matrix. For score reuse, the measured setup also includes one history allocation. Each row describes deploying a single policy. The setup column covers the extra projection work. The measurement excludes common model loading and CUDA graph capture. The charged cost per correct answer includes every attempt. When a method answers zero questions correctly, the field stays empty.
+3. For `compact-cached` and `compact-folded`, read `direct_control` to identify the same checkpoint and search rule. The controlled comparison requires identical output tokens. The estimated payback count assumes that the measured mean time per request persists. Divide the setup time by the mean saving, then take the first integer strictly above that ratio. A tie or slower request leaves the field empty.
+4. Report the allocator peak once for the whole process. All 27 policies share the process during timing. Each folded projection adds 311,164,928 bytes. Score reuse also adds 9,724,544 bytes per active history. Keep the score buffer calculations separate from measured memory use. The operand column counts one logical read of the 32-row score matrix per draft. Resetting the buffer and copying prompt scores have separate columns. These counts describe tensor data. Hardware caches affect the actual traffic.
+5. In the two update columns, inspect both limits. The decoder skips the final history write. The trace records the total length, the number of rounds and a digest of individual advances. Each round contributes one through eight tokens. The exporter bounds the possible writes using every feasible length of the last advance.
+
 ### Test whether a history lookup helps more when the drafter can branch
 
 The four Compact models in each comparison share the training data, step count and evaluation groups. The original model samples up to 64 starts per reply. Dense training raises that limit to 512. The history model reads earlier Qwen states. The adapter uses the same number of added parameters to transform the current slot. The three initializations use seeds 42, 43 and 44. The order of the training conversations stays fixed.

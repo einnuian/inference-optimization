@@ -32,7 +32,8 @@ def table(records, data, job, result):
     return out
 
 
-def checked_export(folder, root, study, tok):
+def verified_results(folder, root, study, tok):
+    """Rebuild the published comparisons and retain full precision for downstream analyses."""
     data, scored = read(folder/"requests.json"), read(folder/"scored.json")
     if data["workload"] != "gsm8k" or data["overlap"] != sha_file(study/"panel.json"):
         raise ValueError("Expected the frozen math questions and their original screening record")
@@ -57,6 +58,11 @@ def checked_export(folder, root, study, tok):
         if (sha_file(folder/file) != scored["scores"][file] or
                 (folder/file).read_text() != export(rows)):
             raise ValueError("Reported scores differ from the raw measurements")
+    return data, runs, totals, records, result
+
+
+def checked_export(folder, root, study, tok):
+    data, runs, _, records, result = verified_results(folder, root, study, tok)
     job = next(iter(runs.values()))["slurm"]
     return export(table(records, data, job, result))
 
