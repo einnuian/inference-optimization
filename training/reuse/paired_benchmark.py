@@ -173,7 +173,9 @@ def controlled(args):
     def tensors(rows):
         return [torch.tensor([ids], device="cuda") for ids in rows]
 
+    from .paired_parity import verify
     warm = tensors(data["warm"])
+    info["arithmetic"] = verify(engine, warm)
     checks = {}
     for method in ARMS:
         _, outputs, _ = measure(engine, drafts, method, warm, WARM, eos, audit=True)

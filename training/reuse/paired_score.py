@@ -57,6 +57,8 @@ def process(path, data, method, phase, timeline):
     if method == "controlled":
         if info["weights"] != {"dspine": Path(data["paths"]["dspine"]).name}:
             raise ValueError("Unexpected draft weights")
+        from .paired_parity import validate
+        validate(info["arithmetic"])
         verify_warm(checks)
     else:
         validate_run(data, method, info, checks)

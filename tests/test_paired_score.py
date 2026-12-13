@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from test_paired_parity import audit
 from training.candidate_retention import write_json
 from training.reuse.artifacts import digest, read
 from training.reuse.native_engine import sgl_options
@@ -48,7 +49,7 @@ def sample(folder, native):
             dest = dest/f"phase-{phase}"
             checks = [dict(input_digest=digest(x)) for x in data["warm"]]
         else:
-            info.update(weights={"dspine": "draft"})
+            info.update(weights={"dspine": "draft"}, arithmetic=audit())
             checks = {k: ["a", "b"] for k in ARMS}
         dest.mkdir(parents=True)
         with (dest/"timing.jsonl").open("x") as stream:
