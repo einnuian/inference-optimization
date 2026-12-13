@@ -39,9 +39,10 @@ DRAFTERS = {"dspine": "graph-tree-best31-flex-shared",
 
 class Capture:
     """Keep the exact Qwen layers produced while generating one token at a time."""
-    def __init__(self, net, drafts):
+    def __init__(self, net, drafts, *, extra_layers=()):
         self.net = net
         taps = {i+1 for d in drafts.values() for i in d.model.target_layer_ids}
+        taps.update(i+1 for i in extra_layers)
         self.rows = {i: [] for i in taps}
 
     def __call__(self, **kwargs):
@@ -79,18 +80,18 @@ def steps(scores, target, left, original):
     return sizes
 
 
-def walk(length, advance):
+def walk(length, advance, *, policies=POLICIES, limit=16):
     """Evaluate the next unvisited start and move just the policies that reached it."""
-    if not 1 <= length <= CAP:
-        raise ValueError("Invalid answer length")
-    paths = {p: [] for p in POLICIES}
-    cursor = dict.fromkeys(POLICIES, 0)
+    if not 1 <= length <= CAP or not 1 <= limit <= 16 or not policies or len(set(policies)) != len(policies):
+        raise ValueError("Invalid answer length, limit or policies")
+    paths = {p: [] for p in policies}
+    cursor = dict.fromkeys(policies, 0)
     while (offset := min(cursor.values())) < length-1:
         gains = advance(offset)
-        if set(gains) != set(POLICIES):
+        if set(gains) != set(policies):
             raise ValueError("Missing policy")
         for key, gain in gains.items():
-            if type(gain) is not int or not 1 <= gain <= min(16, length-1-offset):
+            if type(gain) is not int or not 1 <= gain <= min(limit, length-1-offset):
                 raise ValueError("Invalid advance")
             if cursor[key] == offset:
                 paths[key].append(gain)

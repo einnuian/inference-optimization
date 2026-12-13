@@ -490,6 +490,21 @@ sbatch --dependency="afterok:$a:$b" --kill-on-invalid-dep=yes --time=00:35:00 \
 
 The summary reports the relative drop in total checks and its paired 95% interval from 10,000 draws of whole conversations. A positive value means fewer checks with a divisor of two. The shortlist path follows the highest scoring successor at each position. The 15-candidate arms describe sensitivity to tree size. A speed claim requires timed generation on the same GPU against the native drafter and ordinary Qwen.
 
+### Check the same ranking rule with our own drafter
+
+1. Set `weights` to the original Compact `last.pt` checkpoint at step 2,304. The runner checks the file digest before inference.
+2. From the verified release directory, run the 64 prompts on one CPU node.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch compact "$weights"
+```
+
+3. In `complete.json`, compare `31-t1` with `31-t2` to test score scaling. The first rule uses the original scores. The second divides them by two. The development result favors the original scores for Compact. We test that prediction on full trajectories through the same 128-token limit.
+4. Compare `31-copy` and `31-branch` with `31-t1`. Each method keeps 31 positions. The first copies a continuation after the committed prefix. The second can also match a phrase that ends along a predicted branch. Both use the unscaled scores.
+5. Before comparing individual answers across drafters, check the prompt and answer digests in `progress.jsonl`. Each CPU run generates its own greedy Qwen continuation. Report any divergence and keep the comparisons within each run separate.
+
+The baseline chain proposes seven tokens. Each side path in the original tree departs from the greedy chain once. The path then follows the highest scoring successors. The new search ranks entire paths and allows several choices along each path. The comparisons at width 15 isolate the search rule. The unscaled trees at widths 15 and 31 isolate the number of candidates.
+
 ## Can DSpine use positions beyond its original fifteen?
 
 DSpine gives each new query access to earlier positions. Extending this causal mask leaves the first fifteen queries with the same visible inputs. The larger matrix operations can still change their rounded scores. We record agreement of the entire candidate list, the transition scores and the greedy path at each start.
