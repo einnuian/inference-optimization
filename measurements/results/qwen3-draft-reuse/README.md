@@ -215,6 +215,27 @@ We resampled 64 conversations with replacement 10,000 times using seed 20261213.
 
 The replay used revision `726cb3a`. The SHA-256 values for the two private progress files are `b1f65792eca3005be1799b882159f400b18f7ae5f037969e2902d5558828bc63` and `18f863115ad952646f1c784c8f95332b2433a3e43a4e6290d1bbad5ab6e1ce53`, in job order.
 
+### How the depth and width results change on mixed prompts
+
+[Jobs 14392482 and 14392483](mixed-depth-routes-14392482-14392483.csv) replayed 3,147 output tokens on 30 answers. Twenty answers contain 128 tokens. We held the prompts, answers, DSpine weights and scoring rule fixed. Each cell counts Qwen checks after prefill. Each increase in width keeps the smaller tree's paths at a given starting point.
+
+| DSpine proposal | 15 candidates | 31 candidates | 47 candidates | 63 candidates |
+| --- | ---: | ---: | ---: | ---: |
+| Depth 15 | 523 | 479 | 455 | 443 |
+| Depth 23 | 522 | 465 | 445 | 432 |
+| Depth 31 | 524 | 461 | 444 | **431** |
+| Adaptive depth | | 470 | | |
+
+At width 31, depth 23 saves 2.92% of checks against depth 15. The paired 95% interval spans 1.30% to 4.54%. On the eight arithmetic answers the reduction reaches 16.44%. Doubling the verification rows from 32 to 64 at depth 23 saves 7.10% here and 3.28% on arithmetic. The rows include the anchor. Eighteen mixed prompts require fewer checks, one requires more and eleven tie. At equal prefill cost the wider pass can take up to 7.64% longer per call on this sample. Extending it from 23 to 31 positions saves one further call across all 30 answers.
+
+Comparing 31 positions and 63 candidates with 15 positions and 31 candidates changes both choices. The combination saves 10.02% of checks with a paired interval from 8.79% to 11.41%. Twenty-six prompts improve, three tie and one regresses. The saving in checks gives an upper bound of 11.14% on the extra average time per check at equal prefill. Actual request times remain open.
+
+The adaptive rule uses 417 short passes and 53 long passes. The rule switches 57 times and takes five more checks than fixed depth 23. If long passes cost the same and switches are free, a short pass must save more than 5/417, or 1.20%, on average. The corresponding threshold was 12.90% on the arithmetic sample.
+
+The original CPU study uses the active context length. Here we replay the fixed allocation of the live implementation. The prompt, answer and length hashes match every earlier example. With 31 candidates the sequence of advances differs on ten answers at depth 15 and eight at depth 31. The depth-15 total stays at 479. The depth-31 count falls from 464 to 461. All comparisons in the table use the fixed allocation.
+
+We resampled three prompts within each of ten sources 10,000 times with seed 20261213. Run `python3 -m training.reuse.route_summary "$first" "$additional" --contrasts` on both result directories in that order. The replay used revision `4153bca`. The SHA-256 hashes of the two path files are `523b35e588c7aa663372d2f481bfd22cb59c9d590414b9c2db3d989afac1ce92` and `a6b02f68a3b416466d3195e691670cff6c91f0101b5753b270fee7c8d8e3c51d`.
+
 ## Ranking and reusing previous text with our drafter
 
 We keep Compact's weights at update 2,304 and use the same 256 validation windows throughout. Each window begins at a fixed point in a conversation. We count consecutive correct proposals up to the first error or the end of a seven-token block. The [branching comparison](compact-rank-14390489.csv) changes how we allocate candidates. The [history comparison](compact-copy-14390561.csv) allows earlier text to supply candidates within the same tree size.
