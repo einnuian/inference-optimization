@@ -891,6 +891,29 @@ For mixed prompts at depth 31, 84,270 orders reach or exceed the original 21.62%
 python3 -m training.reuse.admission_order measurements/results/qwen3-draft-reuse
 ```
 
+### How many requests can share 64 verification rows
+
+At depth 31, two requests can each use 31 candidate rows and one confirmed token. Four requests can each use 15 candidates and one confirmed token. We estimate the number of calls under each schedule using the [recorded paths](verification-rows.csv) from jobs 14392481 through 14392483. Every request arrives at time zero. Each free slot takes the next waiting request in input order. Every active request keeps its candidate count through completion.
+
+| Panel | Active requests | Candidates per request | Qwen calls | Draft passes | Total rows sent to Qwen |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Arithmetic | 1 | 63 | 110 | 110 | 7,040 |
+| Arithmetic | 2 | 31 | 65 | 121 | 3,872 |
+| Arithmetic | 4 | 15 | 53 | 163 | 2,608 |
+| Mixed | 1 | 63 | 431 | 431 | 27,584 |
+| Mixed | 2 | 31 | 232 | 461 | 14,752 |
+| Mixed | 4 | 15 | 135 | 524 | 8,384 |
+
+The four-request schedule saves 97 Qwen calls on mixed answers and adds 63 calls to DSpine. On arithmetic it saves 12 Qwen calls and adds 42 drafts. Suppose each Qwen call costs the same and each draft costs the same. For the eight arithmetic answers, the additional drafting time consumes the savings when one draft takes 12/42 of the time of a Qwen call. In practice, verification cost also depends on active rows, attention, context length and launch overhead.
+
+Across all 40,320 arithmetic orders, four slots save 23.16% of calls on average relative to two. Across 100,000 sampled mixed orders, the corresponding saving is 39.78%. The same order enters both sides of each comparison. These figures hold the generated answers fixed. A live test must include the cost of drafting, processing prompts and returning each answer.
+
+From the repository root, reproduce the calculations with the following command.
+
+```bash
+python3 -m training.reuse.concurrency measurements/results/qwen3-draft-reuse
+```
+
 ## How far does the published training configuration transfer?
 
 We ran the [authors' optimizer](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/deepspec/utils/optim.py) on a small BF16 tensor with a constant gradient. We recorded the learning rate before every update. We also restored the halfway checkpoint in a second optimizer. The remaining learning rates, BF16 weights and FP32 master weights agreed exactly in each [schedule](optimizer-schedule.csv).
