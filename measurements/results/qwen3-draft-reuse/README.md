@@ -815,6 +815,29 @@ At depth 31, the confidence penalty saved two checks on question 2 and tied on s
 
 The replay uses `e2b0b74`. The exporter verifies every prompt, answer, stop decision and the earlier sequences of advances for the original trees. The count file has SHA-256 `c2378e2a11a1499c3a74922197e07403c24382343e306fa80f477bfcc7147648`. The comparison file has SHA-256 `e9a30e8df13ce47733bf80f0619cd176272f7e21b44973e4b048fed3c372817c`.
 
+### How much verification work two active requests can share
+
+Suppose one answer requires nine checks and another requires fourteen. Both start in the same round. The first slot becomes available after nine checks. Waiting for the pair to finish leaves it empty for five rounds. A queue can admit the next request immediately. Each active request keeps one slot with 31 candidate positions and one confirmed token.
+
+The [schedule comparison](two-slot-schedules.csv) uses the recorded [arithmetic](math-depth-routes-14392481.csv) and [mixed](mixed-depth-routes-14392482-14392483.csv) paths. Each entry counts calls to the verifier after prefill. All requests arrive at time zero. The projection assumes that each request keeps its original sequence of advances under either schedule.
+
+| Prompts and DSpine depth | Fixed pairs | Best fixed split | Refill in order | Refill in reverse | Best assignment |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Arithmetic, 15 | 82 | 82 | 78 | 78 | 74 |
+| Arithmetic, 23 | 72 | 70 | 66 | 66 | 61 |
+| Arithmetic, 31 | 72 | 71 | 65 | 64 | 61 |
+| Mixed, 15 | 303 | 291 | 240 | 246 | 240 |
+| Mixed, 23 | 298 | 289 | 234 | 241 | 233 |
+| Mixed, 31 | 296 | 286 | 232 | 239 | 231 |
+
+The best fixed split tests three allocations for each original pair. The two requests receive 15 and 47 candidates, 31 and 31, or 47 and 15. We record the fewest calls. Each request keeps its width until completion. The best assignment computes the shortest possible schedule at width 31 by dividing the known work between two slots. Both calculations use future information. Refilling in order only needs to know which slots have finished.
+
+On 30 mixed answers at depth 31, the original paths require 461 individual checks. Immediate admission shares 229 calls across both slots and uses three more for a single request. The fixed pairs require 296 calls. The reduction of 21.62% is a projection. Prefill, scheduling work, changes in output and the cost per call all affect wall time. The CPU replays use the original recorded answers. The later L40 run produced different arithmetic answers.
+
+```bash
+python3 -m training.reuse.admission measurements/results/qwen3-draft-reuse
+```
+
 ## How far does the published training configuration transfer?
 
 We ran the [authors' optimizer](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/deepspec/utils/optim.py) on a small BF16 tensor with a constant gradient. We recorded the learning rate before every update. We also restored the halfway checkpoint in a second optimizer. The remaining learning rates, BF16 weights and FP32 master weights agreed exactly in each [schedule](optimizer-schedule.csv).
