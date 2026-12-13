@@ -510,6 +510,16 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored 
 
 For the cache effect, keep the method after the slash fixed. For the tree effect, keep the verifier fixed and compare each tree with `graph-15` and serial Qwen. For the native comparison, use `sglang/dspine` and `sglang/target` on the same GPU. A single GPU runs every method at batch size one.
 
+### Fixed analysis for the 24-question follow-up
+
+We chose the following comparisons on December 13 before the 24-question depth runs started. The first eight questions informed development. The follow-up uses questions 9 through 32 in the frozen order. All 32 questions come from the training split of GSM8K. The 24 questions support a within-project development check. A final evaluation needs fresh data.
+
+The primary comparison uses separate 23-position and 15-position passes in the controlled depth profile at revision `81b3732`. Both versions use the same released DSpine weights, the original scores, 31 candidates and the Qwen verifier with fused cache writes. The outcome is total GPU-seconds over all 48 attempts divided by the count of correct attempts. Include time for incomplete, unscorable and incorrect answers. If a method gets zero correct, the ratio is undefined. Record agreement against the corresponding ordinary decoder and the number of completed, correct answers before interpreting speed.
+
+For the secondary adaptive comparison, use revision `eae2f24`. Start with 15 positions. Use 23 for the next proposal exactly when the preceding advance reached at least 16 tokens. Compare this rule first with fixed depth 23, then with fixed depth 15 in the same allocation. Keep these thresholds fixed for every question. The paired engine run also includes ordinary Transformers, ordinary SGLang, the unmodified chain in our verifier and native DSpine in SGLang.
+
+For each contrast, compute one minus the ratio of GPU-seconds per correct answer, with the reference in the denominator. Give the numerator, denominator and difference in accuracy. Resample the six questions in each length quartile with replacement 10,000 times using seed 20261212. Keep both repeats and all methods together for each question. Report the middle 95% of the paired savings with the count of draws having a defined ratio. Keep devices and allocations separate. Treat the 31-position pass, truncated searches and score scaling as exploratory.
+
 ### Check the remaining 24 questions separately
 
 1. After the initial eight questions, select the unscaled tree with 31 candidates and fused cache writes for the follow-up. Compare it with the same verifier running serial Qwen and the DSpine chain. Compare the tree separately with native SGLang DSpine and ordinary SGLang on the same GPU.
