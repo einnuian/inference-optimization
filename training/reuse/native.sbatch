@@ -19,6 +19,9 @@ program=native_panel
 if [[ ${1:-} == --pairs ]]; then
     program=paired_panel
     shift
+elif [[ ${1:-} == --queue ]]; then
+    program=stream_panel
+    shift
 fi
 mode=()
 if [[ ${1:-} == --mirrored ]]; then
@@ -39,6 +42,11 @@ case "$count" in 4|8|16|24|30|32) ;; *) exit 2 ;; esac
 if [[ $program == paired_panel ]]; then
     case "$profile:${#mode[@]}:$count" in
         width:0:8|width:0:24|dspine-width:1:8|dspine-width:1:24) ;;
+        *) exit 2 ;;
+    esac
+elif [[ $program == stream_panel ]]; then
+    case "$profile:${#mode[@]}:$count" in
+        width:0:8|width:0:30|dspine-width:1:8|dspine-width:1:30) ;;
         *) exit 2 ;;
     esac
 fi
@@ -93,6 +101,9 @@ args=(--gpu "$gpu" --root "$root" --study "$panel" --out "$out")
 if [[ $program == paired_panel ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_paired_benchmark test_paired_native test_paired_score \
         test_paired_qwen test_paired_decode test_paired_probe test_paired_panel test_paired_parity test_paired_latency test_paired_export
+elif [[ $program == stream_panel ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_stream_decode test_stream_probe test_stream_benchmark \
+        test_stream_score test_paired_panel test_paired_qwen test_paired_parity test_paired_native
 fi
 cmd=(-B -u -m "training.reuse.$program")
 prepare=("${args[@]}" --count "$count" --profile "$profile")
