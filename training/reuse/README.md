@@ -1141,3 +1141,18 @@ python3 -m training.reuse.stream_cpu "${args[@]}" --answers
 
 3. Check the ordinary Qwen response for each question. Each `first_difference` starts at one and takes the value zero for matching responses. A matching grade can accompany different tokens.
 4. For each policy, compare the fixed pairs and refill schedules. The `start` and `finish` fields count completed verification calls since the start of the queue. Each row in the answer export covers a single request. At the queue level, a call shared by two requests contributes twice to `checks` and once to `calls`. The CPU records omit durations. Use the GPU timing export to compare costs.
+
+### Reconstruct up to four active requests
+
+1. For job 14393770, set `run` to the directory with the original `records.jsonl`, `checks.json`, `inputs.json` and `complete.json`. Use the same arithmetic panel and frozen tokenizer.
+2. Run each export. Each command verifies the recorded checksums, model revisions, prompts, method order and stop rules. Each command also grades all 72 responses, including ordinary Qwen.
+
+```bash
+args=(--folder "$run" --root "$root" --study "$panel" --tokenizer "$tokenizer")
+python3 -m training.reuse.slot_cpu "${args[@]}" --view totals
+python3 -m training.reuse.slot_cpu "${args[@]}" --view answers
+python3 -m training.reuse.slot_cpu "${args[@]}" --view checks
+```
+
+3. In the totals, multiply each `active_k` count by its number of active requests. Sum the products to recover the number of individual checks. Sum the original counts to recover the number of Qwen calls. Each active request uses one row for its last confirmed token and one for each candidate.
+4. In the answers, compare each response with ordinary generation. A zero in `first_difference` means that all tokens matched. In the checks, compare individual and joint verification at the same prefixes. Each row records agreement on the hidden states, final scores, selected tokens and attention cache.
