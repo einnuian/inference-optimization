@@ -755,7 +755,7 @@ The model with 21 parameters also attends to the same statistics from discarded 
 
 The [per-prompt replay](calibration-14371827.csv) shows one additional check for the aligned model at either width compared with using current scores alone. Dividing all scores by two gives competing paths more weight during search. Qwen still makes its ordinary greedy decision. The original search totals match [the earlier best-first search check](best-14372847.csv) on all three answers.
 
-The fixed divisor of two also reduced checks from 179 to 172 in the [earlier restricted search](movements-14372371.csv) with 15 nodes on ten prompts. The three answers above belong to those ten. We treat both results as exploratory. The next comparison fits the coefficients on the original ten and tests each rule on the other twenty prompts. The test uses 15 and 31 nodes for DSpine and for DSpark at depths seven, eleven and fifteen. A GPU timing run must include the model and the search.
+The fixed divisor of two also reduced checks from 179 to 172 in the [earlier restricted search](movements-14372371.csv) with 15 nodes on ten prompts. The three answers above belong to those ten. We treat both results as exploratory. The full comparison fits the coefficients on the original ten and tests each rule on the other twenty prompts. The test uses 15 and 31 nodes for DSpine and for DSpark at depths seven, eleven and fifteen. A GPU timing run must include the model and the search.
 
 On the cluster, use the archived folder from job 14371827 for the first command. The second takes the same four input folders as the earlier adaptive-width comparison.
 
@@ -763,6 +763,39 @@ On the cluster, use the archived folder from job 14371827 for the first command.
 python3 -m training.reuse.calibration --pilot "$first_grid"
 sbatch training/reuse/calibration.sbatch "$first_grid" "$extra_grid" "$first_depth" "$extra_depth"
 ```
+
+### How much a fitted ranking changes the number of checks
+
+The [full calibration comparison](calibration-transfer.csv) fits each model on ten mixed prompts. We measure the effect on the other twenty. The preceding pilot used three of the ten fitting prompts. Each entry below counts calls to Qwen with 31 candidates per call. The models in the last three columns fit the same examples. They use current scores alone or also draw on earlier rejected branches. Reversing the order of positions in the discarded branch tests whether matching the positions matters.
+
+| Drafter and maximum depth | Original | Divide by 1.5 | Divide by 2 | Fit current | Reverse history | Align history |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DSpine, 15 | 310 | 295 | **288** | 292 | 292 | 293 |
+| DSpark, 7 | 377 | **370** | 372 | 374 | 371 | 371 |
+| DSpark, 11 | 341 | **329** | 330 | 331 | 332 | 332 |
+| DSpark, 15 | 338 | **325** | 328 | 327 | 327 | 328 |
+
+For DSpine, the current scores save 18 checks over the original rule. The discarded branches add one check. The best fixed divisor here saves 22 checks. These measurements support keeping the simpler rules in the comparison. We have used the same mixed prompts to make several earlier choices. We treat the results as exploratory.
+
+### How much further a better choice could go
+
+[The bounds](search-limits.csv) cover all 30 mixed answers. The four rules use the original scores, half scores, a fixed penalty of 0.25 per additional token and a penalty that grows with uncertainty. All four use 31 candidate slots in the verifier and the same 16 possible tokens per position. The last two columns give a selector access to the entire answer. It can choose any of the four rules on every call, or choose any advance that the 16 tokens per position permit.
+
+| Drafter and maximum depth | Chain | Original | Half | Fixed | Confidence | Choose any rule | Choose any available path |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DSpine, 15 | 570 | 479 | **447** | 457 | 461 | 440 | 342 |
+| DSpark, 7 | 667 | 572 | **561** | 567 | 570 | 550 | 503 |
+| DSpark, 11 | 606 | 516 | **506** | 507 | 510 | 486 | 417 |
+| DSpark, 15 | 597 | 511 | **497** | 503 | 502 | 477 | 399 |
+
+With DSpine, even a perfect choice among these four rules would save at most seven more calls. Picking any available path could save at most 105. Keeping the half-score tree and allowing early stops reaches a lower bound of 439. The first calculation permits arbitrary early stops. The second requires the full advance of the selected rule. The [calculation](../../../training/reuse/README.md#bound-the-benefit-of-choosing-a-path-differently) accounts for the different starting positions after each advance.
+
+We ran the calibration and bound calculations locally with PyTorch 2.9.1 on the archived numeric tables from CPU jobs 14371827, 14371828, 14373438 and 14373439. Both calculations reproduce all 160 shared counts for the original and half-score trees. These counts measure opportunities at fixed answers. The ranking cost still enters complete-request timings.
+
+| Calculation | Revision | SHA-256 of the exported CSV |
+| --- | --- | --- |
+| Fitted ranking | `e2b0b74` | `5d0f6830f2b31d317bd6a3533bcea1573f41b4b2182cb4543c759f3107efdf6c` |
+| Search bounds | `2e61301` | `52c46d66885de86fff0bd1b23c43589a936a2e48cf1dd447f460fc4efb800bde` |
 
 ## How far does the published training configuration transfer?
 
