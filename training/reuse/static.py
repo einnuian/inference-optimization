@@ -106,6 +106,33 @@ class StaticQwen:
         cache.size = n
         return SimpleNamespace(logits=out.logits, hidden_states=out.hidden_states)
 
+    def project_attention(self, norm, attn):
+        # The original schedule launches the value projection after Q/K normalization.
+        return self.linear(norm, attn.q_proj), self.linear(norm, attn.k_proj), None
+
+    def gate_up(self, z, mlp):
+        return self.linear(z, mlp.gate_proj), self.linear(z, mlp.up_proj)
+
+    def attention_input(self, i, a, norm, cos, sin, slots, rms, observe):
+        n = norm.size(1)
+        q0, k0, v0 = self.project_attention(norm, a)
+        qp, kp = (x.view(1, n, -1, self.width) for x in (q0, k0))
+        qn, kn = rms(qp, a.q_norm), rms(kp, a.k_norm)
+        q = qn.transpose(1, 2)
+        k = kn.transpose(1, 2)
+        if v0 is None:
+            v0 = self.linear(norm, a.v_proj)
+        v = v0.view(1, n, -1, self.width).transpose(1, 2)
+        key, value = self.bank[i]
+        k = rotate(k, cos, sin)
+        key.index_copy_(2, slots, k)
+        value.index_copy_(2, slots, v)
+        q = rotate(q, cos, sin)
+        if observe is not None:
+            observe(i, norm=norm, query=qp, key=kp, query_norm=qn, key_norm=kn,
+                    value=v.transpose(1, 2), query_rope=q.transpose(1, 2), key_rope=k.transpose(1, 2))
+        return q
+
     def step(self, ids, positions, *, layout=None, observe=None, shared=False):
         target = self.original.model
         linear = self.linear
@@ -131,21 +158,8 @@ class StaticQwen:
         for i, layer in enumerate(target.layers):
             a, m = layer.self_attn, layer.mlp
             norm = rms(x, layer.input_layernorm)
-            def project(proj):
-                return linear(norm, proj).view(1, n, -1, self.width)
-            qp, kp = project(a.q_proj), project(a.k_proj)
-            qn, kn = rms(qp, a.q_norm), rms(kp, a.k_norm)
-            q = qn.transpose(1, 2)
-            k = kn.transpose(1, 2)
-            v = project(a.v_proj).transpose(1, 2)
+            q = self.attention_input(i, a, norm, cos, sin, slots, rms, observe)
             key, value = self.bank[i]
-            k = rotate(k, cos, sin)
-            key.index_copy_(2, slots, k)
-            value.index_copy_(2, slots, v)
-            q = rotate(q, cos, sin)
-            if observe is not None:
-                observe(i, norm=norm, query=qp, key=kp, query_norm=qn, key_norm=kn,
-                        value=v.transpose(1, 2), query_rope=q.transpose(1, 2), key_rope=k.transpose(1, 2))
             if self.ordered:
                 y = chronological(q, key, value, positions, path, shared=shared)
             else:
@@ -153,7 +167,7 @@ class StaticQwen:
             hidden = y.view(1, n, -1)
             x = x + linear(hidden, a.o_proj)
             z = rms(x, layer.post_attention_layernorm)
-            gate, up = linear(z, m.gate_proj), linear(z, m.up_proj)
+            gate, up = self.gate_up(z, m)
             y = activated(gate, up) if self.uniform_silu else m.act_fn(gate) * up
             if observe is not None:
                 observe(i, attention=hidden, residual=x, post_norm=z, gate=gate, up=up, product=y)

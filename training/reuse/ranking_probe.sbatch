@@ -1,0 +1,33 @@
+#!/bin/bash
+#SBATCH --account=edu
+#SBATCH --job-name=hpml-rank-probe
+#SBATCH --partition=short
+#SBATCH --qos=free
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=16
+#SBATCH --constraint=mem512
+#SBATCH --mem=80G
+#SBATCH --time=06:00:00
+set -euo pipefail
+umask 077
+root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
+python="$root/envs/baselines-torch291-cu126/bin/python"
+export HF_HOME="$root/../cache/huggingface" HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
+export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH=".:tests" HF_HUB_DISABLE_PROGRESS_BARS=1
+export REUSE_COMMIT=$(basename "$PWD")
+sha256sum --check --quiet release.sha256
+"$python" -B -m unittest test_ranking_probe test_grid test_graphdraft test_mtp_tree test_temperature
+output="$root/research-reuse-dec12/offline/$REUSE_COMMIT"
+out="$output/$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
+case "${1:?Choose 0, 1 or score}" in
+    0|1) test "$#" = 1; args=(--part "$1") ;;
+    score)
+        test "$#" = 3
+        [[ $2 =~ ^[0-9]+-[0-9]+$ && $3 =~ ^[0-9]+-[0-9]+$ ]]
+        args=(--parts "$output/$2" "$output/$3")
+        ;;
+    *) exit 2 ;;
+esac
+exec "$python" -B -m training.reuse.ranking_probe --root "$root" --out "$out" "${args[@]}"
