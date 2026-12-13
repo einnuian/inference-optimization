@@ -15,6 +15,11 @@ umask 077
 root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
 base=$(dirname "$root")
 study="$root/research-reuse-dec12"
+program=native_panel
+if [[ ${1:-} == --pairs ]]; then
+    program=paired_panel
+    shift
+fi
 mode=()
 if [[ ${1:-} == --mirrored ]]; then
     mode=(--mirrored)
@@ -31,6 +36,12 @@ case "$profile" in
     *) exit 2 ;;
 esac
 case "$count" in 4|8|16|24|30|32) ;; *) exit 2 ;; esac
+if [[ $program == paired_panel ]]; then
+    case "$profile:${#mode[@]}:$count" in
+        width:0:8|width:0:24|dspine-width:1:8|dspine-width:1:24) ;;
+        *) exit 2 ;;
+    esac
+fi
 test "$#" -le 4
 test -s "$panel/panel.json"
 case "$(nvidia-smi --query-gpu=name --format=csv,noheader | sort -u)" in
@@ -79,8 +90,14 @@ if [[ $profile == compact || $profile == retrieval-* ]]; then
     PYTHONPATH=.:tests "$dev" -B -c 'from test_history_graph import parity; print("GPU COPY CHECKS", parity("cuda"))'
 fi
 args=(--gpu "$gpu" --root "$root" --study "$panel" --out "$out")
-cmd=(-B -u -m training.reuse.native_panel)
-"$dev" "${cmd[@]}" prepare "${args[@]}" --count "$count" --profile "$profile" "${mode[@]}"
+if [[ $program == paired_panel ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_paired_benchmark test_paired_native test_paired_score \
+        test_paired_qwen test_paired_decode test_paired_probe test_paired_panel
+fi
+cmd=(-B -u -m "training.reuse.$program")
+prepare=("${args[@]}" --count "$count" --profile "$profile")
+if (( ${#mode[@]} )); then prepare+=(--mirrored); fi
+"$dev" "${cmd[@]}" prepare "${prepare[@]}"
 
 function prepare_sglang() {
     module load apptainer/1.4.5
