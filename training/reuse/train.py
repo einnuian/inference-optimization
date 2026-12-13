@@ -139,7 +139,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
     pilot = args.gpu == "cpu"
     depth = getattr(args, "capacity", None)
     wide_prefix = args.mode == "prefix" and not pilot and args.anchors == 512
-    rollout = pilot or overlap or depth is not None or wide_prefix
+    spaced = getattr(args, "sampler", None) == "spread"
+    rollout = pilot or overlap or depth is not None or wide_prefix or spaced
     device = "cpu" if pilot else "cuda"
     model = OverlapDraft() if overlap else Compact()
     if depth is not None:
@@ -273,7 +274,12 @@ def train(args, target, train, valid, identity, *, intervention=None):
                 else:
                     # CPU pilots cross the two objectives with the same nested starts.
                     cap = args.anchors if pilot else ANCHORS
-                    cuts = sample_cuts(len(row["completion_ids"]), cap, SEED, cursor)
+                    if spaced:
+                        from .spacing import spread
+                        cuts = spread(len(row["completion_ids"]), SEED, cursor)
+                        anchors += len(cuts)
+                    else:
+                        cuts = sample_cuts(len(row["completion_ids"]), cap, SEED, cursor)
                     with torch.autocast(device, dtype=torch.bfloat16):
                         loss, summary = distill(model, target, row, cuts, args.mode)
                     (loss / batch).backward()
@@ -292,7 +298,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
             else:
                 v[:2] /= batch
                 metrics = describe(v)
-                if wide_prefix:
+                if wide_prefix or spaced:
                     metrics["anchors"] = anchors
                     progress["anchors"] = progress.get("anchors", 0) + anchors
             if not math.isfinite(metrics["loss"]):
@@ -309,6 +315,9 @@ def train(args, target, train, valid, identity, *, intervention=None):
             append(log, record)
             if transfer or step < 2 or ((step+1)*scale) % 32 == 0:
                 print("UPDATE", record, flush=True)
+    if spaced:
+        from .spacing import verify_exposure
+        verify_exposure(progress)
     if wide_prefix:
         check_prefix_counts(progress)
     if batch != BATCH and not transfer:
@@ -363,6 +372,16 @@ def check_prefix_counts(progress):
 
 
 def validate_recipe(args):
+    if getattr(args, "sampler", None) == "spread":
+        if (args.mode != "prefix" or args.anchors != ANCHORS or args.chunk != 64 or not args.features
+                or args.gpu not in ("cpu", "A6000", "L40", "L40S")
+                or args.limit != (256 if args.gpu == "cpu" else STEPS)
+                or getattr(args, "turns_per_update", BATCH) != BATCH
+                or any(getattr(args, flag, None) for flag in (
+                    "dspark_recipe", "capacity", "capacity_replay", "revisit"))
+                or getattr(args, "pause_after", None) is not None):
+            raise ValueError("Spacing requires the unmodified 64-start prefix training schedule")
+        return
     if getattr(args, "dspark_recipe", False):
         return dspark_updates.validate(args)
     if getattr(args, "pause_after", None) is not None:
@@ -411,7 +430,7 @@ def entry():
     parser.add_argument("--capacity-replay", type=Path)
     parser.add_argument("--anchors", type=int, choices=(64, 128, 256, 512), default=64)
     parser.add_argument("--chunk", type=int, choices=(16, 32, 64), default=64)
-    parser.add_argument("--sampler", choices=("matched", "assistant"), default="matched")
+    parser.add_argument("--sampler", choices=("matched", "assistant", "spread"), default="matched")
     parser.add_argument("--features", type=Path)
     parser.add_argument("--revisit", choices=RULES)
     parser.add_argument("--turns-per-update", type=int, choices=(BATCH, *accumulation.BATCHES), default=BATCH)

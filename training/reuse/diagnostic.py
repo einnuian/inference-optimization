@@ -163,7 +163,22 @@ def read_compact(path, *, receipt=None):
             spec["teacher"] != TARGET or spec["mode"] not in {"prefix", "uniform", "overlap", "detached"}):
         raise ValueError("Incompatible compact model")
     name = spec["mode"]
-    if name in ("overlap", "detached"):
+    if spec.get("sampler") == "spread":
+        from .revisit import ORIGINAL
+        from .spacing import verify_exposure
+        if (name != "prefix" or spec["order"] != ORIGINAL or spec["anchors"] != 64
+                or spec["seed"] != 42 or spec["batch"] != 8 or spec["chunk"] != 64
+                or spec["steps"] != 2304 or spec["selection"] != FEATURES
+                or (spec["gpu"], spec["limit"]) not in (("cpu", 256), ("A6000|l40|l40s", 2304))
+                or {"intervention", "capacity", "revisit", "update_by", "transfer"} & spec.keys()):
+            raise ValueError("Changed the 64-start spacing study")
+        if receipt is not None:
+            verify_exposure(receipt["progress"])
+        if "progress" in payload:
+            verify_exposure(payload["progress"])
+        model = Compact()
+        name = "prefix-spread-64"
+    elif name in ("overlap", "detached"):
         if name == "detached" and (spec.get("sampler") != "matched" or spec.get("limit") != 256
                                     or spec.get("gpu") != "cpu" or spec.get("anchors") not in {64, 512}):
             raise ValueError("Unknown separate confidence control")
