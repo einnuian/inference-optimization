@@ -13,6 +13,99 @@ Each A6000 file contains timing and verification counts for one GPU allocation. 
 | [a6000-14371726.csv](a6000-14371726.csv) | Released models on all 30 prompts before the normalization fix | `0fb2255` | 1020 | `0b83317e5e7e40c9cb551dd38439e79f6e7beb3288185a64fcfa1e9935228504` |
 | [a6000-14371935.csv](a6000-14371935.csv) | Compact continuation with 1,407 matched substitutions, selected update 2,048 | `c4b6dda` | 80 | `b3c688d30dd441d27e1fdceceadc85ea361d04a879e4e1f80b5f7737c34af06f` |
 | [a6000-14372201.csv](a6000-14372201.csv) | Fixed normalization and recorded chain graphs. Exclude tree timings. | `a9f9d8b` | 420 | `a407d8e379d8b6791780df55732e9ad617e5d2f9926dbddb3b6cd79d0a5bfe6c` |
+| [a6000-14372475.csv](a6000-14372475.csv) | Our drafter and released drafters on the same card | `c4b5483` | 400 | `2979a04d643124cecd2397745e7305a3570797adc165ccd43f574af86598e927` |
+| [a6000-14373871.csv](a6000-14373871.csv) | Branching with DSpark and DSpine on 30 prompts | `347a837` | 1740 | `1986ab81f18e39a47c941691317a6da641898ec9541df2ee698c812cee57a8a5` |
+
+## Branching with our drafter and the released drafters
+
+We train a drafter called Compact from scratch. We initialize its 68.3 million parameters randomly and freeze Qwen3-8B. [Job 14372475](a6000-14372475.csv) compares our original drafter at update 2,304 with its first branching variants on one RTX A6000. All five versions returned the same 2,146 tokens as serial Qwen, including the 128-token cutoffs. Each method matched ordinary Transformers on 10 of the 20 requests.
+
+| Method | Tokens per second | GPU-seconds per 1,000 tokens | Verification calls |
+| --- | ---: | ---: | ---: |
+| Serial Qwen | 41.46 | 24.122 | 2,126 |
+| Compact, original eager chain | 63.14 | 15.838 | 1,168 |
+| Compact, captured chain | 65.29 | 15.316 | 1,168 |
+| Compact, 15 candidates | 75.36 | 13.269 | 976 |
+| DSpark, seven proposals | 137.70 | 7.262 | 454 |
+| DSpine, 15 proposals | 151.21 | 6.613 | 408 |
+| DSpine, 15 candidates | **168.90** | **5.921** | **358** |
+
+For DSpine the tree considers the second and third choices at each possible fork and keeps 15 candidates in total. The captured chain records the drafter operations for GPU replay. Both chains need the same number of checks. The recursive tree saves 192 checks and 13.36% of GPU time per token compared with the captured chain. The tree saves 16.22% compared with the original eager chain and 44.99% compared with serial Qwen.
+
+[Job 14373871](a6000-14373871.csv) tests whether the benefit of branching extends to both released drafters. The comparison covers 30 prompts, with two repeats and a 128-token cap. We hold the drafter weights and controlled Qwen implementation fixed within each pair.
+
+| Method | Tokens per second | GPU-seconds per 1,000 tokens | Verification calls |
+| --- | ---: | ---: | ---: |
+| Serial Qwen | 41.55 | 24.069 | 6,232 |
+| DSpark, seven proposals | 137.51 | 7.272 | 1,344 |
+| DSpark, eleven proposals | 145.88 | 6.855 | 1,228 |
+| DSpark, eleven positions and 31 candidates | 159.87 | 6.255 | 1,056 |
+| DSpine, 15 proposals | 158.31 | 6.317 | 1,150 |
+| DSpine, 15 positions and 31 candidates | **180.06** | **5.554** | **956** |
+
+At fixed depth the 31-candidate tree saves 8.75% of GPU time per token for DSpark and 12.08% for DSpine. Summing both repeats for each prompt, the tree saves time on 25 of 30 prompts for DSpark and 26 for DSpine. The listed methods agree on all 6,292 tokens. Each matches Transformers on 44 of 60 requests. Nineteen of the 30 answers reach the length limit.
+
+All drafter timings in these tables use the project decoder. The `native_same` column checks agreement with Transformers. Native DSpine requires a separate measurement with Tencent's plugin in SGLang. The DSpark comparison uses DeepSpec and vLLM. Use the [native evaluation protocol](../../../training/reuse/README.md#compare-each-change-with-the-released-implementation-and-ordinary-qwen) to measure those implementations.
+
+## Cost of writing the Qwen attention cache
+
+The attention cache holds vectors for the tokens Qwen has processed. Qwen reads those vectors when it checks the next proposals. We combine normalization, positional rotation and storage in one GPU kernel. We also test whether scheduling several matrix products together saves time. Crossing the two changes lets us measure each separately.
+
+[Job 14389766](l40-14389766.csv) times one Qwen verification step on an L40. Each row gives the mean time for five repetitions of the same step. Each prefix has six orders of the three implementations. For each prefix we take the median of the six measurements. The six prefixes range from 19 to 1,212 tokens. For the 31-candidate tree with halved scores, the mean of these medians fell from 25.939 to 24.997 ms. This comparison includes both implementation changes. The SHA-256 of `complete.json` is `8f6b4023fbf82f541f182b7b3f53352079f6b097dfb924095d60361816f8eb75` at revision `8358cc4`.
+
+[Job 14391128](l40-14391128.csv) measures the whole request on the same L40. Each method generated 2,146 tokens across ten prompts and two repeats. Six prompts reached 128 tokens. The second repeat reverses both prompt and method order. The controlled serial answers match every method. Both repeats and all four implementations agree on each accepted path for a given proposal rule. The SHA-256 of `requests.jsonl` is `4f4cd34a1bc77a35536cd1103b23d63a4dbc3d6b3868ce62e14de204adff07eb` at revision `1998275`.
+
+| Method | Original GPU-s per 1,000 tokens | Grouped projections | Fused cache writes | Both changes |
+| --- | ---: | ---: | ---: | ---: |
+| Serial Qwen | 24.485 | 24.417 | 23.739 | **23.683** |
+| DSpine, 15 proposals | 6.440 | 6.461 | **6.276** | 6.292 |
+| DSpine, 31 candidates | 5.624 | 5.634 | **5.484** | 5.486 |
+| DSpine, 31 candidates with halved scores | 5.362 | 5.363 | **5.219** | 5.222 |
+
+For the last row, fusing cache writes alone raises throughput from 186.50 to 191.60 tokens per second. GPU time falls by 2.66%. Grouping projections alone raises GPU time by 0.012%. All ten prompts benefit from the fused cache writes. Omitting any single prompt gives savings between 2.63% and 2.70%.
+
+With the same fused cache writes, serial Qwen produces 42.12 tokens per second, the chain reaches 159.35 and the unscaled tree reaches 182.34. Halving the scores reaches 191.60 on prompts used to develop the ranking rule. The same-card comparisons measure the project decoder. We assess completion quality and time per correct answer on a separate scored workload.
+
+The `scheme` column uses `original`, `grouped`, `cache` and `fused` in table order. The `fused` label denotes both changes. In the policy names, `t20` divides the scores by two before ranking branches. The `order` column records the zero-based position of a method within a repeat. The export removes device identifiers, tokens and output digests.
+
+```bash
+python3 -m training.reuse.export_verifier "$verification_directory"
+```
+
+## Branch rankings on 64 additional conversations
+
+We chose a score divisor of two after seeing results for 30 prompts. In that replay, DSpine needed 447 Qwen checks with halved scores and 479 with the original scores. We fixed both rankings before generating answers for another 64 conversations. For each of the new prompts, Qwen generated a single greedy answer on CPU. We replayed every policy on those tokens. The [paired counts](ranking-14389737.csv) record how many calls Qwen would need after prefill. Sixty-one answers reached the 128-token limit.
+
+| Drafter | Chain from the same shortlist | 15 candidates | 15 with halved scores | 31 candidates | 31 with halved scores |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DSpine, depth 15 | 1,303 | 1,180 | 1,180 | 1,064 | **1,044** |
+| DSpark, depth 11 | 1,412 | 1,269 | 1,320 | **1,200** | 1,217 |
+
+Doubling the score divisor saved 1.88% of checks for DSpine at width 31. Nineteen conversations improved, 19 required more checks and 26 tied. The paired 95% bootstrap interval for savings extends from −0.30% to 3.85%. With DSpark, the change increased the number of checks by 1.42%. The interval for savings extends from −3.14% to 0.15%. We keep the unscaled ranking as the reference.
+
+Widening the unscaled tree from 15 to 31 candidates reduced checks by 9.83% for DSpine and 5.44% for DSpark. For DSpine the wider tree improved 57 conversations and tied on seven. For DSpark it improved 36, tied on 26 and took more checks on two. These exploratory comparisons leave room for the additional cost per verification step. A timed run measures that cost.
+
+The `shortlist` column uses the highest-scoring next token from the same candidate grid at each step. The other columns identify tree width and temperature. The original ranking uses `t1`. The `t2` ranking divides scores by two before normalizing each set of choices. For the intervals, resample the 64 conversation groups with replacement 10,000 times using seed 20261213. In each draw, divide the total checks for the new rule by the total for its control. Subtract that ratio from one and multiply by 100.
+
+Jobs 14389735 and 14389736 generated the two halves. Job 14389737 paired them at revision `d18d913`. The data check traced 20,717 generated turns through 55 source exports. Training and validation shared 27 source exports. Across 18,618 training turns and 2,098 validation turns, we found zero shared turn, conversation or group identifiers and zero identical prompt token sequences. One generated turn fell outside the retained splits. The check covers exact overlaps in the local data. Similar wording and prior exposure in released models remain possible.
+
+## Ranking and reusing previous text with our drafter
+
+We keep Compact's weights at update 2,304 and use the same 256 validation windows throughout. Each window begins at a fixed point in a conversation. We count consecutive correct proposals up to the first error or the end of a seven-token block. The [branching comparison](compact-rank-14390489.csv) changes how we allocate candidates. The [history comparison](compact-copy-14390561.csv) allows earlier text to supply candidates within the same tree size.
+
+| Proposal rule | 15 candidates | 31 candidates |
+| --- | ---: | ---: |
+| Rank complete paths | 430 | 483 |
+| Rank complete paths with halved scores | 405 | 451 |
+| Copy one following token | 441 | 491 |
+| Copy a continuation of the current text | 488 | 539 |
+| Also query with promising branches | **500** | **556** |
+
+The original single chain matched 293 tokens. The earlier recursive tree matched 406 at width 15. Ranking entire paths raised that count by 24. Increasing the width to 31 added 53 more. Halving the scores at width 31 lost 32 matches.
+
+To copy a continuation, we find the longest recent phrase of up to eight tokens that occurred earlier. We copy up to four following tokens from text that Qwen already processed. The last row also lets the first four ranked nodes extend the query. For example, a proposed word can complete a phrase that appears earlier in the prompt. The search can then propose what followed that phrase. Each copied token occupies one of the same 31 positions, and Qwen verifies every candidate.
+
+At width 31, branch queries and copying improved 39 windows and hurt four relative to path ranking alone. Across all windows, 73 additional matches give a mean gain of 0.285 tokens per window. The exploratory paired 95% interval runs from 0.188 to 0.391. Relative to copying from the current text alone, the additional queries supplied 17 matches. These windows informed development. Testing whole sequences establishes how often a running decoder revisits useful phrases. Measuring GPU time also accounts for lookup and tree construction.
 
 ## First reuse experiment
 

@@ -27,6 +27,12 @@ def decide(proposal, target, eos, room):
     raise AssertionError("Missing bonus")
 
 
+def slot_bias(head, prev, slot):
+    if hasattr(head, "bias_at_slot"):
+        return head.bias_at_slot(prev, slot)
+    return head.compute_step_bias(prev, None)
+
+
 def decode_head(model, base, prev):
     """Fixed-width greedy DSpark. All transitions stay on device."""
     head = model.markov_head
@@ -35,8 +41,8 @@ def decode_head(model, base, prev):
     if getattr(head, "markov_head_type", None) != "vanilla":
         raise ValueError("Rejoin requires a first-order vanilla Markov head")
     out = []
-    for scores in base.unbind(1):
-        prev = (scores + head.compute_step_bias(prev, None)).argmax(dim=-1)
+    for slot, scores in enumerate(base.unbind(1)):
+        prev = (scores + slot_bias(head, prev, slot)).argmax(dim=-1)
         out.append(prev)
     return torch.stack(out, dim=1)
 

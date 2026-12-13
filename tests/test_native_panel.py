@@ -26,7 +26,23 @@ class NativePanelTests(unittest.TestCase):
                 self.assertTrue({"vllm/target", "vllm/dspark", "vllm/dspark-open-11"} <= set(official))
                 continue
             self.assertIn(("target", "serial"), controlled)
+            if profile in ("cache", "dspine-cache"):
+                expected = [] if profile == "cache" else ["sglang/target", "sglang/dspine"]
+                self.assertEqual(official, expected)
+                for key in ("dspine", "dspine-cache"):
+                    self.assertIn((key, "graph-15"), controlled)
+                    self.assertIn((key, "graph-tree-best31-flex-shared"), controlled)
+                    self.assertIn((key, "graph-tree-best31-t20-flex-shared"), controlled)
+                self.assertIn(("target-cache", "serial"), controlled)
+                self.assertEqual(len(controlled), 8)
+                continue
             self.assertIn(("transformers", "generate"), controlled)
+            if profile == "compact":
+                self.assertEqual(official, [])
+                self.assertIn(("compact", "native"), controlled)
+                self.assertIn(("compact", "fresh"), controlled)
+                self.assertIn(("compact", "graph-7"), controlled)
+                continue
             if profile != "dspark":
                 self.assertIn("sglang/dspine", official)
                 self.assertIn("sglang/target", official)

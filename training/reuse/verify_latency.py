@@ -72,12 +72,12 @@ def create(net, cls):
     return decoder
 
 
-def warm_sequences(decoders, drafts, prompts, eos):
+def warm_sequences(decoders, drafts, prompts, eos, *, policies=POLICIES):
     result = {}
     for name, prompt in prompts:
         baseline = None
         records = []
-        for policy in POLICIES:
+        for policy in policies:
             reference = None
             for scheme, model in decoders.items():
                 rec = run_one(model, drafts.get(policy), policy, prompt, 128, eos, audit=True)
@@ -113,7 +113,7 @@ def prepare_prefix(decoders, drafts, prompt):
     for policy, draft in drafts.items():
         draft.begin(tokens, base, pos, n)
         block, _ = draft.propose(tokens, n)
-        tree = draft.refiner.tree if policy == TREE else None
+        tree = draft.refiner.tree if hasattr(draft, "generate_tree") else None
         ids = torch.cat([anchor, block.ids], 1)
         probes[policy] = ids, tree
         if policy == "graph-15":
@@ -133,7 +133,9 @@ def prepare_prefix(decoders, drafts, prompt):
         relevant = slice(n, n+ids.size(1))
         if not torch.isfinite(expected.logits).all():
             raise ValueError("Invalid Qwen logits")
-        for scheme in ("grouped", "fused"):
+        for scheme in decoders:
+            if scheme == "original":
+                continue
             actual = step(scheme, policy)
             require_equal(actual.logits, expected.logits, "logits")
             for j, (x, y) in enumerate(zip(actual.hidden_states, expected.hidden_states, strict=True)):

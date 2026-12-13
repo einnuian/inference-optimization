@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import torch
 
 from .compact import Transition, rms
+from .decode import slot_bias
 from .fork import pack
 from .tree_shapes import (
     BEST_TREES as BEST_TREES,
@@ -37,6 +38,8 @@ class Grid:
 def factors(head, predecessors):
     """Recover the actual low-rank predecessor codes and output rows of either head."""
     if isinstance(head, Transition):
+        if hasattr(head, "factors"):
+            return head.factors(predecessors)
         net = head.model
         return rms(net.bias_in(rms(head.embed(predecessors)))), net.bias_out.weight
     if head.markov_head_type != "vanilla" or getattr(head.markov_w2, "bias", None) is not None:
@@ -66,9 +69,9 @@ def propose(head, base, anchor, mode, k=16):
     elif mode == "recursive":
         seq, hints = [], []
         previous = anchor
-        for scores in base.unbind(1):
+        for slot, scores in enumerate(base.unbind(1)):
             seq.append(previous)
-            conditional = scores + head.compute_step_bias(previous, None)
+            conditional = scores + slot_bias(head, previous, slot)
             hints.append(conditional)
             previous = conditional.argmax(-1)
         source, hint = torch.stack(seq, 1), torch.stack(hints, 1)

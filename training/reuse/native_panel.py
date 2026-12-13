@@ -17,7 +17,8 @@ from ..candidate_retention import sha_file, write_json
 from .artifacts import device_info, digest, panel, read, resolve, snapshot, source, target_model
 from .peers import resolve_peer
 
-PROFILES = ("dspine", "dspark", "joint", "serving")
+CACHE_PROFILES = ("cache", "dspine-cache")
+PROFILES = ("dspine", "dspark", "joint", "serving", "compact", *CACHE_PROFILES)
 TARGET = ("serial", "hf")
 DSPINE = ("graph-15", "graph-tree-best-flex-shared", "graph-tree-best31-flex-shared",
           "graph-tree-best31-t20-flex-shared")
@@ -34,6 +35,9 @@ def groups(profile):
         raise ValueError(profile)
     if profile == "serving":
         return [("target", ()), ("dspark", ()), ("dflash-author", ())]
+    if profile in CACHE_PROFILES:
+        from .verify_requests import POLICIES
+        return [("target", ("serial",)), ("dspine", POLICIES[1:])]
     tables = [("target", TARGET)]
     if profile in ("dspark", "joint"):
         tables.append(("dspark", DSPARK))
@@ -48,6 +52,11 @@ def controlled_methods(profile):
     if profile == "serving":
         return []
     names = [(k, p) for k, arms in groups(profile) for p in arms]
+    if profile in CACHE_PROFILES:
+        return names + [(k+"-cache", p) for k, p in names]
+    if profile == "compact":
+        from .history_benchmark import METHODS
+        names.extend(("compact", p) for p in METHODS)
     names.append(("transformers", "generate"))
     if profile in ("joint", "dspark"):
         names.append(("deepspec", "dspark"))
@@ -59,7 +68,7 @@ def engines(profile):
     if profile not in PROFILES:
         raise ValueError(profile)
     result = []
-    if profile in ("joint", "dspine"):
+    if profile in ("joint", "dspine", "dspine-cache"):
         result += ["sglang/target", "sglang/dspine"]
     if profile in ("joint", "dspark", "serving"):
         result += ["vllm/target", "vllm/dspark", "vllm/dspark-open-11"]
@@ -68,7 +77,14 @@ def engines(profile):
     return result
 
 
-def requests(root, study, count, profile):
+def schedule(profile):
+    """Place the interleaved controlled methods between opposite native orders."""
+    native = engines(profile)
+    middle = [("controlled", None)] if controlled_methods(profile) else []
+    return [(m, 0) for m in native]+middle+[(m, 1) for m in reversed(native)]
+
+
+def requests(root, study, count, profile, *, mirrored=False):
     from transformers import AutoTokenizer
     from ..qualify_released import PROMPTS
     from .math_panel import CAP, tokenize, verified
@@ -93,9 +109,19 @@ def requests(root, study, count, profile):
     for key, _ in groups(profile)[1:]:
         draft = resolve_peer(root, key)[0] if key in ("dspine", "xpress") else resolve(root, key)[0]
         checkpoints[key] = str(draft)
-    return dict(profile=profile, workload=workload, cap=cap, count=count, eos=eos,
-                labels=[k for k, _ in rows], inputs=[ids for _, ids in rows], warm=warm_ids,
-                paths=checkpoints, overlap=receipt)
+    result = dict(profile=profile, workload=workload, cap=cap, count=count, eos=eos,
+                  labels=[k for k, _ in rows], inputs=[ids for _, ids in rows], warm=warm_ids,
+                  paths=checkpoints, overlap=receipt)
+    if profile == "cache" and mirrored:
+        raise ValueError("Use dspine-cache to compare the two SGLang process orders")
+    if profile == "compact":
+        from .history_benchmark import CHECKPOINT, MODEL_PATH
+        if mirrored or sha_file(root/"research-reuse-dec12"/MODEL_PATH) != CHECKPOINT:
+            raise ValueError("Use the pinned Compact weights and interleaved request order")
+        result["compact"] = CHECKPOINT
+    if mirrored:
+        result["mirrored"] = True
+    return result
 
 
 def validate_ids(ids, cap, eos):
@@ -116,14 +142,26 @@ def make_record(method, rep, idx, order, elapsed, ids, data, **counters):
 def begin(args, method):
     data = read(args.out/"requests.json")
     dest = args.out/method
+    phase = args.phase
+    if data.get("mirrored"):
+        if (method, phase) not in schedule(data["profile"]):
+            raise ValueError("Process outside the frozen engine order")
+        if phase is not None:
+            dest = dest/f"phase-{phase}"
+    elif phase is not None:
+        raise ValueError("The original schedule uses both repeats in one process")
     dest.mkdir(parents=True, exist_ok=False)
     info = device_info(args.gpu)
     info.update(requests=digest(data), method=method)
+    if data.get("mirrored"):
+        info.update(phase=phase, begin_ns=time.monotonic_ns())
     print("BEGIN", info, flush=True)
     return data, dest, info
 
 
 def finish(dest, info, checks):
+    if "begin_ns" in info:
+        info["end_ns"] = time.monotonic_ns()
     write_json(dest/"checks.json", checks)
     write_json(dest/"complete.json", dict(identity=info, checks=sha_file(dest/"checks.json"),
                                          sha256=sha_file(dest/"timing.jsonl")))
@@ -150,12 +188,28 @@ def official(net, draft, policy, prompt, cap, eos):
         raise ValueError("Ordinary generation changed the prompt")
     result = dict(ids=ids, seconds=elapsed, rounds=len(ids)-1, accepted=0)
     if policy == "dspark":
-        if (sample.num_output_tokens != len(ids) or sample.verify_count != len(sample.proposal_lengths)
-                or len(ids) > 1 and not sample.verify_count
-                or not all(0 < w <= 7 for w in sample.proposal_lengths)):
-            raise ValueError("Missing DeepSpec proposals")
-        result.update(rounds=sample.verify_count, accepted=sum(sample.accepted_draft_lengths))
+        result.update(deepspec_usage(sample, len(ids), cap))
     return result
+
+
+def deepspec_usage(sample, length, cap):
+    """DeepSpec can finish the final block before slicing the answer at the cap."""
+    proposals = sample.proposal_lengths
+    accepted = sample.accepted_draft_lengths
+    emitted = sample.acceptance_lengths
+    n = sample.verify_count
+    if (sample.num_output_tokens != length or not 1 <= length <= cap
+            or not n == len(proposals) == len(accepted) == len(emitted)
+            or length > 1 and not n):
+        raise ValueError("Missing DeepSpec proposals")
+    for i, (width, hits, count) in enumerate(zip(proposals, accepted, emitted)):
+        if (any(type(v) is not int for v in (width, hits, count)) or not 1 <= width <= 7
+                or not 0 <= hits <= width or count != hits+1
+                and not (i == n-1 and count == hits == width)):
+            raise ValueError("Invalid DeepSpec block")
+    if (min(cap, 1+sum(emitted)) != length or n and 1+sum(emitted[:-1]) > cap):
+        raise ValueError("Invalid DeepSpec termination")
+    return dict(rounds=n, accepted=sum(accepted), proposed=sum(proposals))
 
 
 def author_dspark(net, model):
@@ -221,10 +275,23 @@ def controlled(args):
     if any(revisions[k] != Path(data["paths"][k]).name for k in revisions):
         raise ValueError("Controlled and native models use different weights")
     info["weights"] = revisions
+    if profile == "compact":
+        from . import history_benchmark as history
+        methods.update(history.methods_for(history.load(args.root).cuda(), decoder, net, capture=True))
+        info["weights"]["compact"] = history.CHECKPOINT
+        checks["history"] = history.checks(methods, warm)
     checks["truncation"] = truncation_checks(methods, warm)
     checks["temperature"] = check_scores(methods, warm, paired_subset=True)
-    checks.update(warmup(methods, warm, set(eos)))
-    methods["transformers", "generate"] = net, None
+    checks.update(warmup({k: v for k, v in methods.items() if k != ("compact", "native")}, warm, set(eos)))
+    if profile == "compact":
+        full, eager = methods["compact", "native"]
+        checks["outputs"]["compact/native"] = [
+            digest(run_one(full, eager, "fresh", x, 32, set(eos), audit=True)["ids"]) for _, x in warm]
+    if profile in CACHE_PROFILES:
+        from .cache_cost import attach
+        attach(methods, checks, net, warm, set(eos))
+    else:
+        methods["transformers", "generate"] = net, None
     if ("dspark", "graph-7") in methods:
         model = methods["dspark", "graph-7"][1].model
         methods["deepspec", "dspark"] = net, author_dspark(net, model)
@@ -249,8 +316,12 @@ def controlled(args):
                         result = official(target, draft, p, cases[i], data["cap"], eos)
                     else:
                         result = run_one(target, draft, p, cases[i], data["cap"], set(eos))
+                    counts = {key: result[key] for key in ("rounds", "accepted", "proposed")
+                              if key in result}
+                    if profile in CACHE_PROFILES:
+                        counts["trace"] = digest(result["events"])
                     append(out, make_record(k+"/"+p, rep, i, pos, result["seconds"], result["ids"],
-                                           data, rounds=result["rounds"], accepted=result["accepted"]))
+                                           data, **counts))
                 print("PAIRED", rep, i, flush=True)
     info["peak"] = torch.cuda.max_memory_allocated()
     finish(dest, info, checks)
@@ -266,11 +337,17 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--method", choices=engines("joint"))
+    parser.add_argument("--mirrored", action="store_true")
+    parser.add_argument("--phase", type=int, choices=(0, 1))
     args = parser.parse_args()
     if args.action == "prepare":
-        data = requests(args.root, args.study, args.count, args.profile)
+        data = requests(args.root, args.study, args.count, args.profile, mirrored=args.mirrored)
         args.out.mkdir(parents=True, exist_ok=False)
         write_json(args.out/"requests.json", data)
+        if args.mirrored:
+            with (args.out/"schedule.tsv").open("x") as stream:
+                for method, phase in schedule(args.profile):
+                    print(method, "-" if phase is None else phase, sep="\t", file=stream)
         print("FROZEN", args.count, data["workload"], digest(data))
     elif args.action == "engine":
         from .native_engine import measure

@@ -12,7 +12,8 @@ from .artifacts import digest, read
 from .joint import order_for
 from .math_panel import grade, verified
 from .native_engine import sgl_options, sgl_usage, vllm_config
-from .native_panel import MIXED, PLUGIN, controlled_methods, engines, groups, make_record, requests
+from .native_panel import (CACHE_PROFILES, MIXED, PLUGIN, controlled_methods, engines, groups,
+                           make_record, requests, schedule)
 from .paired import export
 from .serving import ENGINES
 from .summarize import checked_lines
@@ -32,13 +33,22 @@ def validate_run(data, method, info, checks):
         raise ValueError("Requests or Qwen revision changed")
     if method == "controlled":
         expected = {k: Path(p).name for k, p in paths.items() if k != "target"}
+        if data["profile"] == "compact":
+            from .history_benchmark import CHECKPOINT, validate
+            if data["compact"] != CHECKPOINT:
+                raise ValueError("Unexpected Compact revision")
+            expected["compact"] = CHECKPOINT
+            validate(checks["history"])
         if info["weights"] != expected:
             raise ValueError("Mismatched controlled checkpoint")
+        if data["profile"] in CACHE_PROFILES:
+            from .cache_cost import validate_checks
+            validate_checks(checks)
         outputs = checks["outputs"]
         if set(outputs) != {"/".join(m) for m in controlled_methods(data["profile"])}:
             raise ValueError("Incomplete warmup")
         for name, hashes in outputs.items():
-            if len(hashes) != 2 or (name not in ("target/hf", "transformers/generate", "deepspec/dspark")
+            if len(hashes) != 2 or (name not in ("target/hf", "transformers/generate", "deepspec/dspark", "compact/native")
                                     and hashes != outputs["target/serial"]):
                 raise ValueError("Controlled token check failed")
         if len(checks["routes"]) != 8 or not checks["attention32"] or len(checks["widths"]) != 2:
@@ -80,24 +90,65 @@ def same_card(base, other):
         raise ValueError("Different allocation, inputs, target revision or GPU")
 
 
-def usage(row):
+def usage(row, cap=None):
     method = row["method"]
     length, rounds, hits = len(row["ids"]), row["rounds"], row["accepted"]
     if (type(rounds) is not int or type(hits) is not int or min(hits, rounds) < 0
             or rounds > length or length > 1 and not method.endswith("/target") and not rounds):
         raise ValueError("Invalid round counts")
+    if "proposed" in row and type(row["proposed"]) is not int:
+        raise ValueError("Invalid proposal counter type")
     if method.startswith("sglang/"):
         sgl_usage(dict(spec_verify_ct=rounds, spec_num_proposed_drafts=row["proposed"],
                        spec_num_correct_drafts=hits), length, method.split("/")[1])
     elif method.startswith("vllm/"):
         width = 11 if method == "vllm/dspark-open-11" else ENGINES[method.split("/")[1]][1]
-        if not 0 <= hits <= row["proposed"] <= rounds * width or not width and rounds:
+        if (not 0 <= hits <= row["proposed"] <= rounds * width or not width and rounds
+                or rounds and row["proposed"] < max(rounds, width)):
             raise ValueError("Invalid proposal counts")
-    elif method in ("target/serial", "target/hf", "transformers/generate"):
+    elif method in ("target/serial", "target-cache/serial", "target/hf", "transformers/generate"):
         if rounds != length-1 or hits:
             raise ValueError("Invalid undrafted output")
-    elif method != "deepspec/dspark" and not length-1 <= rounds+hits <= length:
+    elif method == "deepspec/dspark":
+        # Older receipts have no proposal total. DeepSpec counts hits before slicing.
+        proposed = row.get("proposed", 7*rounds)
+        allowance = 7 if cap is None or length == cap else 0
+        if (not max(hits, rounds) <= proposed <= rounds*7
+                or not length-1 <= rounds+hits <= length+allowance):
+            raise ValueError("Invalid DeepSpec counts")
+    elif not length-1 <= rounds+hits <= length:
         raise ValueError("Accepted positions and corrections disagree with length")
+
+
+def read_process(folder, data, method, phase, timeline):
+    path = folder/method
+    if phase is not None:
+        path = path/f"phase-{phase}"
+    receipt = read(path/"complete.json")
+    if sha_file(path/"checks.json") != receipt["checks"]:
+        raise ValueError("Changed checks")
+    info = receipt["identity"]
+    validate_run(data, method, info, read(path/"checks.json"))
+    rows = checked_lines(path/"timing.jsonl", receipt["sha256"])
+    if data.get("mirrored"):
+        if info["phase"] != phase or not 0 < info["begin_ns"] < info["end_ns"]:
+            raise ValueError("Missing phase or invalid process time")
+        if phase is not None and (len(rows) != data["count"] or any(x["repeat"] != phase for x in rows)):
+            raise ValueError("Engine repeated a request in the wrong process")
+        timeline[method, phase] = (info["begin_ns"], info["end_ns"])
+    return info, rows
+
+
+def validate_schedule(profile, timeline):
+    runs = schedule(profile)
+    if set(runs) != set(timeline):
+        raise ValueError("Incomplete engine order")
+    previous = 0
+    for key in runs:
+        start, end = timeline[key]
+        if start <= previous or start >= end:
+            raise ValueError("Engine order changed or processes overlapped")
+        previous = end
 
 
 def collect(folder, data):
@@ -105,23 +156,25 @@ def collect(folder, data):
     names = ["/".join(m) for m in controlled]
     native = engines(data["profile"])
     records = {name: {} for name in names + native}
-    checks, identities = {}, {}
+    identities, timeline = {}, {}
     for method in (["controlled"] if names else []) + native:
-        path = folder/method
-        receipt = read(path/"complete.json")
-        if sha_file(path/"checks.json") != receipt["checks"]:
-            raise ValueError("Changed checks")
-        info = identities[method] = receipt["identity"]
-        checks[method] = read(path/"checks.json")
-        same_card(next(iter(identities.values())), info)
-        validate_run(data, method, info, checks[method])
-        if method != "controlled":
-            family = method.split("/")[0]
-            base = identities[family+"/target"]
-            for k in ("packages", "kernel_sha", "patched_build", "plugin"):
-                if info.get(k) != base.get(k):
-                    raise ValueError("Native control uses different software")
-        rows = checked_lines(path/"timing.jsonl", receipt["sha256"])
+        phases = (0, 1) if data.get("mirrored") and method != "controlled" else (None,)
+        rows = []
+        for phase in phases:
+            info, part = read_process(folder, data, method, phase, timeline)
+            first = identities.setdefault(method, info)
+            same_card(next(iter(identities.values())), info)
+            if phase == 1:
+                fields = set(info) | set(first)
+                if any(info.get(k) != first.get(k) for k in fields-{"begin_ns", "end_ns", "phase"}):
+                    raise ValueError("Engine identity changed across repeats")
+            if method != "controlled":
+                family = method.split("/")[0]
+                base = identities[family+"/target"]
+                for k in ("packages", "kernel_sha", "patched_build", "plugin"):
+                    if info.get(k) != base.get(k):
+                        raise ValueError("Native control uses different software")
+            rows.extend(part)
         position = 0
         for rep in range(2):
             seq = range(data["count"]) if not rep else reversed(range(data["count"]))
@@ -135,11 +188,20 @@ def collect(folder, data):
                     expected = make_record(name, rep, i, j, row["seconds"], row["ids"], data)
                     if any(row[k] != v for k, v in expected.items()):
                         raise ValueError("Request order, identity or policy changed")
-                    usage(row)
+                    if data.get("mirrored") and name == "deepspec/dspark" and "proposed" not in row:
+                        raise ValueError("Missing DeepSpec proposal total")
+                    usage(row, data["cap"])
                     records[name][rep, i] = row
                     position += 1
         if len(rows) != position:
             raise ValueError("Unexpected extra requests")
+    if data.get("mirrored"):
+        validate_schedule(data["profile"], timeline)
+        for name, info in identities.items():
+            info["intervals_ns"] = [list(timeline[key]) for key in schedule(data["profile"]) if key[0] == name]
+    if data["profile"] in CACHE_PROFILES:
+        from .cache_cost import validate_records
+        validate_records(records, data["count"])
     return records, identities
 
 
@@ -183,6 +245,10 @@ def summary(records, data, grading):
 
 
 def reference(name):
+    if name.startswith(("target-cache/", "dspine-cache/")):
+        return "target-cache/serial"
+    if name == "compact/native":
+        return "target/hf"
     if name.startswith("sglang/"):
         return "sglang/target"
     if name.startswith("vllm/"):
@@ -220,10 +286,37 @@ def pairs(metrics, weights, scored):
     return rows
 
 
+def order_effect(records, data):
+    """Compare the two matched directions before pooling over repetitions."""
+    n = data["count"]
+    native = engines(data["profile"])
+    result = []
+    for name, left in records.items():
+        for ref in native:
+            if name == ref:
+                continue
+            right = records[ref]
+            row = dict(method=name, reference=ref)
+            for rep in (0, 1):
+                tag = "forward" if rep == 0 else "reverse"
+                a, b = ([r[rep, i] for i in range(n)] for r in (left, right))
+                sec, base = (sum(x["seconds"] for x in seq) for seq in (a, b))
+                count, other = (sum(len(x["ids"]) for x in seq) for seq in (a, b))
+                row[f"identical_{tag}"] = sum(x["ids"] == y["ids"] for x, y in zip(a, b))
+                row[f"seconds_{tag}"] = sec
+                row[f"reference_seconds_{tag}"] = base
+                row[f"time_ratio_{tag}"] = base/sec
+                row[f"throughput_ratio_{tag}"] = (count/sec)/(other/base)
+            row["ratio_shift_pct"] = 100*(row["time_ratio_reverse"]/row["time_ratio_forward"]-1)
+            result.append(row)
+    return result
+
+
 def score(args):
     from transformers import AutoTokenizer
     data = read(args.out/"requests.json")
-    if data != requests(args.root, args.study, data["count"], data["profile"]):
+    if data != requests(args.root, args.study, data["count"], data["profile"],
+                        mirrored=data.get("mirrored", False)):
         raise ValueError("Input receipt failed reconstruction")
     records, identities = collect(args.out, data)
     scored = data["workload"] == "gsm8k"
@@ -239,7 +332,10 @@ def score(args):
     totals, measures = summary(records, data, grading)
     comparisons = pairs(measures, draws(data["count"]), scored)
     files = {}
-    for filename, rows in (("totals.csv", totals), ("comparisons.csv", comparisons)):
+    outputs = [("totals.csv", totals), ("comparisons.csv", comparisons)]
+    if data.get("mirrored"):
+        outputs.append(("order.csv", order_effect(records, data)))
+    for filename, rows in outputs:
         path = args.out/filename
         path.write_text(export(rows))
         files[filename] = sha_file(path)

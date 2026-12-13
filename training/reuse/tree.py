@@ -261,18 +261,22 @@ class TreeDraft(RivalDraft):
             return ids, rounds
         self.begin(tokens, y, positions, start)
         del y
+        rewrite = getattr(self, "rewrite_tree", None)
         while start+1 < end:
             if start != cursor.get_seq_length():
                 raise RuntimeError("Verifier and draft history differ")
             block, _ = self.propose(tokens, start)
             tree = self.refiner.tree
-            submitted = torch.cat((tokens[:, start:start+1], block.ids), 1)
+            candidates = block.ids
+            if rewrite is not None:
+                candidates, tree = rewrite(tokens[0, :start+1], candidates, tree)
+            submitted = torch.cat((tokens[:, start:start+1], candidates), 1)
             ordered = self.policy.endswith("-segments")
             shared = ordered or self.policy.endswith("-shared")
             out = target.verify_tree(submitted, tree, cursor, shared=shared)
             best = out.logits.argmax(-1)
-            k = block.ids.size(1)
-            trace = torch.cat([block.ids, tree.parent, best], 1)[0].tolist()
+            k = candidates.size(1)
+            trace = torch.cat([candidates, tree.parent, best], 1)[0].tolist()
             guesses, parents, top = trace[:k], trace[k:2*k], trace[2*k:]
             chosen, hits, committed = follow(guesses, parents, top, eos, end-start-1)
             n = len(chosen)

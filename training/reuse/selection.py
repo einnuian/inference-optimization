@@ -68,7 +68,7 @@ def validate_rollout(student, target, panel, stopped):
             return None
         memory = model.memory(features)
         pred = model(memory, first.new_tensor([len(memory)]), draft.embed(first))
-        ids = decode_head(draft, draft.head(pred), first)[0]
+        ids = decode_head(draft, draft.logits(pred), first)[0]
         events.append(consecutive(ids, truth))
     hits, one, two, pairs, possible = torch.stack(events).sum(0).tolist()
     return dict(matched=hits, windows=len(events), possible=possible, mean=hits/len(events),

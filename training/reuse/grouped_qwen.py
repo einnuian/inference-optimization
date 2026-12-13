@@ -13,11 +13,18 @@ class GroupedQwen(TreeQwen):
         return projected(z, mlp.gate_proj, mlp.up_proj)
 
 
-class FusedQwen(GroupedQwen):
+class CacheQwen(TreeQwen):
     """Round each BF16 product separately and write K and V to the physical slots."""
 
     def attention_input(self, i, a, norm, cos, sin, slots, rms, observe):
         from .rotate_cache import cache
         if not self.uniform_norm or observe is not None:
             raise ValueError("Fused attention requires fixed RMS arithmetic and no intermediate trace")
-        return cache(*self.project_attention(norm, a), a, cos, sin, slots, *self.bank[i])
+        q, k, v = self.project_attention(norm, a)
+        if v is None:
+            v = self.linear(norm, a.v_proj)
+        return cache(q, k, v, a, cos, sin, slots, *self.bank[i])
+
+
+class FusedQwen(CacheQwen, GroupedQwen):
+    """Combine the cache write from CacheQwen with GroupedQwen's projections."""

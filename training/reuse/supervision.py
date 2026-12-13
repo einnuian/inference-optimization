@@ -85,7 +85,7 @@ def prepare(model, target, row, cuts):
 
 def distill(model, target, row, cuts, mode):
     prediction, previous, hidden, teacher, actual, valid = prepare(model, target, row, cuts)
-    draft = target.get_output_embeddings()(prediction) + model.correction(previous)
+    draft = target.get_output_embeddings()(prediction) + model.correction_for(previous, prediction)
     return loss_and_stats(prediction, draft, hidden, teacher, actual, valid, mode)
 
 
@@ -112,7 +112,7 @@ def backward_prefix(model, target, row, cuts, batch, chunk=64):
         s = slice(i, i + chunk)
         x = pred[s].detach().requires_grad_(True)
         with torch.autocast(device, dtype=torch.bfloat16, enabled=mixed):
-            draft = head(x) + model.correction(prev[s])
+            draft = head(x) + model.correction_for(prev[s], x)
             loss, stats = loss_and_stats(x, draft, hidden[s], teacher[s], actual[s], valid[s])
         # Every start has at least its first valid label with weight 1.5.
         (loss * (stats[7] / mass) / batch).backward()

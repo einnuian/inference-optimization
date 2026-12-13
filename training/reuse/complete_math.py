@@ -53,7 +53,8 @@ def bundle(args, decoder, net, groups=None):
     for name, policies in study_groups(args.suffix_ids) if groups is None else groups:
         if name == "target":
             register(methods, decoder, name, ["serial"])
-            register(methods, net, name, ["hf"])
+            if "hf" in policies:
+                register(methods, net, name, ["hf"])
             continue
         if name in ("xpress", "dspine"):
             model, weights[name] = load_rival(args.root, name, net)

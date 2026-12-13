@@ -127,7 +127,7 @@ def compact_score(model, target, frame, teacher, *, trace_ranks=False):
     memory = model.memory(frame["memory"])
     first = frame["previous"][:1]
     hidden = model(memory, first.new_tensor([len(memory)]), wrapper.embed(first))
-    base = wrapper.head(hidden)
+    base = wrapper.logits(hidden)
     block = Block(decode_head(wrapper, base, first), base)
     result = score(wrapper.markov_head, block, frame, teacher)
     if trace_ranks:
@@ -139,6 +139,13 @@ def compact_score(model, target, frame, teacher, *, trace_ranks=False):
 def read_compact(path, *, receipt=None):
     payload = torch.load(path, map_location="cpu", weights_only=True)
     spec = payload["signature"]
+    if "init_seed" in spec and "progress" in payload:
+        raise ValueError("Initialization trials require the fixed checkpoint")
+    if ("gate" in spec or "init_seed" in spec) and "progress" not in payload:
+        if receipt is None:
+            receipt = read(path.parent/"trained.json")
+        if sha_file(path) != receipt["fixed_sha256"]:
+            raise ValueError("Replay requires the recorded fixed checkpoint")
     if receipt is not None:
         progress = receipt["progress"]
         if digest(spec) != digest(receipt["signature"]):
@@ -163,11 +170,16 @@ def read_compact(path, *, receipt=None):
             spec["teacher"] != TARGET or spec["mode"] not in {"prefix", "uniform", "overlap", "detached"}):
         raise ValueError("Incompatible compact model")
     name = spec["mode"]
-    if "continuation" in spec:
+    if "init_seed" in spec:
+        from .initialization import restore
+        model = restore(spec, receipt["progress"])
+        name = f"prefix-matched-{spec['anchors']}-init{spec['init_seed']}"
+    elif "continuation" in spec or "gate" in spec:
         from .continuation import restore
         progress = receipt["progress"] if receipt is not None else payload.get("progress")
         model = restore(spec, progress)
-        name = "prefix-" + model.rule + "-64"
+        variant = "gate-" if "gate" in spec else ""
+        name = "prefix-" + variant + model.rule + "-64"
     elif spec.get("sampler") == "spread":
         from .revisit import ORIGINAL
         from .spacing import verify_exposure
@@ -240,8 +252,8 @@ def read_compact(path, *, receipt=None):
             raise ValueError("Require final validated weights for an optimizer checkpoint")
     else:
         step = payload["best"]["step"]
-    if "continuation" in spec and step != spec["limit"]:
-        raise ValueError("Compare continuation models at the same fixed update")
+    if ("continuation" in spec or "gate" in spec) and step != spec["limit"]:
+        raise ValueError("Compare architecture changes at the same fixed update")
     if "transfer" in spec or spec.get("update_by") == "deepspec":
         from . import dspark_updates
         dspark_updates.verify(spec, step)
