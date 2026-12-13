@@ -110,6 +110,22 @@ The `shortlist` column uses the highest-scoring next token from the same candida
 
 Jobs 14389735 and 14389736 generated the two halves. Job 14389737 paired them at revision `d18d913`. The data check traced 20,717 generated turns through 55 source exports. Training and validation shared 27 source exports. Across 18,618 training turns and 2,098 validation turns, we found zero shared turn, conversation or group identifiers and zero identical prompt token sequences. One generated turn fell outside the retained splits. The check covers exact overlaps in the local data. Similar wording and prior exposure in released models remain possible.
 
+## More positions with the same number of candidates
+
+[Jobs 14390049 and 14390050](dspine-depth-14390049-14390050.csv) at revision `c5d9500` replay 30 development answers across ten benchmarks. They measure the number of Qwen checks after prefill. The first ten answers came from an earlier GPU experiment and the other twenty from CPU generation. Twenty-one of the thirty token sequences match the later controlled A6000 run.
+
+| DSpine proposal | Compute 15 | Compute 31, use 15 | Compute 31, use 23 | Compute 31, use 31 |
+| --- | ---: | ---: | ---: | ---: |
+| One chain | 570 | 570 | 554 | 552 |
+| Tree with 31 candidates | 479 | 478 | 465 | 464 |
+| Same tree with halved scores | 447 | 447 | 434 | **433** |
+
+The two forward passes produced identical first 15 greedy choices at 2,997 of 3,117 starts. They preserved every candidate at 1,214 starts and every transition score at 195. The last three columns keep the longer pass fixed to isolate the effect of permitting longer paths.
+
+At the original score scale, moving from depth 15 to 31 saved 14 of 478 checks. Fourteen answers improved, five needed more checks and eleven tied. The reduction is 2.93% with a paired 95% interval from 1.11% to 4.68%. The first ten answers supplied eleven saved checks and the other twenty supplied three. Moving from 23 to 31 saved one check. Its interval for savings spans −0.43% to 0.82%. We resampled three prompts per source with replacement across 10,000 draws using seed 20261213. The results motivate timing a separate 23-position forward pass.
+
+The `original` columns use the shorter pass. The `cut15`, `cut23` and `full31` columns all use the longer pass. The SHA-256 values for the private files `paths.jsonl` are `76eb1057bbab6bd85b07a48086cd6388d11a66126defd6545a9e44c63d5c0208` and `dd8924b1a72a585aaff4176e15811e620e649a22c9f73cf0bb29f64f3f7424d4`, in job order.
+
 ## Ranking and reusing previous text with our drafter
 
 We keep Compact's weights at update 2,304 and use the same 256 validation windows throughout. Each window begins at a fixed point in a conversation. We count consecutive correct proposals up to the first error or the end of a seven-token block. The [branching comparison](compact-rank-14390489.csv) changes how we allocate candidates. The [history comparison](compact-copy-14390561.csv) allows earlier text to supply candidates within the same tree size.
