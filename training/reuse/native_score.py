@@ -1,0 +1,247 @@
+"""Reconstruct every answer and compute paired comparisons for one physical GPU."""
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+import re
+
+import numpy as np
+
+from ..candidate_retention import sha_file, write_json
+from .artifacts import digest, read
+from .joint import order_for
+from .math_panel import grade, verified
+from .native_engine import sgl_options, sgl_usage, vllm_config
+from .native_panel import MIXED, PLUGIN, controlled_methods, engines, groups, make_record, requests
+from .paired import export
+from .serving import ENGINES
+from .summarize import checked_lines
+from .task_cost import contrast, resamples
+from .temperature import SETTINGS
+
+
+def expected_checks(profile):
+    controls = [(k, p) for k, ps in groups(profile) for p in ps]
+    return {(k, p, i) for k, p in controls if (k, p) in SETTINGS for i in (0, 1)}
+
+
+def validate_run(data, method, info, checks):
+    paths = data["paths"]
+    if (info["method"] != method or info["requests"] != digest(data)
+            or info["target"] != Path(paths["target"]).name):
+        raise ValueError("Requests or Qwen revision changed")
+    if method == "controlled":
+        expected = {k: Path(p).name for k, p in paths.items() if k != "target"}
+        if info["weights"] != expected:
+            raise ValueError("Mismatched controlled checkpoint")
+        outputs = checks["outputs"]
+        if set(outputs) != {"/".join(m) for m in controlled_methods(data["profile"])}:
+            raise ValueError("Incomplete warmup")
+        for name, hashes in outputs.items():
+            if len(hashes) != 2 or (name not in ("target/hf", "transformers/generate", "deepspec/dspark")
+                                    and hashes != outputs["target/serial"]):
+                raise ValueError("Controlled token check failed")
+        if len(checks["routes"]) != 8 or not checks["attention32"] or len(checks["widths"]) != 2:
+            raise ValueError("Missing order or attention checks")
+        if len(checks["truncation"]) != (2 if "dspark" in paths else 0):
+            raise ValueError("Missing truncated chain check")
+        todo = expected_checks(data["profile"])
+        for entry in checks["temperature"]:
+            key = (entry["key"], entry["policy"], entry["warm"])
+            if key not in todo:
+                raise ValueError("Duplicate or unexpected search check")
+            cfg = SETTINGS[key[:2]]
+            if (entry["nodes"], entry["depth"], entry["divisor"]) != (cfg.nodes, cfg.depth, cfg.divisor):
+                raise ValueError("Search setting changed")
+            todo.remove(key)
+        if todo:
+            raise ValueError("Incomplete ranking checks")
+        return
+    family, variant = method.split("/")
+    if family == "sglang":
+        if (info["options"] != sgl_options(variant, paths) or info["plugin"] != PLUGIN
+                or not re.fullmatch("[a-f0-9]{64}", info["kernel_sha"])):
+            raise ValueError("Unexpected DSpine configuration")
+    elif family == "vllm":
+        if info["options"] != vllm_config(variant, paths)[1] or not info["patched_build"]:
+            raise ValueError("Unexpected vLLM configuration")
+        if (variant == "dspark-open-11"
+                and not any(x["proposed"] > x["rounds"]*7 for x in checks)):
+            raise ValueError("Missing evidence of the longer draft")
+    else:
+        raise ValueError("Unknown native engine")
+    if [x["input_digest"] for x in checks] != list(map(digest, data["warm"])):
+        raise ValueError("Mismatched warmup inputs")
+
+
+def same_card(base, other):
+    fields = ("uuid", "gpu", "host", "memory", "driver", "slurm", "release", "target", "requests")
+    if any(not base.get(k) or base[k] != other.get(k) for k in fields):
+        raise ValueError("Different allocation, inputs, target revision or GPU")
+
+
+def usage(row):
+    method = row["method"]
+    length, rounds, hits = len(row["ids"]), row["rounds"], row["accepted"]
+    if (type(rounds) is not int or type(hits) is not int or min(hits, rounds) < 0
+            or rounds > length or length > 1 and not method.endswith("/target") and not rounds):
+        raise ValueError("Invalid round counts")
+    if method.startswith("sglang/"):
+        sgl_usage(dict(spec_verify_ct=rounds, spec_num_proposed_drafts=row["proposed"],
+                       spec_num_correct_drafts=hits), length, method.split("/")[1])
+    elif method.startswith("vllm/"):
+        width = 11 if method == "vllm/dspark-open-11" else ENGINES[method.split("/")[1]][1]
+        if not 0 <= hits <= row["proposed"] <= rounds * width or not width and rounds:
+            raise ValueError("Invalid proposal counts")
+    elif method in ("target/serial", "target/hf", "transformers/generate"):
+        if rounds != length-1 or hits:
+            raise ValueError("Invalid undrafted output")
+    elif method != "deepspec/dspark" and not length-1 <= rounds+hits <= length:
+        raise ValueError("Accepted positions and corrections disagree with length")
+
+
+def collect(folder, data):
+    controlled = controlled_methods(data["profile"])
+    names = ["/".join(m) for m in controlled]
+    native = engines(data["profile"])
+    records = {name: {} for name in names + native}
+    checks, identities = {}, {}
+    for method in (["controlled"] if names else []) + native:
+        path = folder/method
+        receipt = read(path/"complete.json")
+        if sha_file(path/"checks.json") != receipt["checks"]:
+            raise ValueError("Changed checks")
+        info = identities[method] = receipt["identity"]
+        checks[method] = read(path/"checks.json")
+        same_card(next(iter(identities.values())), info)
+        validate_run(data, method, info, checks[method])
+        if method != "controlled":
+            family = method.split("/")[0]
+            base = identities[family+"/target"]
+            for k in ("packages", "kernel_sha", "patched_build", "plugin"):
+                if info.get(k) != base.get(k):
+                    raise ValueError("Native control uses different software")
+        rows = checked_lines(path/"timing.jsonl", receipt["sha256"])
+        position = 0
+        for rep in range(2):
+            seq = range(data["count"]) if not rep else reversed(range(data["count"]))
+            for i in seq:
+                order = (["/".join(k) for k in order_for(controlled, data["labels"][i], rep)]
+                         if method == "controlled" else [method])
+                for j, name in enumerate(order):
+                    if position >= len(rows):
+                        raise ValueError("Missing methods or requests")
+                    row = rows[position]
+                    expected = make_record(name, rep, i, j, row["seconds"], row["ids"], data)
+                    if any(row[k] != v for k, v in expected.items()):
+                        raise ValueError("Request order, identity or policy changed")
+                    usage(row)
+                    records[name][rep, i] = row
+                    position += 1
+        if len(rows) != position:
+            raise ValueError("Unexpected extra requests")
+    return records, identities
+
+
+def draws(count, trials=10000):
+    if count != MIXED:
+        return resamples(count, 1, trials)
+    rng = np.random.default_rng(20261213)
+    samples = np.zeros((trials, MIXED))
+    for j in range(10):
+        samples[:, j::10] = rng.multinomial(3, [1/3]*3, size=trials)
+    return samples
+
+
+def summary(records, data, grading):
+    results, metrics = [], {}
+    n = data["count"]
+    keys = [(rep, i) for i in range(n) for rep in (0, 1)]
+    for name, pairs in records.items():
+        if set(pairs) != set(keys):
+            raise ValueError("Both repeats are required for every request")
+        rows = [pairs[key] for key in keys]
+        outputs = [digest(x["ids"]) for x in rows]
+        elapsed = np.array([x["seconds"] for x in rows])
+        sizes = np.array([len(x["ids"]) for x in rows])
+        outcomes = [grading(i, row["ids"]) for (_, i), row in zip(keys, rows)]
+        totals = Counter(outcomes)
+        hits = np.array([v == "correct" for v in outcomes], dtype=int).reshape(n, 2)
+        times = elapsed.reshape(n, 2).sum(1)
+        sec, tokens, right = float(times.sum()), int(sizes.sum()), int(hits.sum())
+        metrics[name] = ((times, hits, outputs), sizes.reshape(n, 2).sum(1))
+        results.append(dict(method=name, prompts=n, attempts=2*n, seconds=sec, tokens=tokens,
+                            tokens_s=tokens/sec, gpu_s_per_1000=1000*sec/tokens,
+                            median_s=np.median(elapsed), p95_s=np.quantile(elapsed, .95),
+                            capped=totals["capped"], correct=right if n != MIXED else "",
+                            wrong=totals["wrong"] if n != MIXED else "",
+                            unscorable=totals["no_box"]+totals["invalid_box"] if n != MIXED else "",
+                            gpu_s_per_correct=sec/right if right else "",
+                            repeat_matches=sum(outputs[j] == outputs[j+1] for j in range(0, 2*n, 2)),
+                            verifier_calls=sum(x["rounds"] for x in rows) if not name.endswith("/target") else ""))
+    return results, metrics
+
+
+def reference(name):
+    if name.startswith("sglang/"):
+        return "sglang/target"
+    if name.startswith("vllm/"):
+        return "vllm/target"
+    if name in ("transformers/generate", "deepspec/dspark", "target/hf"):
+        return "transformers/generate"
+    return "target/serial"
+
+
+def pairs(metrics, weights, scored):
+    rows = []
+    for name, (a, emitted) in metrics.items():
+        for ref, (b, baseline) in metrics.items():
+            if name == ref:
+                continue
+            same = sum(x == y for x, y in zip(a[2], b[2]))
+            exact = (a[2] == b[2] == metrics[reference(name)][0][2] == metrics[reference(ref)][0][2])
+            x, y = a[0], b[0]
+            latency = y.sum()/x.sum()
+            rate = latency * emitted.sum()/baseline.sum()
+            row = dict(method=name, reference=ref, exact_speedup=latency if exact else "",
+                       time_ratio=latency, throughput_ratio=rate, saved_per_token_pct=100*(1-1/rate),
+                       exact_low="", exact_high="", saved_per_token_low="", saved_per_token_high="")
+            if len(weights):
+                t, u, k, l = (weights @ np.column_stack([x, y, emitted, baseline])).T
+                if exact:
+                    row["exact_low"], row["exact_high"] = np.quantile(u/t, [.025, .975])
+                bounds = np.quantile(100*(1-t*l/(u*k)), [.025, .975])
+                row["saved_per_token_low"], row["saved_per_token_high"] = bounds
+            if scored:
+                row.update(contrast(a, b, weights))
+            else:
+                row.update(attempts=len(a[2]), identical=same)
+            rows.append(row)
+    return rows
+
+
+def score(args):
+    from transformers import AutoTokenizer
+    data = read(args.out/"requests.json")
+    if data != requests(args.root, args.study, data["count"], data["profile"]):
+        raise ValueError("Input receipt failed reconstruction")
+    records, identities = collect(args.out, data)
+    scored = data["workload"] == "gsm8k"
+    if scored:
+        tok = AutoTokenizer.from_pretrained(data["paths"]["target"], local_files_only=True,
+                                            trust_remote_code=False)
+        items = verified(args.root, tok, args.study)
+        def grading(i, ids):
+            return grade(tok, ids, data["eos"], items[i].gold)
+    else:
+        def grading(i, ids):
+            return "stopped" if ids[-1] in data["eos"] else "capped"
+    totals, measures = summary(records, data, grading)
+    comparisons = pairs(measures, draws(data["count"]), scored)
+    files = {}
+    for filename, rows in (("totals.csv", totals), ("comparisons.csv", comparisons)):
+        path = args.out/filename
+        path.write_text(export(rows))
+        files[filename] = sha_file(path)
+    write_json(args.out/"scored.json", dict(runs=identities, scores=files))
+    print("SCORED", len(totals), "methods", len(comparisons), "pairs", flush=True)

@@ -46,7 +46,7 @@ def groups():
     ]
 
 
-def check_scores(methods, warm):
+def check_scores(methods, warm, *, paired_subset=False):
     """Run each same-width family on identical prefill states before timing."""
     import torch
     from .best import audit
@@ -56,8 +56,14 @@ def check_scores(methods, warm):
     for (key, name), setting in SETTINGS.items():
         if key not in active or name != setting.control:
             continue
-        target, base = methods[key, name]
         arms = [(p, a) for (k, p), a in SETTINGS.items() if k == key and a.control == name]
+        if paired_subset:
+            arms = [(p, a) for p, a in arms if (key, p) in methods]
+            if not arms:
+                continue
+            if name not in {p for p, _ in arms}:
+                raise ValueError("Missing unit-temperature control")
+        target, base = methods[key, name]
         for j, (_, prompt) in enumerate(warm):
             n = prompt.size(1)
             pos = target.all_pos[None]

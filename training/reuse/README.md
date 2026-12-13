@@ -335,3 +335,54 @@ The first comparison raises the cap from 64 to 512 starts per turn. Both schedul
 2. For the 256-update CPU runs, use `sbatch training/reuse/early.sbatch prefix 64 "$panel" matched`, `sbatch training/reuse/early.sbatch prefix 64 "$panel" spread` and `sbatch training/reuse/early.sbatch prefix 512 "$panel" matched`.
 3. For the full 2,304-update runs on an A6000, L40 or L40S, use `sbatch training/reuse/overlap.sbatch --prefix-spread "$panel"` and `sbatch training/reuse/overlap.sbatch --prefix-512 "$panel"`. The 512-start trainer splits the vocabulary projection into groups of 64 starts. Each group contributes its share of the loss for the complete answer.
 4. To train either retrieval model on the full schedule, use `sbatch training/reuse/overlap.sbatch --continuation aligned "$panel"` or `sbatch training/reuse/overlap.sbatch --continuation same-row "$panel"`. Each run checks the label counts before saving the final training receipt.
+
+## Compare each change with the released implementation and ordinary Qwen
+
+A drafter proposes several tokens, and Qwen checks them together. The native comparisons measure the time each complete implementation takes. The controlled comparisons show how much of that change comes from the proposal rule. For DSpine, we compare our 31-node tree with Tencent's SGLang implementation and ordinary Qwen in SGLang. We then compare that tree with a 15-token chain on the same controlled verifier. The last pair shares the target arithmetic, checkpoint and runtime.
+
+| Profile | Ordinary generation | Released drafter | Changes under test |
+| --- | --- | --- | --- |
+| `dspine` | SGLang, Transformers and serial Qwen in the controlled decoder | Tencent's SGLang plugin and the released weights in a 15-token chain | Trees with 15 or 31 candidates and two ranking settings at 31 |
+| `dspark` | vLLM, Transformers and serial Qwen in the controlled decoder | Seven proposals in vLLM, DeepSpec and the controlled decoder | Draft length, attention mask, truncation and branch ranking |
+| `serving` | vLLM | Seven proposals with DSpark and 15 with the authors' DFlash | Eleven proposals with DSpark in vLLM |
+| `joint` | All three engines and serial Qwen in the controlled decoder | Both native implementations, DeepSpec and the vLLM DFlash comparison | Both sets of changes, with controlled xPress and DFlash for context |
+
+The DSpark depth control computes eleven proposals and shows Qwen the first seven. Compare that arm with verifying all eleven to isolate the benefit of checking four additional positions. Compare it with computing seven to measure the effect of the longer draft computation on the first seven positions and on time. The vLLM comparison uses its own attention mask for both lengths. The DeepSpec measurement invokes the authors' `generate_one_sample` with the loaded weights and a confidence threshold of zero.
+
+### Prepare the engines
+
+1. Follow the [release instructions](#run-and-verify) and set `panel` to the directory containing the frozen GSM8K `panel.json`. Keep the verified model snapshots, peer sources and runtime directories in place. Use the existing [vLLM environment](../../baselines/hspec-setup.md) for DSpark and the [CUDA 12.9 image](../../baselines/sglang-setup.md) for DSpine.
+2. From the release directory, run the CPU checks on both sets of inputs. The short generation check uses Qwen, DeepSpec and the controlled decoder.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/check_native.sbatch "$panel"
+```
+
+3. For DSpine, prepare the runtime on a host with network access. Submit the build and registration check to CPU nodes. The launch script checks the team's existing image by SHA-256. A rebuilt image can have a different file digest. Verify its origin and package versions before recording a new digest.
+
+```bash
+bash training/reuse/setup_native.sh
+build=$(sbatch --parsable --output="$study/logs/%x-%j.log" training/reuse/build_native.sbatch)
+kernel="$study/native-qwen3-8b/build/wheel-$build"
+check=$(sbatch --parsable --dependency="afterok:$build" --kill-on-invalid-dep=yes \
+    --output="$study/logs/%x-%j.log" training/reuse/check_plugin.sbatch "$kernel")
+```
+
+Tencent's first Qwen3-8B plugin release at `07f326a0` requires SGLang 0.5.20. We place that release and its 0.4.7 kernels before the image's Python packages. The image supplies PyTorch 2.13.0, CUDA 12.9 and FlashInfer 0.6.18. The build selects the upstream kernels for Ampere and Ada. It keeps the precise arithmetic path that the SGLang loader selects on these GPUs. Both SGLang arms use FlashInfer. The build omits the Hopper fast-math library, FlashAttention 3, FlashMLA and InfLLM. The repository records the full source revisions and verifies all seven dependency archives. The plugin source stays unchanged.
+
+### Measure and interpret the results
+
+1. From the same release directory, select a profile and an input set. Each allocation requests one A6000, L40 or L40S. The mixed panel has 30 exposed prompts with a 128-token limit. The scored panel uses the first 4, 8, 16 or 32 frozen GSM8K questions with a 2,048-token limit. The examples show the two separate drafter comparisons and the vLLM answer study.
+
+```bash
+sbatch --dependency="afterok:$check" --kill-on-invalid-dep=yes \
+    --output="$study/logs/%x-%j.log" training/reuse/native.sbatch dspine 30 "$panel" "$kernel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch dspark 30 "$panel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch serving 32 "$panel"
+```
+
+2. In `$study/native-runs/$REUSE_COMMIT`, open the folder for the allocation. Check `scored.json`, `totals.csv` and `comparisons.csv` together. Each request includes prefill and decoding through returned token IDs. The measurements exclude startup, warmup, tokenization and rendering. The second repeat reverses the prompt order. The controlled methods also alternate within each prompt. Serving engines run in separate processes, so process order and runtime differences can affect comparisons across engines.
+
+3. For each modified method, read the rows for its native reference, ordinary generation and the unchanged controlled proposal rule. An exact speedup requires identical outputs across the two methods and both corresponding ordinary controls. When outputs differ, inspect throughput, the number of identical sequences and the scored outcomes. On one GPU, divide all elapsed seconds by all emitted tokens and multiply by 1,000 to obtain GPU-seconds per 1,000 tokens. Divide all elapsed seconds by the number of correct answers to obtain GPU-seconds per correct answer. Wrong and unfinished attempts still consume time. A zero count of correct answers leaves that ratio undefined.
+
+The 95% intervals use 10,000 paired resamples of prompts within benchmark or length group. Each draw keeps both repeats. Four questions give only one item per length group, so the four-question run reports point estimates. The panels measure development performance. A final test needs fresh prompts.
