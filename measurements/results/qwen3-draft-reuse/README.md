@@ -107,6 +107,24 @@ To copy a continuation, we find the longest recent phrase of up to eight tokens 
 
 At width 31, branch queries and copying improved 39 windows and hurt four relative to path ranking alone. Across all windows, 73 additional matches give a mean gain of 0.285 tokens per window. The exploratory paired 95% interval runs from 0.188 to 0.391. Relative to copying from the current text alone, the additional queries supplied 17 matches. These windows informed development. Testing whole sequences establishes how often a running decoder revisits useful phrases. Measuring GPU time also accounts for lookup and tree construction.
 
+### Verification calls on the same 64 conversations
+
+[Job 14390587](compact-checks-14390587.csv) at revision `201677f` uses the same checkpoint at update 2,304. We verified the prompt and answer hashes against jobs 14389735 and 14389736. All 64 pairs matched. Qwen produced 8,061 tokens, including the first token of each answer during prefill. Sixty-one answers reached the 128-token limit.
+
+| Proposal rule | Qwen checks after prefill | Checks saved relative to the original chain |
+| --- | ---: | ---: |
+| Original seven-token chain | 3,886 | 0.00% |
+| Recursive tree with 15 candidates | 3,243 | 16.55% |
+| Ranked paths with 15 candidates | 3,107 | 20.05% |
+| Ranked paths with 31 candidates | 2,900 | 25.37% |
+| Halved scores with 31 candidates | 2,986 | 23.16% |
+| Earlier text with 31 candidates | 2,728 | 29.80% |
+| Earlier text and proposed branches with 31 candidates | **2,695** | **30.65%** |
+
+At 31 candidates, the history search with branch queries saved 205 checks compared with path ranking alone. Fifty conversations improved, four required more checks and ten tied. The reduction is 7.07% with a paired 95% interval from 5.02% to 9.42%. Querying with the proposed branches alone accounts for 33 of the 205 saved checks. The incremental reduction is 1.21% relative to copying from the current text. Its exploratory interval extends from 0.65% to 1.83%. Both intervals use the same conversation bootstrap as the released models above.
+
+Each rule starts the next round where its own previous round ended. A rule that advances farther can encounter a harder continuation. Assume equal prefill time and constant time per check for each method. The branch queries save time if each check costs less than 2,728 / 2,695 times the simpler lookup. That leaves 1.22% for the extra work. The GPU measurements need to include the search and all tree changes. The SHA-256 of the source file `progress.jsonl` is `29e0dabb05bec0d2072a054268ac99c031b0210204be99e5561eb837f29431da`.
+
 ## First reuse experiment
 
 On the shared RTX A6000, fresh DSpark delivered 112.11 tokens per second. The two-check reuse policy delivered 112.47. All 20 pairs matched each other, and both approaches matched ordinary greedy Qwen on 10 of 20 pairs. Resampling ten prompts with repeats together gives a 95% interval of 0.990 to 1.014 for the rate ratio. The sample supports a tie. The rule skipped eight drafter calls in 442 verification steps.
