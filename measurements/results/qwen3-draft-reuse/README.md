@@ -93,6 +93,28 @@ We resampled questions within each length quartile 10,000 times with both repeat
 
 The run used revision `a357127`. The SHA-256 of `controlled/timing.jsonl` is `9f44fd4acc8f3133bc684aa50a552a89c1b1eae2fd1e61bbfe23b8f67b8528ff`. The [attempt exporter](../../../training/reuse/README.md#reproduce-the-public-measurements-for-scored-answers) checks the originals and removes the generated text.
 
+### Timing DSpine depth on a single L40
+
+[Job 14392293](l40-14392293.csv) measures the first eight GSM8K questions on an L40. Each of twelve methods runs twice per question. The second repeat reverses the question order and the method order. We decoded every attempt and checked the final answer against the screened panel. All 192 attempts ended naturally and scored correctly. Each method returned exactly the same 3,834 tokens as serial Qwen in this allocation.
+
+| Method with fused cache writes | Checks | Tokens per second | GPU-seconds per 1,000 tokens | GPU-seconds per correct answer |
+| --- | ---: | ---: | ---: | ---: |
+| Serial Qwen | 3,818 | 42.73 | 23.400 | 5.607 |
+| DSpine, one chain of 15 | 340 | 349.66 | 2.860 | 0.685 |
+| DSpine, tree with depth 15 | 292 | 392.68 | 2.547 | 0.610 |
+| DSpine, tree with depth 23 | 244 | 459.89 | 2.174 | 0.521 |
+| DSpine, compute 31 and allow 15 | 288 | 393.18 | 2.543 | 0.609 |
+| DSpine, compute 31 and allow 23 | 244 | 459.26 | 2.177 | 0.522 |
+| DSpine, tree with depth 31 | **240** | **466.67** | **2.143** | **0.513** |
+
+Each tree has 31 candidates with the original scores. At depth 23 the GPU spent 8.337 seconds on 16 correct attempts. The separate 15-position pass took 9.764 seconds. Depth 23 saved 14.61% of the time with a paired 95% interval from 11.67% to 17.30%. Every question ran faster. Holding the 31-position pass fixed and changing the search limit from 15 to 23 saved 14.39%.
+
+Depth 31 achieved the highest observed throughput. It ran 10.92 times as fast as controlled serial Qwen and saved 25.07% of GPU time against the 15-position chain. The measured saving against depth 23 was 1.45%. Three questions improved and five took longer. The interval for savings ranges from −1.60% to 4.68%. Depth 23 remains the primary comparison with depth 15 on the other 24 questions. We resample questions by length group, keeping both repeats together.
+
+The eight input sequences, warmup inputs, Qwen weights and DSpine weights match job 14391272 on the L40S. Only one of the eight answers has identical token IDs across those two jobs. The runs differ in device, code revision and experiment profile. Each device has its own serial baseline. The direct comparisons with native SGLang DSpine and ordinary SGLang use separate allocations that time all relevant methods together.
+
+The L40 run used revision `81b3732`. The SHA-256 of `controlled/timing.jsonl` is `4fc91c13a83278a3635dbbed87588a6282c28babc451bc7f7369b11d2ead5faf`. The export includes the remaining variants with halved scores.
+
 ## Branch rankings on 64 additional conversations
 
 We chose a score divisor of two after seeing results for 30 prompts. In that replay, DSpine needed 447 Qwen checks with halved scores and 479 with the original scores. We fixed both rankings before generating answers for another 64 conversations. For each of the new prompts, Qwen generated a single greedy answer on CPU. We replayed every policy on those tokens. The [paired counts](ranking-14389737.csv) record how many calls Qwen would need after prefill. Sixty-one answers reached the 128-token limit.
