@@ -1118,3 +1118,17 @@ python3 -m training.reuse.stream_export --folder "$allocation" --root "$root" --
 ```
 
 Each row of `admission.csv` pairs one question across the two schedules. The `same_output` column compares token sequences. The `same_decisions` column compares the candidate count, accepted count, advance and reuse flag at every step. Equal counters can accompany different tokens. The start columns count completed verification calls when each prompt enters a slot. The finish columns measure seconds since the entire queue arrived. Compare the number of requests finishing later with the total time saved. A higher rate for the entire queue can accompany a longer wait for an individual request.
+
+### Reconstruct the CPU queue from the generated answers
+
+1. From the repository root, point `run` at the directory for job 14393625. Use the tokenizer from the frozen Qwen weights. Set `panel` to the directory containing the arithmetic question selection in `panel.json`.
+2. With the private responses and training inputs mounted, run the two exports.
+
+```bash
+args=(--folder "$run" --root "$root" --study "$panel" --tokenizer "$tokenizer")
+python3 -m training.reuse.stream_cpu "${args[@]}"
+python3 -m training.reuse.stream_cpu "${args[@]}" --answers
+```
+
+3. Check the ordinary Qwen response for each question. Each `first_difference` starts at one and takes the value zero for matching responses. A matching grade can accompany different tokens.
+4. For each policy, compare the fixed pairs and refill schedules. The `start` and `finish` fields count completed verification calls since the start of the queue. Each row in the answer export covers a single request. At the queue level, a call shared by two requests contributes twice to `checks` and once to `calls`. The CPU records omit durations. Use the GPU timing export to compare costs.
