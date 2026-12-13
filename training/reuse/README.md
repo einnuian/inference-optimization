@@ -1316,8 +1316,8 @@ The primary screening comparison uses 23 draft positions, 31 best-first nodes an
 1. In the staged directory, set `transfer` to `$study/offline/9ff888c55b8e7cc5ace44ad09d8cd0fd141329c1/14371660-0`. Run the original ten and the next twenty responses separately.
 
 ```bash
-sbatch --output="$study/logs/%x-%j.log" training/reuse/vocabulary.sbatch --forecast
-sbatch --output="$study/logs/%x-%j.log" training/reuse/vocabulary.sbatch --forecast --transfer "$transfer"
+sbatch --time=04:30:00 --output="$study/logs/%x-%j.log" training/reuse/vocabulary.sbatch --forecast
+sbatch --time=06:30:00 --output="$study/logs/%x-%j.log" training/reuse/vocabulary.sbatch --forecast --transfer "$transfer"
 ```
 
 2. In `counts.csv`, use `historical` and `restricted` for the reproduction. The main test uses `prompt`, depth 23 and `best`. The `projected_rows` column counts vocabulary rows per drafter call, summed over the answer. Multiply by depth for the number of proposed position and vocabulary row pairs. The CPU program takes columns from the full scores, so these counts describe a possible reduced implementation.
@@ -1331,6 +1331,38 @@ python -m training.reuse.forecast_report --ten "$ten" --twenty "$twenty" \
 ```
 
 5. Inspect `replication.csv` for differences in any earlier count. In `effects.csv`, positive values of `saved_fraction` mean fewer checks. The pooled primary row compares the combined method with the full-first frequency method across 30 answers. Each bootstrap draw keeps all examples from the same benchmark together. We draw ten benchmarks with replacement 10,000 times using seed 20261213. We retain the first and second panels separately to show how much each contributes.
+
+### Measure actual output matrices on complete DSpine requests
+
+We keep Qwen's full output matrix and give DSpine its own packed rows. A 32,768-row matrix takes 256 MiB at 4,096 values per row and two bytes per value. The history of an answer uses one frozen matrix. Selecting 1,024 new rows copies 8 MiB once. These sizes describe the tensors. They exclude ranking, temporary arrays and the memory traffic of the other kernels.
+
+1. From revision `833965b`, test the two matrix sizes and five rules with the released weights on CPU. Job 14395259 generated [the original checks](../../measurements/results/qwen3-draft-reuse/dspine-projection-14395259.csv).
+
+```bash
+sbatch --time=01:35:00 --output="$study/logs/%x-%j.log" training/reuse/vocabulary.sbatch --physical
+```
+
+2. From revision `2d6b077`, set `panel` to job 14372867 and `kernel` to the verified SGLang directory from job 14389085. Start the eight-question controlled comparison. Insomnia assigned job 14395359.
+
+```bash
+panel="$study/offline/0472c3c6e997cc06997bc88af0e614d733f66883/14372867-0"
+kernel="$study/native-qwen3-8b/build/wheel-14389085"
+first=$(sbatch --parsable --time=00:48:00 --output="$study/logs/%x-%j.log" \
+  training/reuse/native.sbatch forecast 8 "$panel")
+```
+
+3. Require a successful controlled run for the two native comparisons. Jobs 14395360 and 14395362 repeat the interleaved arms between opposite SGLang process orders. The eight questions measure complete, graded GSM8K answers. The mixed panel uses 30 responses capped at 128 tokens.
+
+```bash
+sbatch --dependency="afterok:$first" --kill-on-invalid-dep=yes --time=02:15:00 \
+  --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspine-forecast 8 "$panel" "$kernel"
+sbatch --dependency="afterok:$first" --kill-on-invalid-dep=yes --time=02:30:00 \
+  --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspine-forecast 30 "$panel" "$kernel"
+```
+
+4. Inspect `controlled/checks.json`. Under `forecast`, the two prefixes deliberately force advances of 24, one and 13 after the first proposal. Compare the same hidden states and the same token columns. Review any differences in scores or sets of 16 candidates before attributing changes to the selected vocabulary. The setup rows give elapsed time and PyTorch allocation readings for creating each graph and matrix in a warm process. The reading includes previously loaded methods. Use the before and after values when reporting the incremental allocation.
+5. Compare the combined 32,768-token method with the frequency method that starts with a full call. Both share the first draft and matrix capacity. Compare both methods with unrestricted DSpine at 23 positions. Each GPU timer includes the prompt, first full pass when required, vocabulary selection, weight gathering, verification and completion. The per-request score count is 23 times the sum of projected vocabulary rows across calls. The timing records also contain a digest of the ordered matrix IDs.
+6. Include serial Qwen, ordinary Transformers, the released chain, ordinary SGLang and native DSpine in the results. Keep output agreement and accuracy distinct. Divide the time for all attempted answers by the number correct. Report the token limit and number of cutoffs in the mixed study.
 
 ### Measure one Compact deployment at a time
 

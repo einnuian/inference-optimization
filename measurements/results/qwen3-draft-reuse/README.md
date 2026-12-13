@@ -637,6 +637,19 @@ The [length simulation](length-switch.csv) uses the same fifteen-position scores
 
 With three extra units per group, the best fixed length costs 20,909 units. The rule based on the previous round costs 20,816 units, a reduction of 0.44%. At equal costs the same rule adds 2.53%. The calculation gives the decision itself zero cost. A backward search with the entire future answer available could reduce 20,909 to 19,529 units. That result gives an upper bound on the saving in this simulation.
 
+## How closely the reduced DSpine matrix matches the full projection
+
+[CPU job 14395259](dspine-projection-14395259.csv) on ins021 used the released DSpine and Qwen3-8B weights. The experiment forces the same history through the full and packed versions. It compares the scores for each retained token at all 23 positions. The restricted tree can change whenever the list omits an alternative that the unrestricted computation would keep.
+
+| Vocabulary entries | Packed calls | Retained scores | Different scores | Same tree as unrestricted DSpine |
+| --- | ---: | ---: | ---: | ---: |
+| 8,192 | 32 | 6,029,312 | 0 | 20 |
+| 32,768 | 32 | 24,117,248 | 0 | 32 |
+
+We start with 63 tokens and repeat with seven. Each of five selection rules makes four calls at each prefix and matrix size. Four rules use the whole vocabulary for their first call. Those 16 opening calls also reproduce the original tree. The remaining 64 calls agree with the full scores restricted to the same columns. The trees that change at 8,192 entries reflect the omitted vocabulary entries.
+
+The result covers two forced histories on one CPU. The GPU implementation must repeat these checks before timing. The [procedure](../../../training/reuse/README.md#measure-actual-output-matrices-on-complete-dspine-requests) describes list construction, the complete-answer comparisons and the separate native controls. Job 14395259 used revision `833965b`. The SHA-256 of `checks.csv` is `1f2f0ecba8841236f6f75eaaa927183397d73967037e6e1929aad205808289cf`.
+
 ## How often can we rule out the rest of the vocabulary?
 
 DSpark adds a position score and a correction that depends on the preceding token. We retain the top entries from both lists. Every excluded token scores at most the sum of the largest excluded score in each list. A winner strictly above that sum certifies the greedy choice for the recorded score matrices. A tie requires further work.
