@@ -847,6 +847,27 @@ The strict comparison to jobs 14392263 and 14392264 detected [one difference](mi
 
 The [paired changes](mixed-ranking-14393324-14393325-changes.csv) compare rules within the same ranking jobs. DSpark's confidence penalty saved 19 of 1,201 calls, or 1.58%. Removing conversation 21 from both methods changed the saving to 17 of 1,166 calls, or 1.46%. The analysis checks all four receipts and the exact failed replication. We use 10,000 resamples of whole conversations with seed 20261213. These comparisons are exploratory. Speed and GPU cost require a separate live test.
 
+### Score both DSpark searches on the same proposals
+
+Jobs 14393680 on ins003 and 14393682 on ins078 regenerated the same 8,061 Qwen tokens across 64 conversations. The first token of each answer comes from the prompt pass. We computed one DSpark proposal at each of the remaining 7,997 possible starting points. Both searches recovered the same original tree at every position. Each rule then took its own sequence of steps through the answer.
+
+| Method | Qwen calls after prefill |
+| --- | ---: |
+| DSpark chain | 1,412 |
+| Original tree | 1,200 |
+| Copy at the last confirmed token | 1,206 |
+| Copy at four selected branches | 1,202 |
+| Continue paths at the last position | 1,192 |
+| Halve ranking scores | 1,217 |
+| Fixed penalty | 1,182 |
+| Confidence penalty | 1,182 |
+
+The [paired changes](dspark-all-starts-14393680-14393682-changes.csv) compare each method with the chain and original tree. The confidence penalty saved 18 calls relative to the original tree. It helped on 17 conversations and hurt on three. The 1.50% saving has a paired 95% interval of 0.70% to 2.32%. We resampled whole conversations with replacement 10,000 times using seed 20261213. The fixed penalty reached the same total with 15 improvements and four losses.
+
+The [individual records](dspark-all-starts-14393680-14393682.csv) compare every advance with earlier CPU experiments. All 256 paths from jobs 14392263 and 14392264 matched. Of the 320 paths from jobs 14393324 and 14393325, 317 matched. Conversation 21 took 34 calls with the original tree, reproducing the earlier lookup run. On conversation 61, halving scores took 24 calls against the earlier 23. The fixed penalty changed two advances from nine and one to eight and two. Both versions took 23 calls. Removing both conversations leaves 1,143 calls for the original tree and 1,127 for the confidence penalty. The saving becomes 1.40%.
+
+A scheduler that knows the complete answers could select the best of seven tree policies once per conversation. It would need 1,155 calls. Choosing at every call with knowledge of the future lowers this bound to 1,130. Restricting the choice to the four ranking methods gives 1,142. The calculation takes each chosen step in full. It uses the future answer to minimize the remaining steps at each position. These figures bound the number of calls on this replay. Live GPU measurements must also include proposal and selection time.
+
 ### How much verification work two active requests can share
 
 Suppose one answer requires nine checks and another requires fourteen. Both start in the same round. The first slot becomes available after nine checks. Waiting for the pair to finish leaves it empty for five rounds. A queue can admit the next request immediately. Each active request keeps one slot with 31 candidate positions and one confirmed token.

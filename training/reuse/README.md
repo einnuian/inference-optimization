@@ -933,6 +933,15 @@ sbatch --output="$study/logs/%x-%j.log" --time=03:30:00 training/reuse/ranking_p
 
 4. In `history.csv`, inspect the cached values, token rankings and selected paths at the disputed position. In each `progress.jsonl`, follow the recorded advances separately for each policy. Position zero follows the first generated token. The last possible start precedes the final token. Each new answer begins with a fresh draft cache.
 
+5. Set `shared_even` and `shared_odd` to jobs 14393680 and 14393682. Compare every route with the corresponding original study. Each `same_` field checks every advance for a method on a given answer.
+
+```bash
+python3 -m training.reuse.spark_comparison "${runs[@]}" "$shared_even" "$shared_odd"
+python3 -m training.reuse.spark_comparison --paired "${runs[@]}" "$shared_even" "$shared_odd"
+```
+
+The last four call counts use the true answer to determine the best possible choice. The `best_one` column selects one tree policy for the entire answer. The `ranking`, `lookup` and `either` columns allow a new choice on every call using the specified family of trees. Each step consumes all confirmed tokens. Starting at the final position, compute one plus the smallest remaining count among the possible next positions. Repeat backwards to the first position.
+
 ### Bound the benefit of choosing a path differently
 
 1. Point `first_grid`, `extra_grid`, `first_depth` and `extra_depth` to the outputs of jobs 14371827, 14371828, 14373438 and 14373439.
