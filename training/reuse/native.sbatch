@@ -27,7 +27,7 @@ kernel=${4:-}
 case "$profile" in
     dspine|dspine-cache|dspine-depth|dspine-adaptive|joint) test -f "$kernel/sha256" ;;
     dspark|serving) test -z "$kernel" ;;
-    compact|cache|depth|adaptive) test -z "$kernel" && test "${#mode[@]}" = 0 ;;
+    compact|retrieval-256|retrieval-2304|cache|depth|adaptive) test -z "$kernel" && test "${#mode[@]}" = 0 ;;
     *) exit 2 ;;
 esac
 case "$count" in 4|8|16|24|30|32) ;; *) exit 2 ;; esac
@@ -65,7 +65,10 @@ fi
 if [[ $profile == adaptive || $profile == dspine-adaptive ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_adaptive_depth test_route_benchmark test_long_spine
 fi
-if [[ $profile == compact ]]; then
+if [[ $profile == retrieval-* ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_retrieval_benchmark test_continuation
+fi
+if [[ $profile == compact || $profile == retrieval-* ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_history_benchmark test_history_graph test_compact_probe test_copy_tree
     PYTHONPATH=.:tests "$dev" -B -c 'from test_history_graph import parity; print("GPU COPY CHECKS", parity("cuda"))'
 fi
@@ -121,7 +124,7 @@ function run_native_method() {
 
 case "$profile" in
     serving) methods=(vllm/target vllm/dspark vllm/dspark-open-11 vllm/dflash-author) ;;
-    compact|cache|depth|adaptive) methods=(controlled) ;;
+    compact|retrieval-256|retrieval-2304|cache|depth|adaptive) methods=(controlled) ;;
     dspark) methods=(vllm/target vllm/dspark controlled vllm/dspark-open-11) ;;
     dspine|dspine-cache|dspine-depth|dspine-adaptive) prepare_sglang; methods=(sglang/target controlled sglang/dspine) ;;
     joint) prepare_sglang; methods=(vllm/target sglang/target vllm/dspark controlled

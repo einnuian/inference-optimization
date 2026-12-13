@@ -351,6 +351,21 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --retri
 4. Compare each trained model with the original Compact at update 256. For each retrieval model, compare the learned read with zero contribution, a uniform mean of the eligible states and the latest eligible state. Each substitution keeps the weights fixed. Slots without an eligible state always receive zero.
 5. Interpret the paired differences separately for the chain and the two tree widths. The probe resamples whole groups 10,000 times with seed 20261213. The results measure dependence on the learned read at inference. The adapter training experiment measures what happens when we use the extra parameters for another computation from the beginning.
 
+### Compare trained Compact variants during live decoding
+
+The primary comparison holds the 31-candidate tree fixed and changes the model that supplies its scores. At update 256 we compare the original model, learned retrieval and the original model trained with 512 starts. At update 2,304 we compare the original model, retrieval and the adapter with the same number of parameters as retrieval. The first comparison uses the exact checkpoints from 14390027. The later comparison checks the original weights against 14372475 and reads both new fixed checkpoints from the training runs at revision `9dc735c`.
+
+1. Stage the source and use the same `panel` directory as in the other native comparisons. For the later run, wait until both 2,304-update training runs have written `trained.json`.
+2. Run the early and late comparisons with one GPU per allocation. Use a count of `30` for the mixed prompts or `8` for complete answers on the initial arithmetic questions.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch retrieval-256 8 "$panel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch retrieval-2304 8 "$panel"
+```
+
+3. For each model, compare its original chain with ordinary Qwen under the Hugging Face model. Compare its eager chain, captured chain and three trees against serial Qwen in the shared verifier. Each allocation also times ordinary Transformers generation. Include all requests in total GPU time and count only complete correct answers in the denominator for time per correct answer.
+4. At fixed weights, compare ranked paths with copying after the current suffix and with copying after a proposed branch. At fixed search, compare training choices. Every controlled run must reproduce the serial tokens. The scorer checks path agreement across repeats and across the two controlled chain implementations. The original Hugging Face chain has a separate comparison with undrafted Qwen.
+
 ## Condition the predecessor correction on the current context
 
 Compact predicts seven positions in parallel. At each position, it adds a score for the preceding token. For example, after the word “bank” the base prediction can already depend on a river or a loan. The original correction for “bank” stays the same in both contexts. We test whether the correction itself should also respond to the surrounding text.

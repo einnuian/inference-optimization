@@ -20,8 +20,9 @@ from .peers import resolve_peer
 CACHE_PROFILES = ("cache", "dspine-cache")
 DEPTH_PROFILES = ("depth", "dspine-depth")
 ROUTE_PROFILES = ("adaptive", "dspine-adaptive")
+RETRIEVAL_PROFILES = ("retrieval-256", "retrieval-2304")
 PROFILES = ("dspine", "dspark", "joint", "serving", "compact", *CACHE_PROFILES, *DEPTH_PROFILES,
-            *ROUTE_PROFILES)
+            *ROUTE_PROFILES, *RETRIEVAL_PROFILES)
 TARGET = ("serial", "hf")
 DSPINE = ("graph-15", "graph-tree-best-flex-shared", "graph-tree-best31-flex-shared",
           "graph-tree-best31-t20-flex-shared")
@@ -72,6 +73,9 @@ def controlled_methods(profile):
     if profile == "compact":
         from .history_benchmark import METHODS
         names.extend(("compact", p) for p in METHODS)
+    if profile in RETRIEVAL_PROFILES:
+        from .retrieval_benchmark import methods
+        names.extend(methods(profile))
     names.append(("transformers", "generate"))
     if profile in ("joint", "dspark"):
         names.append(("deepspec", "dspark"))
@@ -145,6 +149,11 @@ def requests(root, study, count, profile, *, mirrored=False):
         if mirrored or sha_file(root/"research-reuse-dec12"/MODEL_PATH) != CHECKPOINT:
             raise ValueError("Use the pinned Compact weights and interleaved request order")
         result["compact"] = CHECKPOINT
+    if profile in RETRIEVAL_PROFILES:
+        from .retrieval_benchmark import registered
+        if mirrored:
+            raise ValueError("The paired training benchmark interleaves all methods directly")
+        result["students"] = registered(root, profile)
     if mirrored:
         result["mirrored"] = True
     return result
@@ -312,13 +321,19 @@ def controlled(args):
         methods.update(history.methods_for(history.load(args.root).cuda(), decoder, net, capture=True))
         info["weights"]["compact"] = history.CHECKPOINT
         checks["history"] = history.checks(methods, warm)
+    if profile in RETRIEVAL_PROFILES:
+        from . import retrieval_benchmark
+        group, checks["retrieval"] = retrieval_benchmark.bind(args.root, data, decoder, net, warm)
+        methods.update(group)
+        info["weights"].update(data["students"])
     checks["truncation"] = truncation_checks(methods, warm)
     checks["temperature"] = check_scores(methods, warm, paired_subset=True)
-    checks.update(warmup({k: v for k, v in methods.items() if k != ("compact", "native")}, warm, set(eos)))
-    if profile == "compact":
-        full, eager = methods["compact", "native"]
-        checks["outputs"]["compact/native"] = [
-            digest(run_one(full, eager, "fresh", x, 32, set(eos), audit=True)["ids"]) for _, x in warm]
+    checks.update(warmup({k: v for k, v in methods.items() if k[1] != "native"}, warm, set(eos)))
+    for (key, policy), (full, eager) in methods.items():
+        if policy == "native":
+            checks["outputs"][key+"/native"] = [
+                digest(run_one(full, eager, "fresh", x, 32, set(eos), audit=True)["ids"])
+                for _, x in warm]
     if profile in CACHE_PROFILES:
         from .cache_cost import attach
         attach(methods, checks, net, warm, set(eos))
@@ -350,7 +365,8 @@ def controlled(args):
                         result = run_one(target, draft, p, cases[i], data["cap"], set(eos))
                     counts = {key: result[key] for key in ("rounds", "accepted", "proposed")
                               if key in result}
-                    if profile in CACHE_PROFILES+DEPTH_PROFILES+ROUTE_PROFILES and k != "transformers":
+                    if (profile in CACHE_PROFILES+DEPTH_PROFILES+ROUTE_PROFILES+RETRIEVAL_PROFILES
+                            and k != "transformers"):
                         counts["trace"] = digest(result["events"])
                     if profile in ROUTE_PROFILES and k == "dspine":
                         counts.update(evidence(p, draft, result["events"]))

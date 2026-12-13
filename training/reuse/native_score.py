@@ -12,8 +12,8 @@ from .artifacts import digest, read
 from .joint import order_for
 from .math_panel import grade, verified
 from .native_engine import sgl_options, sgl_usage, vllm_config
-from .native_panel import (CACHE_PROFILES, DEPTH_PROFILES, MIXED, PLUGIN, ROUTE_PROFILES, controlled_methods, engines, groups,
-                           make_record, question_block, requests, schedule)
+from .native_panel import (CACHE_PROFILES, DEPTH_PROFILES, MIXED, PLUGIN, RETRIEVAL_PROFILES, ROUTE_PROFILES,
+                           controlled_methods, engines, groups, make_record, question_block, requests, schedule)
 from .paired import export
 from .serving import ENGINES
 from .summarize import checked_lines
@@ -39,6 +39,11 @@ def validate_run(data, method, info, checks):
                 raise ValueError("Unexpected Compact revision")
             expected["compact"] = CHECKPOINT
             validate(checks["history"])
+        if data["profile"] in RETRIEVAL_PROFILES:
+            from .retrieval_benchmark import validate_checks, validate_hashes
+            validate_hashes(data["profile"], data["students"])
+            validate_checks(data["profile"], checks["retrieval"])
+            expected.update(data["students"])
         if info["weights"] != expected:
             raise ValueError("Mismatched controlled checkpoint")
         if data["profile"] in CACHE_PROFILES:
@@ -54,8 +59,9 @@ def validate_run(data, method, info, checks):
         if set(outputs) != {"/".join(m) for m in controlled_methods(data["profile"])}:
             raise ValueError("Incomplete warmup")
         for name, hashes in outputs.items():
-            if len(hashes) != 2 or (name not in ("target/hf", "transformers/generate", "deepspec/dspark", "compact/native")
-                                    and hashes != outputs["target/serial"]):
+            independent = name in ("target/hf", "transformers/generate", "deepspec/dspark")
+            independent |= name.startswith("compact") and name.endswith("/native")
+            if len(hashes) != 2 or (not independent and hashes != outputs["target/serial"]):
                 raise ValueError("Controlled token check failed")
         if len(checks["routes"]) != 8 or not checks["attention32"] or len(checks["widths"]) != 2:
             raise ValueError("Missing order or attention checks")
@@ -214,6 +220,9 @@ def collect(folder, data):
     if data["profile"] in ROUTE_PROFILES:
         from .route_benchmark import validate_records
         validate_records(records, data["count"])
+    if data["profile"] in RETRIEVAL_PROFILES:
+        from .retrieval_benchmark import validate_records
+        validate_records(records, data["profile"], data["count"])
     return records, identities
 
 
@@ -259,7 +268,7 @@ def summary(records, data, grading):
 def reference(name):
     if name.startswith(("target-cache/", "dspine-cache/")):
         return "target-cache/serial"
-    if name == "compact/native":
+    if name.startswith("compact") and name.endswith("/native"):
         return "target/hf"
     if name.startswith("sglang/"):
         return "sglang/target"

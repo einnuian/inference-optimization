@@ -70,7 +70,7 @@ class NativePanelTests(unittest.TestCase):
                 for label in (POLICY, SHORT, LONG, DEEP, "graph-15"):
                     self.assertIn(("dspine", label), controlled)
                 continue
-            if profile == "compact":
+            if profile in ("compact", "retrieval-256", "retrieval-2304"):
                 self.assertEqual(official, [])
                 self.assertIn(("compact", "native"), controlled)
                 self.assertIn(("compact", "fresh"), controlled)

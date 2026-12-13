@@ -47,9 +47,9 @@ def explicit(ids, layout):
     return tuple(result[1:])
 
 
-def methods_for(model, decoder, net, *, capture):
+def methods_for(model, decoder, net, *, capture, policies=METHODS):
     methods = {}
-    for p in METHODS:
+    for p in policies:
         target = net if p == "native" else decoder
         if p in ("native", "fresh"):
             d = CompactDraft(model, target, "fresh")
@@ -75,7 +75,7 @@ def methods_for(model, decoder, net, *, capture):
     return methods
 
 
-def checks(methods, warm):
+def checks(methods, warm, rules=RULES):
     """Check each real tree and force a continuation that the original search omitted."""
     records = []
     target, control = methods["compact", "graph-7"]
@@ -85,7 +85,7 @@ def checks(methods, warm):
         out = target(prompt, pos[:, :n], target.make_cache(), True, True, logits_to_keep=1)
         tokens = torch.cat([prompt, out.logits[:, -1].argmax(-1, keepdim=True)], 1)
         baselines = {}
-        for p, (width, rule) in RULES.items():
+        for p, (width, rule) in rules.items():
             model, draft = methods["compact", p]
             if model is not target or draft.model is not control.model:
                 raise ValueError("Expected the original model and verifier")
@@ -112,12 +112,12 @@ def checks(methods, warm):
             if not changed[1] or changed[2] or changed[0] != changed[3]:
                 raise ValueError("Failed substitution or stale prefix")
             records.append(dict(policy=p, warm=j, changes=changed))
-    validate(records)
+    validate(records, rules)
     return records
 
 
-def validate(records):
-    expected = {(p, i) for p, (_, rule) in RULES.items() if rule for i in (0, 1)}
+def validate(records, rules=RULES):
+    expected = {(p, i) for p, (_, rule) in rules.items() if rule for i in (0, 1)}
     for row in records:
         key = row["policy"], row["warm"]
         if key not in expected:
