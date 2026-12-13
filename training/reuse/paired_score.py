@@ -112,7 +112,7 @@ def totals(rows):
     tokens = sum(x["tokens"] for x in rows)
     outcome = Counter(k for x in rows for k in x["grades"])
     n = outcome["correct"]
-    return dict(timed_groups=len(rows), answers=len(rows)*2, seconds=sec, tokens=tokens,
+    return dict(timed_groups=len(rows), answers=sum(len(x["grades"]) for x in rows), seconds=sec, tokens=tokens,
                 tokens_s=tokens/sec, gpu_s_per_1000=1000*sec/tokens,
                 correct=n, capped=outcome["capped"], wrong=outcome["wrong"],
                 unscorable=outcome["no_box"]+outcome["invalid_box"],
