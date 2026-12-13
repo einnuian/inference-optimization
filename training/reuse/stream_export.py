@@ -43,9 +43,14 @@ CONTRASTS = (("chain4", "serial4"), ("tree4", "chain4"), ("two31", "one63"),
              ("four15", "tree4"), ("four_expand", "four15"), ("four_expand", "two31"))
 
 
-def allocations(records, count):
+PROJECTIONS = (("chain4", "serial4"), ("tree4", "chain4"), ("separate", "tree4"),
+               ("individual", "separate"), ("shared", "separate"),
+               ("shared", "individual"), ("shared", "tree4"), ("shared", "chain4"))
+
+
+def allocations(records, count, contrasts=None):
     """Compare controlled methods at a common host endpoint for each answer."""
-    for method, reference in CONTRASTS:
+    for method, reference in (CONTRASTS if contrasts is None else contrasts):
         for (rep, direction), a in records["slots/"+method].items():
             b = records["slots/"+reference][rep, direction]
             for j, i in enumerate(indices(count, direction)):
@@ -72,6 +77,12 @@ def recheck(folder, data, grading):
         if sha_file(path) != receipt["scores"][name] or path.read_text() != export(rows):
             raise ValueError(f"Recomputed table or checksum differs for {name}")
         output[name] = export(rows)
+    if data.get("grouped"):
+        output["allocations.csv"] = export(list(allocations(records, data["count"], PROJECTIONS)))
+        info, = [r["projections"] for r in runs if r["method"] == "controlled"]
+        output["projection-checks.csv"] = export(info["arithmetic"])
+        output["capture.csv"] = export([dict(method=k, **info[k]) for k in ("individual", "shared")])
+        return output
     if data["active_limit"] == 4:
         output["allocations.csv"] = export(list(allocations(records, data["count"])))
     else:

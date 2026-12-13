@@ -22,6 +22,9 @@ if [[ ${1:-} == --pairs ]]; then
 elif [[ ${1:-} == --queue ]]; then
     program=stream_panel
     shift
+elif [[ ${1:-} == --grouped ]]; then
+    program=group_panel
+    shift
 elif [[ ${1:-} == --slots ]]; then
     program=slot_panel
     shift
@@ -47,7 +50,7 @@ if [[ $program == paired_panel ]]; then
         width:0:8|width:0:24|dspine-width:1:8|dspine-width:1:24) ;;
         *) exit 2 ;;
     esac
-elif [[ $program == stream_panel || $program == slot_panel ]]; then
+elif [[ $program == stream_panel || $program == slot_panel || $program == group_panel ]]; then
     case "$profile:${#mode[@]}:$count" in
         width:0:8|width:0:30|dspine-width:1:8|dspine-width:1:30) ;;
         *) exit 2 ;;
@@ -110,7 +113,10 @@ if [[ $program == paired_panel ]]; then
 elif [[ $program == stream_panel ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_stream_decode test_stream_probe test_stream_benchmark \
         test_stream_score test_paired_panel test_paired_qwen test_paired_parity test_paired_native
-elif [[ $program == slot_panel ]]; then
+elif [[ $program == slot_panel || $program == group_panel ]]; then
+    if [[ $program == group_panel ]]; then
+        PYTHONPATH=.:tests "$dev" -B -m unittest test_draft_group test_draft_replay test_group_parity test_group_panel
+    fi
     PYTHONPATH=.:tests "$dev" -B -m unittest test_slot_benchmark test_slot_score test_slot_graph \
         test_slot_parity test_slot_decode test_paired_panel test_paired_qwen test_paired_native
 fi

@@ -7,6 +7,7 @@ import time
 
 import torch
 
+from .group_parity import NAMES
 from .artifacts import digest, source, target_model
 from .joint import order_for
 from .native_engine import Sglang
@@ -22,21 +23,30 @@ from .stream_probe import evidence
 
 ARMS = ("transformers/pairs", *(mode+"/"+key for key in POLICIES for mode in ("pairs", "refill")))
 SLOT_ARMS = ("transformers/four", *("slots/"+name for name in slot_decode.POLICIES))
+GROUP_RULES = {**NAMES, "separate": "tree4"}
+GROUP_ARMS = ("transformers/four", *("slots/"+name for name in GROUP_RULES))
 NATIVE = ("sglang/target", "sglang/dspine")
 
 
-def arms(limit):
+def arms(limit, grouped=False):
+    if type(grouped) is not bool or grouped and limit != 4:
+        raise ValueError("Grouped projection requires four slots")
     if type(limit) is not int or limit not in (2, 4):
         raise ValueError("Unregistered queue size")
-    return ARMS if limit == 2 else SLOT_ARMS
+    return ARMS if limit == 2 else (GROUP_ARMS if grouped else SLOT_ARMS)
 
 
-def panel(root, study, count, profile, mirrored, *, limit=2):
+def controls(data):
+    return arms(data["active_limit"], data.get("grouped", False))
+
+
+def panel(root, study, count, profile, mirrored, *, limit=2, grouped=False):
     if (profile not in PROFILES or mirrored != (profile == "dspine-width")
             or count not in (8, MIXED)):
         raise ValueError("Use the development eight or the mixed thirty with the registered engine order")
     data = requests(root, study, count, profile, mirrored=mirrored)
-    return dict(data, active_limit=limit, controls=list(arms(limit)), admission="ready", orders=["forward", "reverse"])
+    return dict(data, **({"grouped": True} if grouped else {}),
+                active_limit=limit, controls=list(arms(limit, grouped)), admission="ready", orders=["forward", "reverse"])
 
 
 def indices(count, direction):
@@ -53,7 +63,7 @@ def sequence(data, method, phase):
     for rep in (0, 1) if method == "controlled" else (phase,):
         for direction in (data["orders"] if rep == 0 else data["orders"][::-1]):
             tag = [*data["labels"], direction]
-            methods = order_for(arms(data["active_limit"]), tag, rep) if method == "controlled" else (method,)
+            methods = order_for(controls(data), tag, rep) if method == "controlled" else (method,)
             for i, name in enumerate(methods):
                 yield rep, direction, i, name
 
@@ -66,7 +76,7 @@ def record(data, key, elapsed, outputs, details, finishes):
         raise ValueError("Expected a positive elapsed time and a finish for every input")
     for ids in outputs:
         validate_ids(ids, data["cap"], data["eos"])
-    if name not in (*arms(data["active_limit"]), *NATIVE):
+    if name not in (*controls(data), *NATIVE):
         raise ValueError("Method incompatible with queue size")
     if name in NATIVE:
         kind = "queue_return"
@@ -86,10 +96,13 @@ def record(data, key, elapsed, outputs, details, finishes):
 
 
 def measure(engine, drafts, name, prompts, cap, eos, *, audit=False):
-    if name not in (*ARMS, *SLOT_ARMS) or len(prompts) < 2 or len(prompts) % 2:
+    if name not in (*ARMS, *SLOT_ARMS, *GROUP_ARMS) or len(prompts) < 2 or len(prompts) % 2:
         raise ValueError("Expected a controlled method and an even number of prompts")
-    size = 4 if name in SLOT_ARMS else 2
+    size = 2 if name in ARMS else 4
     mode, policy = name.split("/")
+    group = drafts[policy] if policy in ("shared", "individual", "separate") else None
+    if group is not None:
+        policy = GROUP_RULES[policy]
     finishes = [None]*len(prompts)
     stops = sorted(eos)
 
@@ -114,7 +127,7 @@ def measure(engine, drafts, name, prompts, cap, eos, *, audit=False):
     elif mode == "slots":
         draft = slot_decode.POLICIES[policy].draft
         results, starts, calls = slot_decode.generate(engine, prompts, drafts[draft], policy,
-                                                      cap, eos, audit=audit, finished=mark)
+                                                      cap, eos, audit=audit, finished=mark, group=group)
     else:
         results, starts, calls = generate(engine, prompts, drafts[POLICIES[policy]], policy,
                                            cap, eos, refill=mode == "refill", audit=audit, finished=mark)
@@ -135,8 +148,8 @@ def warm_queue(prompts, limit):
     return (prompts+prompts[::-1])*(limit//2)
 
 
-def verify_warm(checks, limit=2):
-    methods = arms(limit)
+def verify_warm(checks, limit=2, *, grouped=False):
+    methods = arms(limit, grouped)
     if (set(checks) != set(methods) or any(len(v) != 2*limit for v in checks.values())
             or any(v != checks[methods[1]] for k, v in checks.items() if k != methods[0])
             or any(v != warm_queue(v[:2], limit) for v in checks.values())):
@@ -158,7 +171,7 @@ def controlled(args):
         raise ValueError("Changed DSpine revision")
     info["weights"] = {"dspine": rev}
     limit = data["active_limit"]
-    methods = arms(limit)
+    methods = controls(data)
     eos = set(data["eos"])
     warm = [torch.tensor([ids], device="cuda") for ids in data["warm"]]
     if limit == 4:
@@ -167,6 +180,9 @@ def controlled(args):
         info["arithmetic"] = slot_parity.probe(engine, warm)
         info["layouts"] = slot_graph.replay(engine, warm)
         slot_graph.validate(info["layouts"])
+        if data.get("grouped"):
+            from .group_graph import check
+            info["projections"] = check(engine, drafts, warm)
     else:
         engine, drafts = prepare(net, weights)
         info["arithmetic"] = verify(engine, warm)
@@ -174,7 +190,7 @@ def controlled(args):
     for name in methods:
         _, rows, _, _ = measure(engine, drafts, name, warm_queue(warm, limit), WARM, eos, audit=True)
         checks[name] = list(map(digest, rows))
-    verify_warm(checks, limit)
+    verify_warm(checks, limit, grouped=data.get("grouped", False))
     cases = [torch.tensor([ids], device="cuda") for ids in data["inputs"]]
     torch.cuda.reset_peak_memory_stats()
     with (dest/"timing.jsonl").open("x") as stream:

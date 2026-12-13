@@ -14,7 +14,7 @@ from training.reuse.native_panel import PLUGIN, finish, schedule
 from training.reuse.pilot import append
 from training.reuse.slot_decode import POLICIES, allocation, evidence
 from training.reuse.slot_parity import GEOMETRY, LENGTHS
-from training.reuse.stream_benchmark import SLOT_ARMS, record, sequence, warm_queue
+from training.reuse.stream_benchmark import record, sequence, warm_queue
 from training.reuse.stream_score import collect, summarize, validate_timing
 
 
@@ -24,10 +24,13 @@ def parity():
             for m, sizes in GEOMETRY for i, w in enumerate(sizes) if w]
 
 
-def sample(folder, n=8, native=True):
+def sample(folder, n=8, native=True, projection=None):
     paths = dict(target="/target", dspine="/draft")
     data = dict(examples(n), paths=paths, warm=[[3], [4]], mirrored=native,
                 profile="dspine-width" if native else "width")
+    if projection is not None:
+        from training.reuse.stream_benchmark import GROUP_ARMS
+        data.update(grouped=True, controls=list(GROUP_ARMS))
     warm = warm_queue(data["warm"], 4)
     for j, (method, phase) in enumerate(schedule(data["profile"])):
         dest = folder/method
@@ -41,7 +44,9 @@ def sample(folder, n=8, native=True):
             checks = [dict(input_digest=digest(x)) for x in warm]
         else:
             info.update(weights={"dspine": "draft"}, arithmetic=parity(), layouts=passing())
-            checks = {k: list(map(digest, warm)) for k in SLOT_ARMS}
+            if projection is not None:
+                info["projections"] = projection
+            checks = {k: list(map(digest, warm)) for k in data["controls"]}
         dest.mkdir(parents=True)
         with (dest/"timing.jsonl").open("x") as stream:
             for key in sequence(data, method, phase):
@@ -52,6 +57,8 @@ def sample(folder, n=8, native=True):
                     k = int(policy == "dspine")
                     extra = dict(usage=[dict(rounds=k, proposed=k*15, accepted=0)]*n)
                 elif family == "slots":
+                    if policy in ("individual", "shared", "separate"):
+                        policy = "tree4"
                     p = POLICIES[policy]
                     starts = [[i % p.slots, i//p.slots] for i in range(n)]
                     width = [w for j in range(0, n, p.slots)

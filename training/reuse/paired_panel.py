@@ -10,7 +10,8 @@ from .native_panel import schedule
 from .paired_benchmark import PROFILES, controlled, panel
 
 
-def main(*, queue=False, slots=False):
+def main(*, queue=False, slots=False, grouped=False):
+    slots = slots or grouped
     queue = queue or slots
     if queue:
         from .stream_benchmark import controlled as benchmark, panel as freeze
@@ -30,6 +31,8 @@ def main(*, queue=False, slots=False):
     args = parser.parse_args()
     if args.action == "prepare":
         options = {"limit": 4} if slots else {}
+        if grouped:
+            options["grouped"] = True
         data = freeze(args.root, args.study, args.count, args.profile, args.mirrored, **options)
         args.out.mkdir(parents=True, exist_ok=False)
         write_json(args.out/"requests.json", data)

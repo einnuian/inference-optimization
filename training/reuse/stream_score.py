@@ -13,7 +13,7 @@ from .paired import export
 from .paired_parity import validate
 from .paired_score import contrast, evidence, totals
 from . import slot_decode, slot_graph, slot_parity
-from .stream_benchmark import NATIVE, arms, indices, panel, record, sequence, verify_warm, warm_queue
+from .stream_benchmark import NATIVE, controls, indices, panel, record, sequence, verify_warm, warm_queue
 from .stream_probe import verify
 from .summarize import checked_lines
 
@@ -27,6 +27,9 @@ def validate_timing(data, key, row):
         return
     detail = row["details"]
     if family == "slots":
+        if data.get("grouped"):
+            from .stream_benchmark import GROUP_RULES
+            policy = GROUP_RULES[policy]
         slot_decode.verify(row["ids"], detail, policy, data["cap"], data["eos"])
     else:
         verify(row["ids"], detail, data["cap"], data["eos"], policy, family == "refill")
@@ -41,7 +44,7 @@ def validate_timing(data, key, row):
 def collect(folder, data):
     profile = data["profile"]
     limit = data["active_limit"]
-    methods = arms(limit)
+    methods = controls(data)
     if (profile not in ("width", "dspine-width") or data.get("mirrored", False) != (profile == "dspine-width")
             or data["count"] not in (8, MIXED) or data["controls"] != list(methods)
             or data["admission"] != "ready"
@@ -64,7 +67,10 @@ def collect(folder, data):
         if method == "controlled":
             if info["weights"] != {"dspine": Path(data["paths"]["dspine"]).name}:
                 raise ValueError("Unexpected drafter")
-            verify_warm(checks, limit)
+            verify_warm(checks, limit, grouped=data.get("grouped", False))
+            if data.get("grouped"):
+                from .group_graph import validate as check_group
+                check_group(info["projections"])
             if limit == 4:
                 slot_parity.validate(info["arithmetic"], fixed=True)
                 slot_graph.validate(info["layouts"])
@@ -93,7 +99,7 @@ def summarize(records, data, grading):
     """One time per complete queue. Count all costs before dividing by correct answers."""
     n = data["count"]
     limit = data["active_limit"]
-    if ((grading is None) != (n == MIXED) or set(records) != set(arms(limit)) | set(engines(data["profile"]))):
+    if ((grading is None) != (n == MIXED) or set(records) != set(controls(data)) | set(engines(data["profile"]))):
         raise ValueError("Unexpected grading or missing baselines")
     keys = [(i, d) for i in (0, 1) for d in ("forward", "reverse")]
     per_method, queues, answers, comparisons = [], [], [], []
@@ -141,7 +147,7 @@ def summarize(records, data, grading):
         if limit == 4:
             refs = ["transformers/four", "slots/serial4", "slots/chain4", *NATIVE]
             if mode == "slots":
-                refs += ["slots/"+k for k in ("tree4", "one63", "two31", "two15", "four15")]
+                refs += ["slots/"+k for k in ("tree4", "separate", "individual", "one63", "two31", "two15", "four15")]
         else:
             refs = ["transformers/pairs", "refill/serial", "refill/chain", *NATIVE]
         if mode == "refill":
@@ -162,7 +168,7 @@ def summarize(records, data, grading):
 def score(args):
     data = read(args.out/"requests.json")
     if data != panel(args.root, args.study, data["count"], data["profile"], data.get("mirrored", False),
-                     limit=data["active_limit"]):
+                     limit=data["active_limit"], grouped=data.get("grouped", False)):
         raise ValueError("Changed questions, prompts or active capacity")
     records, runs = collect(args.out, data)
     grading = None
