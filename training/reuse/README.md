@@ -1455,3 +1455,52 @@ sbatch --output="$study/logs/%x-%j.log" --time=11:40:00 \
 sbatch --output="$study/logs/%x-%j.log" --time=01:45:00 \
   training/reuse/ranking_probe.sbatch dual-reference "$features" "$contexts" "$models" "$references"
 ```
+
+## Prepare one Qwen3-8B dataset for all three drafters
+
+The shared dataset lets Compact, DSpark and DSpine learn from the same replies. Each training example contains one complete answer and the full prompt that led to it. For a follow-up, the prompt includes the earlier public Qwen answers. The loss mask selects only the current answer.
+
+### Sources and counting rules
+
+The [DeepSpec split](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/scripts/data/download_and_split.py) reserves 5% of Open-PerfectBlend with seed 42. The [generator](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/scripts/data/generate_train_data.py) requests a new answer at each user turn. The split defines our reference count before we apply the project's exclusions.
+
+The [public Qwen3-8B archive](https://huggingface.co/datasets/heiheiha798/perfectblend-regen-qwen3-8b-non-thinking/tree/4aee8aeb67cf5a0e0b9088bd9b66f2636b0371da) supplies the answers. The publisher reports thinking disabled, temperature 0.6 and top-p 0.95. The exact teacher revision remains unknown. The project pins the tokenizer separately. The archive lists its license as `other`. Keep the source text, token arrays and manifests in the private cluster directory.
+
+The training split retains the project's approved groups within the reference split. The selection code protects the original validation and test families and the frozen local validation prompts. The screen checks prompts and replies against 36 benchmark files and two development panels. A match excludes every eligible reply from the same family. The final pass keeps one example per distinct tokenized prompt across all eight files. Each example allows up to 3,072 tokens for the prompt and answer combined and requires at least two answer tokens.
+
+### Build and read the dataset on Insomnia
+
+1. From the repository root, choose a fresh private directory. The jobs use the existing grouped corpus, local generation exports, benchmark cache, arithmetic panel and pinned tokenizer under the HPML training root.
+
+```bash
+umask 077
+export HPML_SHARED=$(mktemp -d "$HOME/hpml-shared.XXXXXXXX")
+script=training/reuse/shared.sbatch
+log="$HPML_SHARED/%x-%j.log"
+```
+
+2. Submit the CPU jobs in dependency order. The first two jobs verify the source files and match every user turn. The last two jobs count exclusions and prepare the training examples independently.
+
+```bash
+source_id=$(sbatch --parsable --output="$log" "$script" source)
+ref_id=$(sbatch --parsable --output="$log" --dependency=afterok:"$source_id" "$script" reference)
+sbatch --output="$log" --dependency=afterok:"$ref_id" "$script" counts
+sbatch --output="$log" --dependency=afterok:"$ref_id" "$script" prepare
+```
+
+3. After both jobs finish, check `reference/reply-counts.json` for the source exclusions. Compare `available.train` with `selection.before_reply_checks` in `train/manifest.json`. The latter count excludes any local validation groups that still appear in the grouped training file. The builder verifies the training shards before publishing the `train` directory.
+
+4. Use the same manifest and row order for every drafter. The reader verifies each file checksum and reconstructs the assistant mask. The trainer can shuffle the rows using one shared seed and compute Qwen features from the stored token IDs.
+
+```python
+import json
+import os
+from pathlib import Path
+from training.reuse.shared_rows import iter_replies
+
+folder = Path(os.environ["HPML_SHARED"]) / "train"
+manifest = json.loads((folder / "manifest.json").read_text())
+rows = iter_replies(folder, manifest)
+first = next(rows)
+print(manifest["train_replies"], sum(first["assistant_loss_mask"]))
+```
