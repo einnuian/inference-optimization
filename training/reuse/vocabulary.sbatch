@@ -20,7 +20,11 @@ out="$root/research-reuse-dec12/offline/$REUSE_COMMIT/$SLURM_JOB_ID-${SLURM_REST
 sha256sum --check --quiet release.sha256
 "$python" -B -m unittest discover -s tests -p 'test_vocabulary.py'
 module=training.reuse.vocabulary
-if [[ ${1:-} == --forecast ]]; then
+if [[ ${1:-} == --physical ]]; then
+    shift
+    PYTHONPATH=.:tests "$python" -B -m unittest test_forecast_checks test_forecast_graph test_packed_head
+    module=training.reuse.forecast_cpu
+elif [[ ${1:-} == --forecast ]]; then
     shift
     PYTHONPATH=.:tests "$python" -B -m unittest test_forecast_vocab test_forecast_replay test_narrow
     module=training.reuse.forecast_replay
