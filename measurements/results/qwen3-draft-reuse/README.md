@@ -322,6 +322,21 @@ Job 14370945 runs Qwen with a fixed order for the operations that depend on the 
 
 Fresh DSpark used 464 drafter calls and 464 verification rounds. The two checks allowed reuse in 18 of 468 rounds, so the drafter ran 450 times. Reuse therefore saved 14 calls across the same answers and required four more verifications. Fresh DSpark used 8.644 GPU-seconds per 1,000 tokens. Selective reuse used 8.654. Resampling whole prompts gives a 95% interval of 0.985 to 1.014 for the throughput ratio. We found no measurable gain.
 
+## Why the public replacement run scored 296 and 293
+
+[Jobs 14392844 and 14392845](compact-rounding-14392844-14392845.csv) used the same release, PyTorch 2.9.1, 16 CPU threads and the same two Compact checkpoints. Both used the same stored features from job 14371435. The Xeon replay reproduced every common metric of job 14385264 for both models on all 384 windows. The EPYC replay did the same for job 14372413. The comparison below uses the 256 additional windows.
+
+| CPU | Original Compact | Public replacements | Second score gap on the changed window |
+| --- | ---: | ---: | ---: |
+| Xeon Platinum 8460Y+ | 293 | 293 | −0.0625 |
+| EPYC 7643 | 293 | 296 | 0.0000 |
+
+Each total sums consecutive matches up to the first error in each window. On one window, the public replacement model matched the first token on both CPUs. The second score gap subtracts the best competing score from the score of Qwen's token. The EPYC calculation tied two candidates. The smaller token identifier belonged to Qwen's choice. Compact then predicted the next two tokens correctly. The Xeon calculation gave a higher score to the competing token. Four matches became one.
+
+After the full replay, we changed the arithmetic for this window. On the Xeon, disabling oneDNN reproduced the EPYC hashes for the public replacement model's memory, predicted states and second score vector. On the EPYC, switching to PyTorch's math attention implementation changed the second gap to −0.0625. Promoting the same BF16 weights and inputs to FP32 gave a gap near −0.08069 on both hosts. These interventions identify sensitivity to numerical implementation. The three-match advantage from public replacements depends entirely on the tie in the original comparison.
+
+The runs used revision `6c7fd76`. The [replay instructions](../../../training/reuse/README.md#reproducing-a-cpu-disagreement) specify both checkpoints and the affected window. The export gives panel totals only for the original arithmetic. Each other row describes one window.
+
 ## Where does the compact model first lose tokens?
 
 [The validation comparison](paired-14371435.csv) uses commit `cee8f2a`. The selection sample has 128 cuts from 119 conversation groups. An additional sample has one cut from each of 256 other groups. The CPU run fed every model the same prefix. Qwen supplied the greedy continuation after the cut. For the separate forced prediction score, Qwen and the drafter both saw the preceding tokens from the stored answer.
