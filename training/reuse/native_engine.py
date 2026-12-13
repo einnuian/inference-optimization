@@ -13,7 +13,9 @@ from .native_panel import PLUGIN, begin, engines, finish, make_record, validate_
 from .pilot import append
 
 
-def sgl_options(method, paths):
+def sgl_options(method, paths, *, two_slots=False):
+    if type(two_slots) is not bool:
+        raise ValueError("Select the original engine or the two-slot queue")
     if method not in ("target", "dspine"):
         raise ValueError("Unknown SGLang arm")
     cfg = dict(model_path=paths["target"], tp_size=1, dtype="bfloat16", page_size=1,
@@ -21,6 +23,8 @@ def sgl_options(method, paths):
                attention_backend="flashinfer", max_running_requests=4,
                cuda_graph_bs_decode=[1, 2, 4], skip_tokenizer_init=True,
                disable_radix_cache=True, trust_remote_code=False, log_level="warning")
+    if two_slots:
+        cfg.update(max_running_requests=2, cuda_graph_bs_decode=[1, 2])
     if method == "dspine":
         cfg.update(speculative_algorithm="DSPINE", speculative_draft_model_path=paths[method],
                    speculative_num_draft_tokens=16)
@@ -53,10 +57,10 @@ def sgl_usage(meta, length, method):
 
 
 class Sglang:
-    def __init__(self, name, paths, info):
+    def __init__(self, name, paths, info, *, two_slots=False):
         import sglang
         self.name = name
-        cfg = sgl_options(name, paths)
+        cfg = sgl_options(name, paths, two_slots=two_slots)
         info.update(packages=check_plugin(), options=deepcopy(cfg), plugin=PLUGIN,
                     kernel_sha=os.environ["HPML_KERNEL_SHA"])
         self.engine = sglang.Engine(**cfg)

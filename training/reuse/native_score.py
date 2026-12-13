@@ -12,8 +12,10 @@ from .artifacts import digest, read
 from .joint import order_for
 from .math_panel import grade, verified
 from .native_engine import sgl_options, sgl_usage, vllm_config
-from .native_panel import (CACHE_PROFILES, MIXED, PLUGIN, controlled_methods, engines, groups,
-                           make_record, requests, schedule)
+from .native_panel import (CACHE_PROFILES, DEPTH_PROFILES, FORECAST_PROFILES, MIXED, PLUGIN,
+                           RETRIEVAL_PROFILES, ROUTE_PROFILES,
+                           WIDTH_PROFILES, controlled_methods, engines, groups, make_record, question_block,
+                           requests, schedule)
 from .paired import export
 from .serving import ENGINES
 from .summarize import checked_lines
@@ -26,30 +28,57 @@ def expected_checks(profile):
     return {(k, p, i) for k, p in controls if (k, p) in SETTINGS for i in (0, 1)}
 
 
-def validate_run(data, method, info, checks):
+def validate_run(data, method, info, checks, *, two_slots=False, warm=None):
     paths = data["paths"]
     if (info["method"] != method or info["requests"] != digest(data)
             or info["target"] != Path(paths["target"]).name):
         raise ValueError("Requests or Qwen revision changed")
     if method == "controlled":
         expected = {k: Path(p).name for k, p in paths.items() if k != "target"}
-        if data["profile"] == "compact":
+        if data["profile"] in ("compact", "fold"):
             from .history_benchmark import CHECKPOINT, validate
             if data["compact"] != CHECKPOINT:
                 raise ValueError("Unexpected Compact revision")
             expected["compact"] = CHECKPOINT
-            validate(checks["history"])
+            if data["profile"] == "fold":
+                from .fold_benchmark import validate_checks
+                validate_checks(checks["folding"])
+            else:
+                validate(checks["history"])
+        if data["profile"] == "scores":
+            from .score_benchmark import hashes, validate
+            hashes(data)
+            validate(checks["scores"])
+            expected.update(data["students"])
+        if data["profile"] in RETRIEVAL_PROFILES:
+            from .retrieval_benchmark import validate_checks, validate_hashes
+            validate_hashes(data["profile"], data["students"])
+            validate_checks(data["profile"], checks["retrieval"])
+            expected.update(data["students"])
         if info["weights"] != expected:
             raise ValueError("Mismatched controlled checkpoint")
         if data["profile"] in CACHE_PROFILES:
             from .cache_cost import validate_checks
             validate_checks(checks)
+        if data["profile"] in DEPTH_PROFILES:
+            from .depth_benchmark import validate_checks
+            validate_checks(checks)
+        if data["profile"] in WIDTH_PROFILES:
+            from .width_benchmark import validate_checks
+            validate_checks(checks)
+        if data["profile"] in FORECAST_PROFILES:
+            from .forecast_benchmark import validate_checks
+            validate_checks(checks)
+        if data["profile"] in ROUTE_PROFILES:
+            from .route_benchmark import validate_checks
+            validate_checks(checks)
         outputs = checks["outputs"]
         if set(outputs) != {"/".join(m) for m in controlled_methods(data["profile"])}:
             raise ValueError("Incomplete warmup")
         for name, hashes in outputs.items():
-            if len(hashes) != 2 or (name not in ("target/hf", "transformers/generate", "deepspec/dspark", "compact/native")
-                                    and hashes != outputs["target/serial"]):
+            independent = name in ("target/hf", "transformers/generate", "deepspec/dspark")
+            independent |= name.startswith("compact") and name.endswith("/native")
+            if len(hashes) != 2 or (not independent and hashes != outputs["target/serial"]):
                 raise ValueError("Controlled token check failed")
         if len(checks["routes"]) != 8 or not checks["attention32"] or len(checks["widths"]) != 2:
             raise ValueError("Missing order or attention checks")
@@ -69,7 +98,7 @@ def validate_run(data, method, info, checks):
         return
     family, variant = method.split("/")
     if family == "sglang":
-        if (info["options"] != sgl_options(variant, paths) or info["plugin"] != PLUGIN
+        if (info["options"] != sgl_options(variant, paths, two_slots=two_slots) or info["plugin"] != PLUGIN
                 or not re.fullmatch("[a-f0-9]{64}", info["kernel_sha"])):
             raise ValueError("Unexpected DSpine configuration")
     elif family == "vllm":
@@ -80,7 +109,8 @@ def validate_run(data, method, info, checks):
             raise ValueError("Missing evidence of the longer draft")
     else:
         raise ValueError("Unknown native engine")
-    if [x["input_digest"] for x in checks] != list(map(digest, data["warm"])):
+    expected_prompts = data["warm"] if warm is None else warm
+    if [x["input_digest"] for x in checks] != list(map(digest, expected_prompts)):
         raise ValueError("Mismatched warmup inputs")
 
 
@@ -202,6 +232,27 @@ def collect(folder, data):
     if data["profile"] in CACHE_PROFILES:
         from .cache_cost import validate_records
         validate_records(records, data["count"])
+    if data["profile"] in DEPTH_PROFILES:
+        from .depth_benchmark import validate_records
+        validate_records(records, data["count"])
+    if data["profile"] in WIDTH_PROFILES:
+        from .width_benchmark import validate_records
+        validate_records(records, data["count"])
+    if data["profile"] in FORECAST_PROFILES:
+        from .forecast_benchmark import validate_records
+        validate_records(records, data["count"])
+    if data["profile"] in ROUTE_PROFILES:
+        from .route_benchmark import validate_records
+        validate_records(records, data["count"])
+    if data["profile"] == "scores":
+        from .score_benchmark import validate_records
+        validate_records(records, data["count"])
+    if data["profile"] == "fold":
+        from .fold_benchmark import validate_records
+        validate_records(records, data["count"])
+    if data["profile"] in RETRIEVAL_PROFILES:
+        from .retrieval_benchmark import validate_records
+        validate_records(records, data["profile"], data["count"])
     return records, identities
 
 
@@ -247,7 +298,7 @@ def summary(records, data, grading):
 def reference(name):
     if name.startswith(("target-cache/", "dspine-cache/")):
         return "target-cache/serial"
-    if name == "compact/native":
+    if name.startswith("compact") and name.endswith("/native"):
         return "target/hf"
     if name.startswith("sglang/"):
         return "sglang/target"
@@ -323,7 +374,9 @@ def score(args):
     if scored:
         tok = AutoTokenizer.from_pretrained(data["paths"]["target"], local_files_only=True,
                                             trust_remote_code=False)
-        items = verified(args.root, tok, args.study)
+        items = question_block(verified(args.root, tok, args.study), data["count"])
+        if data["labels"] != [str(item.index) for item in items] or data["inputs"] != [x.ids for x in items]:
+            raise ValueError("Grading questions differ from timed questions")
         def grading(i, ids):
             return grade(tok, ids, data["eos"], items[i].gold)
     else:

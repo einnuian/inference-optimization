@@ -126,7 +126,7 @@ class TestHF(unittest.TestCase):
 class TestRoutes(unittest.TestCase):
     @torch.inference_mode()
     def test_siblings_and_compaction(self):
-        for width in (8, 16, 32):
+        for width in (8, 16, 32, 48, 64):
             self.check_tree(width)
 
     def check_tree(self, width):
@@ -134,13 +134,13 @@ class TestRoutes(unittest.TestCase):
         from training.reuse.fork import pack
         torch.manual_seed(1)
         net = TinyQwen().eval()
-        routed = TreeQwen(net, capacity=40, fixed=False)
-        reference = StaticQwen(net, capacity=40, fixed=False)
+        routed = TreeQwen(net, capacity=width+4, fixed=False)
+        reference = StaticQwen(net, capacity=width+4, fixed=False)
         cur = Cursor()
         prompt = torch.tensor([[4, 7, 2, 5]])
         routed.step(prompt, torch.arange(4))
         cur.size = 4
-        scores = torch.randn(1, 6, 4, 4)
+        scores = torch.randn(1, 8 if width > 32 else 6, 4, 4)
         tree = pack(scores, width-1, alternatives=2)
         ids = torch.randint(0, 40, (1, width))
         y = routed.verify_tree(ids, tree, cur)
@@ -163,6 +163,22 @@ class TestRoutes(unittest.TestCase):
         gold = reference.step(tokens, torch.arange(tokens.size(1)))
         pred = routed.step(new, torch.arange(cur.size, cur.size+3))
         torch.testing.assert_close(pred.logits, gold.logits[:, -3:], rtol=2e-5, atol=1e-5)
+
+    def test_wide_graphs_have_separate_buffers_and_respect_the_bank_end(self):
+        from training.reuse.tree import TreeQwen
+        from training.reuse.order_check import sample_paths
+        model = TreeQwen(TinyQwen().eval(), capacity=70, fixed=False)
+        for width in (7, 15, 31, 47, 63):
+            self.assertIsNone(model.routed_graph(width))
+            model.routed_graphs[width] = object()
+        self.assertEqual(len({model.routed_graph(n) for n in model.routed_graphs}), 5)
+        cache = Cursor()
+        for start, n in ((7, 64), (1, 65)):
+            cache.size = start
+            allowed, position, _ = sample_paths(start, n, "cpu")
+            tree = NS(depth=(position[1:]-start)[None], visible=allowed[None, 1:, 1:])
+            with self.assertRaisesRegex(ValueError, "geometry"):
+                model.verify_tree(torch.zeros(1, n, dtype=torch.long), tree, cache)
 
     def test_follow_and_replay(self):
         from training.reuse.tree import follow, audit_tree

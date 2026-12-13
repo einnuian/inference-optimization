@@ -15,22 +15,52 @@ umask 077
 root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
 base=$(dirname "$root")
 study="$root/research-reuse-dec12"
+program=native_panel
+if [[ ${1:-} == --isolated ]]; then
+    program=score_isolated
+    shift
+elif [[ ${1:-} == --pairs ]]; then
+    program=paired_panel
+    shift
+elif [[ ${1:-} == --queue ]]; then
+    program=stream_panel
+    shift
+elif [[ ${1:-} == --grouped ]]; then
+    program=group_panel
+    shift
+elif [[ ${1:-} == --slots ]]; then
+    program=slot_panel
+    shift
+fi
 mode=()
 if [[ ${1:-} == --mirrored ]]; then
     mode=(--mirrored)
     shift
 fi
-profile=${1:?Pass dspine, dspark, serving, joint, compact, cache or dspine-cache}
-count=${2:?Pass 30 for mixed or 4, 8, 16 or 32 for scored}
+profile=${1:?Pass a controlled or native comparison profile}
+count=${2:?Pass 30 for mixed, 24 for the follow-up, or 4, 8, 16 or 32 for scored prefixes}
 panel=${3:?Pass the frozen GSM8K directory}
 kernel=${4:-}
 case "$profile" in
-    dspine|dspine-cache|joint) test -f "$kernel/sha256" ;;
+    dspine|dspine-cache|dspine-depth|dspine-adaptive|dspine-width|dspine-forecast|joint) test -f "$kernel/sha256" ;;
     dspark|serving) test -z "$kernel" ;;
-    compact|cache) test -z "$kernel" && test "${#mode[@]}" = 0 ;;
+    compact|fold|scores|retrieval-256|retrieval-2304|retrieval-width-4[234]|cache|depth|adaptive|width|forecast) test -z "$kernel" && test "${#mode[@]}" = 0 ;;
     *) exit 2 ;;
 esac
-case "$count" in 4|8|16|30|32) ;; *) exit 2 ;; esac
+case "$count" in 4|8|16|24|30|32) ;; *) exit 2 ;; esac
+if [[ $program == score_isolated ]]; then
+    test "$profile:${#mode[@]}:$count" = scores:0:8
+elif [[ $program == paired_panel ]]; then
+    case "$profile:${#mode[@]}:$count" in
+        width:0:8|width:0:24|dspine-width:1:8|dspine-width:1:24) ;;
+        *) exit 2 ;;
+    esac
+elif [[ $program == stream_panel || $program == slot_panel || $program == group_panel ]]; then
+    case "$profile:${#mode[@]}:$count" in
+        width:0:8|width:0:30|dspine-width:1:8|dspine-width:1:30) ;;
+        *) exit 2 ;;
+    esac
+fi
 test "$#" -le 4
 test -s "$panel/panel.json"
 case "$(nvidia-smi --query-gpu=name --format=csv,noheader | sort -u)" in
@@ -59,13 +89,52 @@ PYTHONPATH=.:tests "$dev" -B -m unittest test_native_panel test_native_score tes
 if [[ $profile == cache || $profile == dspine-cache ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_cache_cost test_verify_requests
 fi
-if [[ $profile == compact ]]; then
+if [[ $profile == depth || $profile == dspine-depth ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_long_spine test_depth_benchmark
+fi
+if [[ $profile == width || $profile == dspine-width ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_width_benchmark test_long_spine test_ordered
+fi
+if [[ $profile == forecast || $profile == dspine-forecast ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_forecast_benchmark test_forecast_checks test_forecast_graph test_packed_head
+fi
+if [[ $profile == adaptive || $profile == dspine-adaptive ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_adaptive_depth test_route_benchmark test_long_spine
+fi
+if [[ $profile == fold ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_folded test_fold_probe test_fold_benchmark
+fi
+if [[ $profile == scores ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_score_graph test_score_readout test_score_benchmark
+fi
+if [[ $profile == retrieval-* ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_retrieval_benchmark test_continuation
+fi
+if [[ $profile == compact || $profile == retrieval-* ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_history_benchmark test_history_graph test_compact_probe test_copy_tree
     PYTHONPATH=.:tests "$dev" -B -c 'from test_history_graph import parity; print("GPU COPY CHECKS", parity("cuda"))'
 fi
 args=(--gpu "$gpu" --root "$root" --study "$panel" --out "$out")
-cmd=(-B -u -m training.reuse.native_panel)
-"$dev" "${cmd[@]}" prepare "${args[@]}" --count "$count" --profile "$profile" "${mode[@]}"
+if [[ $program == score_isolated ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_score_deploy test_score_deploy_report test_score_isolated test_score_cost
+    exec "$dev" -B -u -m training.reuse.score_isolated "${args[@]}"
+elif [[ $program == paired_panel ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_paired_benchmark test_paired_native test_paired_score \
+        test_paired_qwen test_paired_decode test_paired_probe test_paired_panel test_paired_parity test_paired_latency test_paired_export
+elif [[ $program == stream_panel ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_stream_decode test_stream_probe test_stream_benchmark \
+        test_stream_score test_paired_panel test_paired_qwen test_paired_parity test_paired_native
+elif [[ $program == slot_panel || $program == group_panel ]]; then
+    if [[ $program == group_panel ]]; then
+        PYTHONPATH=.:tests "$dev" -B -m unittest test_draft_group test_draft_replay test_group_parity test_group_panel
+    fi
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_slot_benchmark test_slot_score test_slot_graph \
+        test_slot_parity test_slot_decode test_paired_panel test_paired_qwen test_paired_native
+fi
+cmd=(-B -u -m "training.reuse.$program")
+prepare=("${args[@]}" --count "$count" --profile "$profile")
+if (( ${#mode[@]} )); then prepare+=(--mirrored); fi
+"$dev" "${cmd[@]}" prepare "${prepare[@]}"
 
 function prepare_sglang() {
     module load apptainer/1.4.5
@@ -115,9 +184,9 @@ function run_native_method() {
 
 case "$profile" in
     serving) methods=(vllm/target vllm/dspark vllm/dspark-open-11 vllm/dflash-author) ;;
-    compact|cache) methods=(controlled) ;;
+    compact|fold|scores|retrieval-256|retrieval-2304|retrieval-width-4[234]|cache|depth|adaptive|width|forecast) methods=(controlled) ;;
     dspark) methods=(vllm/target vllm/dspark controlled vllm/dspark-open-11) ;;
-    dspine|dspine-cache) prepare_sglang; methods=(sglang/target controlled sglang/dspine) ;;
+    dspine|dspine-cache|dspine-depth|dspine-adaptive|dspine-width|dspine-forecast) prepare_sglang; methods=(sglang/target controlled sglang/dspine) ;;
     joint) prepare_sglang; methods=(vllm/target sglang/target vllm/dspark controlled
                                    sglang/dspine vllm/dspark-open-11 vllm/dflash-author) ;;
 esac

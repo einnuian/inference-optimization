@@ -16,6 +16,23 @@ except ImportError:
 
 
 class NativePanelTests(unittest.TestCase):
+    def test_followup_keeps_original_indices_and_grades(self):
+        from training.reuse.math_panel import Item
+        from training.reuse.native_panel import question_block
+        items = [Item(i, [i+1], str(i+10)) for i in range(32)]
+        pilot = question_block(items, 8)
+        other = question_block(items, 24)
+        self.assertEqual(pilot+other, items)
+        self.assertEqual([x.gold for x in other], list(map(str, range(18, 42))))
+        self.assertEqual([x.ids for x in other], [[j] for j in range(9, 33)])
+        for n in (4, 8, 16, 32):
+            self.assertEqual(question_block(items, n), items[:n])
+        for invalid in (items[:24], items[8:]+items[:8], items[:31]+[items[0]]):
+            with self.assertRaises(ValueError):
+                question_block(invalid, 24)
+        with self.assertRaises(ValueError):
+            question_block(items, 20)
+
     def test_baselines(self):
         for profile in PROFILES:
             official = engines(profile)
@@ -26,6 +43,13 @@ class NativePanelTests(unittest.TestCase):
                 self.assertTrue({"vllm/target", "vllm/dspark", "vllm/dspark-open-11"} <= set(official))
                 continue
             self.assertIn(("target", "serial"), controlled)
+            if profile in ("depth", "dspine-depth"):
+                expected = [] if profile == "depth" else ["sglang/target", "sglang/dspine"]
+                self.assertEqual(official, expected)
+                self.assertEqual(len(controlled), 12)
+                self.assertIn(("dspine", "graph-15"), controlled)
+                self.assertIn(("dspine", "graph-tree-best31-flex-shared"), controlled)
+                continue
             if profile in ("cache", "dspine-cache"):
                 expected = [] if profile == "cache" else ["sglang/target", "sglang/dspine"]
                 self.assertEqual(official, expected)
@@ -37,7 +61,34 @@ class NativePanelTests(unittest.TestCase):
                 self.assertEqual(len(controlled), 8)
                 continue
             self.assertIn(("transformers", "generate"), controlled)
-            if profile == "compact":
+            if profile in ("width", "dspine-width"):
+                from training.reuse.width_benchmark import ARMS
+                expected = [] if profile == "width" else ["sglang/target", "sglang/dspine"]
+                self.assertEqual(official, expected)
+                self.assertEqual(len(controlled), 11)
+                for label in ARMS:
+                    self.assertIn(("dspine", label), controlled)
+                continue
+            if profile in ("forecast", "dspine-forecast"):
+                from training.reuse.forecast_benchmark import FIXED, POLICIES
+                expected = [] if profile == "forecast" else ["sglang/target", "sglang/dspine"]
+                self.assertEqual(official, expected)
+                self.assertEqual(len(controlled), 17)
+                for label in (*FIXED, *POLICIES):
+                    self.assertIn(("dspine", label), controlled)
+                self.assertIn(("dspine", "graph-15"), controlled)
+                self.assertIn(("dspine", "graph-tree-best31-d23-flex-shared"), controlled)
+                continue
+            if profile in ("adaptive", "dspine-adaptive"):
+                from training.reuse.adaptive_depth import POLICY, SHORT, LONG
+                from training.reuse.route_benchmark import DEEP
+                expected = [] if profile == "adaptive" else ["sglang/target", "sglang/dspine"]
+                self.assertEqual(official, expected)
+                self.assertEqual(len(controlled), 8)
+                for label in (POLICY, SHORT, LONG, DEEP, "graph-15"):
+                    self.assertIn(("dspine", label), controlled)
+                continue
+            if profile in ("compact", "fold", "scores") or profile.startswith("retrieval-"):
                 self.assertEqual(official, [])
                 self.assertIn(("compact", "native"), controlled)
                 self.assertIn(("compact", "fresh"), controlled)

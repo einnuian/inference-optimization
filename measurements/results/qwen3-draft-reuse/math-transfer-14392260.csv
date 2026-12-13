@@ -1,0 +1,9 @@
+case,output_tokens,stopped,compact-original,compact-suffix,compact-branch,compact-frontier,dspark-original,dspark-suffix,dspark-branch,dspark-frontier,dspine-original,dspine-suffix,dspine-branch,dspine-frontier,dspine-long-d15-t1,dspine-long-d15-t2,dspine-long-d23-t1,dspine-long-d23-t2,dspine-long-d31-t1,dspine-long-d31-t2
+1,195,1,44,42,42,44,18,18,18,18,14,14,14,14,14,13,10,10,9,9
+2,181,1,43,44,43,43,19,19,19,19,15,15,15,15,15,15,13,13,14,12
+3,231,1,67,59,60,67,22,22,22,22,16,16,16,16,16,17,14,16,14,15
+4,250,1,75,70,69,75,26,26,26,26,19,19,19,19,19,21,17,17,17,18
+5,296,1,66,65,65,66,31,31,31,31,21,23,23,21,21,21,18,19,18,19
+6,177,1,44,42,42,44,19,19,18,19,14,14,14,14,14,14,11,13,11,12
+7,239,1,62,58,58,63,25,25,25,25,20,20,20,20,20,19,15,15,15,15
+8,342,1,95,90,89,95,35,35,35,34,27,27,27,28,27,29,22,24,23,23

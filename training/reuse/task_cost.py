@@ -13,7 +13,7 @@ from .serving import plan
 
 def resamples(n, batch, trials=10000, seed=20261212):
     """Keep both repeats together. Each consecutive group of four spans the quartiles."""
-    if n not in (4,8,16,32) or batch not in (1,4) or trials < 100:
+    if n not in (4,8,16,24,32) or batch not in (1,4) or trials < 100:
         raise ValueError("Expected the registered development panel and batch size")
     if n == 4:
         # A single batch or one observation per length stratum gives no variation.

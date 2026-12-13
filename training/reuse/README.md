@@ -261,6 +261,62 @@ Add `--trace-ranks` to a compact validation replay with `--replay "$panel"`. Aft
 
 Run `python3 -m training.reuse.on_path "$panel" --replay "$paired_replay"` to compare two hypothetical trees with fourteen nodes each. One tree follows both leading choices at the root for seven positions. The other places a single second choice at each of the seven positions along the main path. The summary also counts how far the model would advance with the opening token supplied or its first mistake corrected. A supplied token contributes to the total. The analysis leaves the checkpoint selection and the GPU timings unchanged.
 
+### Measuring projection rounding in Compact
+
+NarrowSpec, Section 2.3, precomputes the product of two output matrices. Compact also uses a learned RMS normalization and predecessor scores. We compute `W diag(gamma) P` once in FP32, then store the result in BF16. For each slot `x`, divide the base scores by `sqrt(mean((P x)^2) + epsilon)` before adding the transition scores. The output matrix now has 1,024 inputs per token. Qwen keeps its original 4,096 inputs and full vocabulary.
+
+1. Set `panel` to the saved features from job 14371435 and `original` to the paired replay from job 14392844.
+2. From the release directory, submit the CPU check.
+
+```bash
+sbatch training/reuse/ranking_probe.sbatch fold "$panel" "$original"
+```
+
+3. In `paired.csv`, compare consecutive matches for the two chains and the two 31-candidate trees. The program first verifies every unmodified chain against the recorded checkpoint. It uses all 256 additional groups. The `keep` columns protect the seven greedy choices and then fill the remaining positions in score order. Each displaced path takes one position in the original tree.
+
+The matrix product preserves the formula in real arithmetic. In BF16 the operations round at different points. The recorded differences in scores and paths measure this effect. Check live request time separately.
+
+### Timing the folded projection
+
+1. Set `panel` to the frozen arithmetic study. From the release directory, run the CPU check with the original Qwen and Compact weights.
+
+```bash
+sbatch training/reuse/check_native.sbatch "$panel" fold
+```
+
+2. After the CPU check, compare the original Compact chain with the two captured chains and the two 31-candidate trees. Each GPU allocation also runs ordinary generation and our original drafter through Transformers. Use the same verified release for each command.
+
+```bash
+sbatch training/reuse/native.sbatch fold 8 "$panel"
+sbatch training/reuse/native.sbatch fold 30 "$panel"
+```
+
+3. For the complete arithmetic answers, report GPU time per correct attempt, counting the time spent on all attempts. Report per-token cost and exact agreement with ordinary Qwen separately. Pair the original and folded chains at the same capture setting. Compare both trees at the same width. Keep the native comparison and controlled comparison distinct.
+
+Each warmup checks both captured proposals against their corresponding eager implementation. Each controlled arm must produce repeatable verification paths and the same controlled answer as serial Qwen. The folding test stores the additional matrix size in bytes and the time to assemble it once in `controlled/checks.json`. A separate test compares both output paths on the same seven vectors with alternating order. Each of eight paired measurements averages 16 graph replays. For a workload with multiple requests, add the one-time preparation cost once to the total folded request time.
+
+### Reproducing a CPU disagreement
+
+Two replays of the same public replacement weights disagree on one additional validation window. Keep the two checkpoints, saved Qwen vectors, software revision and thread count fixed. Request only CPUs on each node type. The A6000 constraint identifies hosts with the earlier CPU configuration.
+
+1. Set `study` to the experiment directory and use the frozen panel from job 14371435. From the checked release directory, run these commands.
+
+```bash
+panel="$study/offline/cee8f2a1f9714c5394acd5f6bdaae3e4c9041f2c/14371435-0"
+original="$study/training/adcd65113cab0e5d2965c3a8cb53231b0b829254/A6000-prefix-2304/last.pt"
+public="$study/training/c4b6dda84a312ff12b0161345ed35226227fe735/A6000-matched-extra/last.pt"
+window=e54bff1fd61c1167d3489aceebf177d9f661747a71f6c81625b5d245bf05a514
+for host in mem512 A6000; do
+    sbatch --constraint="$host" --cpus-per-task=16 training/reuse/diagnostic.sbatch \
+        --replay "$panel" --trace-window "$window" --compact "$original" "$public"
+done
+```
+
+2. Check the model digests and panel digest in each `complete.json`. Compare the per-window results in `predictions.jsonl` for each model and both validation groups.
+3. In `rounding.json`, compare the CPU models and the second proposal on the recorded window. A positive gap means Qwen's token has the highest score. At zero the smallest token ID wins the tie. A negative gap favors a competitor.
+
+The diagnostic runs after scoring. It first reproduces the recorded prefix. It then forces the math attention backend, disables oneDNN or promotes the same BF16 values to FP32 in three independent passes. The trace keeps the unmodified greedy labels in every pass. A shared outcome under a given setting can narrow the cause. These single-window interventions leave the full replay totals unchanged.
+
 ## How much weight should alternative paths receive?
 
 We compare the unmodified tree search with two versions that divide the transition scores by 1.5 or 2 before normalization. The divisor changes how many nodes the search assigns to competing paths. Each row keeps the same leading token. Qwen verifies the resulting tree with its ordinary greedy rule.
@@ -324,6 +380,116 @@ For example, if the anchor is 40, a key at 35 can point to states 36 through 39 
 3. At update 256, compare both `fixed-0256.pt` files with the original 64-start prefix model. Verify that all three runs use the same 2,048 turns, 129,260 starts, 897,637 labels and 3,235,040 input tokens. Count consecutive matches on the same 128 validation windows and replay the comparison on the additional groups.
 
 The comparison between both retrieval models isolates the shift in key position. Comparing each with the original Compact also includes the cost of the extra parameters. A deployment comparison requires timing the retrieval, drafting and Qwen verification together on the same GPU.
+
+### Control for the number of trainable parameters
+
+The `adapter` control uses exactly the same 68,517,888 parameters and initial tensors as `same-row`. Both variants add a gated vector to the prediction. The adapter computes this vector from the current query. The original two mixer layers still process the same compressed history. The extra adapter path has no separate access to Qwen's earlier hidden states.
+
+For a query $x$, let $Q$ and $K$ denote the two $128\times1024$ matrices. The control computes $K^T\operatorname{SiLU}(Qx)$, projects this vector with Compact's output projection and normalizes its root mean square. A learned scalar gate controls the contribution of the update. The gate starts at zero in both variants. Both drafter variants have the same capacity by parameter count. Their arithmetic and memory traffic differ.
+
+1. Train the control with `sbatch training/reuse/early.sbatch prefix 64 "$panel" matched adapter`. Check that the run processes 897,637 labels and 129,260 starts at update 256.
+2. Replay its fixed weights alongside the original Compact and the two retrieval runs on the same additional conversation groups. Use `--continuation adapter` in `overlap.sbatch` for the corresponding 2,304-update GPU comparison.
+3. Compare the number of leading proposals that match greedy Qwen. Measure end-to-end time on a common GPU before comparing inference efficiency.
+4. To repeat the capacity comparison, use `same-row-seed-43`, `adapter-seed-43`, `same-row-seed-44` and `adapter-seed-44` as the final argument to `early.sbatch` with 64 starts. These runs vary only the initial weights within each model. The data seed stays at 42.
+5. Check that `initial_sha256` matches between retrieval and adapter within each pair and differs across seeds. Replay each `fixed-0256.pt` together with the original Compact at the corresponding seed. Keep the 256 additional groups paired across all models. Report the difference in mean consecutive matches for each seed. Repeated observations of one group across seeds count as one group when resampling.
+
+### Combine denser supervision with a trained history read
+
+Our original Compact gains matches when we raise the limit on sampled positions. The history read gains matches at the lower limit. The next experiment tests whether the two changes help each other. We fix the data order and initial weights at seed 42. We use the same 2,048 replies and train for 256 updates.
+
+1. Set `panel` to the feature directory from job 14371435.
+2. From the verified source directory, train both models on CPUs.
+
+```bash
+for rule in same-row adapter
+do
+    sbatch --time=11:55:00 --output="$study/logs/%x-%j.log" \
+      training/reuse/early.sbatch prefix 512 "$panel" matched "$rule"
+done
+```
+
+3. Verify 3,235,040 input tokens, 850,568 prediction starts and 5,923,351 labels in each training record. Check the hash of each fixed checkpoint against `trained.json`.
+4. Replay both models with their 64-start versions and both original Compact controls. Use the same 256 additional groups and the fixed weights at update 256 for all six models.
+
+The primary outcome is consecutive matches with 31 candidates. Compare the history read with the adapter at 512 starts. Subtract the corresponding difference at 64 starts, keeping all measurements of each group together. A positive result means that additional supervision increases the relative benefit of the history read. Report the single-path outcome and both comparisons with original Compact as well. Each interval conditions on the six fixed checkpoints. Complete GPU timings measure the cost of the added operations separately.
+
+### Check whether training gains transfer from a chain to a tree
+
+For a fixed search rule, we measure the additional matches from a change to training. We then measure the same gain on the original single path. Subtracting the chain gain from the tree gain describes how much the search changes the advantage of the trained model. For example, gaining ten matches on a chain and two in a tree gives a difference of −8 across the same windows.
+
+1. Set `panel` to the original feature directory from job 14371435. Set `replay` to the diagnostic output from the corresponding fixed-update experiment.
+2. Set `study_name` to `gates`, `coverage` or `history`. Put all checkpoint paths used by that diagnostic in the Bash array `weights`. The gates experiment uses original Compact, the token gate and the context gate at seed 42. The coverage experiment uses both sampling caps at each of seeds 42, 43 and 44. The history experiment uses the original, the adapter and same-position retrieval at those three seeds.
+3. From the verified source directory, repeat the comparison on a CPU with the same arithmetic as the diagnostic.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --compare \
+    --panel "$study_name" --features "$panel" --replay "$replay" --compact "${weights[@]}"
+```
+
+4. In `windows.csv`, check that each of the 256 additional groups contributes one row per model. The same ordinal across models refers to the same history. The code checks each checkpoint digest, the feature receipt, all original chain match lengths and all match lengths with the preceding-token correction disabled.
+5. In `comparisons.csv`, read `difference` as the candidate mean minus the reference mean. The primary history comparison uses `same-row` against `adapter` at `tree31`. Additional comparisons report the original chain, 15 candidates and the change in each model's advantage between policies.
+
+The two trees use the original scores and 16 shortlisted tokens per position. The smaller tree contains the first 15 paths of the larger one. The reference continuation enters only when scoring the proposed paths. The 95% intervals use 10,000 paired draws with seed 20261213. Each draw keeps all methods, widths and initializations for a group together. The mean over seeds describes these fitted models. The intervals describe variation across the development conversations.
+
+### Compare the six combinations on one CPU node
+
+A close tie in the draft scores can change a greedy prediction across processors. The combined command runs the chain and tree measurements on the same machine with the same number of threads.
+
+1. Set `weights` to a Bash array containing the six fixed checkpoints from the density comparison. Include original Compact, the adapter and same-position retrieval at each sampling cap. Use seed 42 throughout.
+2. After all six training runs finish, submit the replay from the verified source directory.
+
+```bash
+sbatch --constraint=mem512 --output="$study/logs/%x-%j.log" \
+    training/reuse/diagnostic.sbatch --with-trees density "$panel" --compact "${weights[@]}"
+```
+
+3. Check the prediction records in the output folder and both CSV files in its `tree` subdirectory. The code verifies every chain match before calculating the paired differences.
+4. For the primary comparison in `tree/comparisons.csv`, select `method=same-row-512`, `reference=adapter-512` and `metric=tree31`. For the change in this advantage, use `method=same-row-gain` and `reference=adapter-gain`. Each gain subtracts matches under the lower cap from matches under the higher cap on the same window.
+
+### Measure what the trained retrieval path contributes
+
+1. Set `panel` to the original features from 14371435 and `replay` to the five-model comparison from 14390027. Put all five fixed checkpoints in the Bash array `models`.
+2. From the staged source, run the following command.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --retrieval \
+    --features "$panel" --replay "$replay" --compact "${models[@]}"
+```
+
+3. Check the hashes in `study.json` and inspect `summary.csv`. The probe requires exact reproduction of the original number of consecutive matches in all 256 windows, both with and without the correction for the preceding token. Each window comes from a different conversation group.
+4. Compare each trained model with the original Compact at update 256. For each retrieval model, compare the learned read with zero contribution, a uniform mean of the eligible states and the latest eligible state. Each substitution keeps the weights fixed. Slots without an eligible state always receive zero.
+5. Interpret the paired differences separately for the chain and the two tree widths. The probe resamples whole groups 10,000 times with seed 20261213. The results measure dependence on the learned read at inference. The adapter training experiment measures what happens when we use the extra parameters for another computation from the beginning.
+
+### Test whether a history weight can identify a useful token
+
+1. Use the features and replay from the preceding retrieval comparison. Set `same_row` to the same-position checkpoint at update 256. Run the following command in the release directory.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --literal \
+    --features "$panel" --replay "$replay" --compact "$same_row"
+```
+
+2. In `literal.csv`, check the five rows for each window. Each proposal keeps the learned state update. The four new methods add votes to the vocabulary scores before the correction for the preceding token. At a history position, `current` selects the token there and `next` selects its confirmed successor. The latest successor can be the current input token. The draft never sees a future label. The `mass` column measures the vote for the first target token. The `unique_best` column marks a unique lead for that token in the vote alone.
+3. From the repository root, reproduce the paired comparison for job 14393674. The command checks the exact published records. Compare its output with `compact-votes-14393674-changes.csv` in the same folder.
+
+```bash
+python3 -m training.reuse.literal_summary measurements/results/qwen3-draft-reuse/compact-votes-14393674.csv
+```
+
+### Compare trained Compact variants during live decoding
+
+The primary comparison holds the 31-candidate tree fixed and changes the model that supplies its scores. At update 256 we compare the original model, learned retrieval and the original model trained with 512 starts. At update 2,304 we compare the original model, retrieval and the adapter with the same number of parameters as retrieval. The first comparison uses the exact checkpoints from 14390027. The later comparison checks the original weights against 14372475 and reads both new fixed checkpoints from the training runs at revision `9dc735c`.
+
+1. Stage the source and use the same `panel` directory as in the other native comparisons. For the later run, wait until both 2,304-update training runs have written `trained.json`.
+2. Run the early and late comparisons with one GPU per allocation. Use a count of `30` for the mixed prompts or `8` for complete answers on the initial arithmetic questions.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch retrieval-256 8 "$panel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch retrieval-2304 8 "$panel"
+```
+
+3. For each model, compare its original chain with ordinary Qwen under the Hugging Face model. Compare its eager chain, captured chain and three trees against serial Qwen in the shared verifier. Each allocation also times ordinary Transformers generation. Include all requests in total GPU time and count only complete correct answers in the denominator for time per correct answer.
+4. At fixed weights, compare ranked paths with copying after the current suffix and with copying after a proposed branch. At fixed search, compare training choices. Every controlled run must reproduce the serial tokens. The scorer checks path agreement across repeats and across the two controlled chain implementations. The original Hugging Face chain has a separate comparison with undrafted Qwen.
 
 ## Condition the predecessor correction on the current context
 
@@ -450,6 +616,47 @@ done
 
 The additional windows already guided experiments. Their intervals describe variation across these groups with the three fitted pairs fixed. Six models trained on the same replies give three paired estimates of sensitivity to starting weights.
 
+## Test extra training positions with a smaller output vocabulary
+
+Each Compact student starts from the same random weights. Each sees the same 2,048 replies on one CPU node. A single frozen Qwen pass supplies the three students with identical features and labels. The original loss uses up to 64 starts per reply and scores all 151,936 tokens. The other two students retain that loss and add a second objective.
+
+| Student | Additional starts | Output IDs in the additional objective |
+| --- | --- | --- |
+| Original | None | None |
+| Repeat | Cycle through complete windows from the first 64 draws | Shared set for this reply |
+| New | Use complete windows from draws 65 through 512 | Shared set for this reply |
+
+The extra windows each have seven labels. Both students receive the same number of extra windows. We collect Qwen's two highest scoring tokens at each distinct position across both sets of extra windows. We take the union and sort by token ID. Both students use that vocabulary, including candidates from the new positions. The comparison asks whether assigning the labels at new starts helps more than revisiting the earlier starts with the same candidate set. Both students can encounter a target token in multiple windows.
+
+We normalize the teacher and student probabilities over the shared set. At every extra slot, we weight the forward Kullback–Leibler divergence by 0.75. Cross-entropy for Qwen's best token and cosine distance to the target state each receive a weight of 0.25. We average the slots equally. The primary loss keeps its original prefix weights. The weight of the extra loss is the ratio of extra starts to primary starts, capped at one. We divide the sum of the primary loss and the weighted extra loss by one plus that weight. Generation uses the original full vocabulary.
+
+1. In a verified source release for commit `88be95e740b772df62157fe19be1669f88c123cb`, set `study` to the experiment directory. Submit the training job from that release.
+
+```bash
+cd "$study/source/88be95e740b772df62157fe19be1669f88c123cb"
+unset REUSE_COMMIT
+panel="$study/offline/cee8f2a1f9714c5394acd5f6bdaae3e4c9041f2c/14371435-0"
+train_id=$(sbatch --parsable training/reuse/shortlist.sbatch "$panel")
+```
+
+2. In the same shell, change to a verified evaluation release that includes `775ae0f3`. Submit the chain and tree comparisons together. The evaluation checks the training release, sampling record, checkpoint hashes and shared initialization.
+
+```bash
+cd "$study/source/775ae0f334f4ff49a60972b0a77a052cb73eda4c"
+joint="$study/pilot/88be95e740b772df62157fe19be1669f88c123cb/shortlist"
+sbatch --constraint=mem512 --time=01:25:00 --dependency="afterok:$train_id" \
+    --kill-on-invalid-dep=yes training/reuse/diagnostic.sbatch --with-trees shortlist \
+    "$panel" --compact \
+    "$study/pilot/fe87a3d5e11bd112d54303201dcc4ac45e433f57/prefix-matched-64/fixed-0256.pt" \
+    "$study/pilot/d259a58dcc671131beb2ff7dba35a1c60bd4a1b3/prefix-matched-512/fixed-0256.pt" \
+    "$study/training/adcd65113cab0e5d2965c3a8cb53231b0b829254/A6000-prefix-2304/last.pt" \
+    "$joint/original-0256.pt" "$joint/repeat-0256.pt" "$joint/new-0256.pt"
+```
+
+3. On the 256 additional groups, compare the number of consecutive chain matches for New against Repeat at update 256. Compare both with Original to estimate the net effect of adding the extra objective. Inspect the changes at 15 and 31 tree candidates on the same windows. Treat the older 64-start run as a reproduction check. The 512-start and 2,304-update runs show what the earlier training procedures achieve at different exposures.
+
+4. In `trained.json`, divide `candidate_rows` by `auxiliary_rows` to get the mean number of classes per extra prediction. Divide `combined_positions` and `primary_positions` by 1,630,622 to measure how much of the answer text receives supervision. The class count measures the size of the student output computation. Qwen still scores the full vocabulary once per distinct extra position. The CPU timing includes shared computation and rotating execution order. Measure actual training and serving costs separately on a GPU.
+
 ## Compare each change with the released implementation and ordinary Qwen
 
 A drafter proposes several tokens, and Qwen checks them together. The native comparisons measure the time each complete implementation takes. The controlled comparisons show how much of that change comes from the proposal rule. For DSpine, we compare our 31-node tree with Tencent's SGLang implementation and ordinary Qwen in SGLang. We then compare that tree with a 15-token chain on the same controlled verifier. The last pair shares the target arithmetic, checkpoint and runtime.
@@ -483,6 +690,43 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored 
 4. In `totals.csv`, compare `gpu_s_per_correct`, `gpu_s_per_1000` and `tokens_s`. Check the number correct and the number of capped answers. Each attempt contributes its full generation time. The score requires an end token and the correct number in the final answer box.
 
 For the cache effect, keep the method after the slash fixed. For the tree effect, keep the verifier fixed and compare each tree with `graph-15` and serial Qwen. For the native comparison, use `sglang/dspine` and `sglang/target` on the same GPU. A single GPU runs every method at batch size one.
+
+### Fixed analysis for the 24-question follow-up
+
+We chose the following comparisons on December 13 before the 24-question depth runs started. The first eight questions informed development. The follow-up uses questions 9 through 32 in the frozen order. All 32 questions come from the training split of GSM8K. The 24 questions support a within-project development check. A final evaluation needs fresh data.
+
+The primary comparison uses separate 23-position and 15-position passes in the controlled depth profile at revision `81b3732`. Both versions use the same released DSpine weights, the original scores, 31 candidates and the Qwen verifier with fused cache writes. The outcome is total GPU-seconds over all 48 attempts divided by the count of correct attempts. Include time for incomplete, unscorable and incorrect answers. If a method gets zero correct, the ratio is undefined. Record agreement against the corresponding ordinary decoder and the number of completed, correct answers before interpreting speed.
+
+For the secondary adaptive comparison, use revision `eae2f24`. Start with 15 positions. Use 23 for the next proposal exactly when the preceding advance reached at least 16 tokens. Compare this rule first with fixed depth 23, then with fixed depth 15 in the same allocation. Keep these thresholds fixed for every question. The paired engine run also includes ordinary Transformers, ordinary SGLang, the unmodified chain in our verifier and native DSpine in SGLang.
+
+For each contrast, compute one minus the ratio of GPU-seconds per correct answer, with the reference in the denominator. Give the numerator, denominator and difference in accuracy. Resample the six questions in each length quartile with replacement 10,000 times using seed 20261212. Keep both repeats and all methods together for each question. Report the middle 95% of the paired savings with the count of draws having a defined ratio. Keep devices and allocations separate. Treat the 31-position pass, truncated searches and score scaling as exploratory.
+
+### Check the remaining 24 questions separately
+
+1. After the initial eight questions, select the unscaled tree with 31 candidates and fused cache writes for the follow-up. Compare it with the same verifier running serial Qwen and the DSpine chain. Compare the tree separately with native SGLang DSpine and ordinary SGLang on the same GPU.
+2. From the verified release, pass `24` for the last 24 questions in the frozen panel. The runner uses positions 8 through 31, with six questions in each length quartile. Counts of 4, 8, 16 and 32 select the corresponding prefix of the panel.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch cache 24 "$panel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspine-cache 24 "$panel" "$kernel"
+```
+
+3. Inspect `requests.json` for the original panel labels and compare input digests across runs. The scorer pairs each local row with its original question and answer key. Each repeat uses the full time of every attempt, including unsuccessful answers. Pair the repeats when resampling questions within a quartile.
+4. Report the seconds per correct answer, correct count, end-of-sequence count, token agreement and time per 1,000 tokens for each method. Keep allocations separate. The 24 questions test transfer beyond the pilot on the same GSM8K development split.
+
+### Reproduce the public measurements for scored answers
+
+1. Set `folder` to the directory containing `scored.json` and `panel` to the frozen GSM8K selection. With the matching Qwen tokenizer, rerun the scorer and export the paired results.
+
+```bash
+python3 -m training.reuse.export_attempts --root "$HPML_TRAIN_ROOT" \
+    --study "$panel" --folder "$folder" --out attempts.csv
+```
+
+2. Verify that each method has two rows per question. The export numbers questions from one in the original frozen order. The first eight rows of the selection serve as the initial screen. The other 24 have question numbers 9 through 32. The `reference` column identifies the serial decoder for each method. The `exact` column records whether all output tokens match that reference in the same repeat.
+3. Sum the duration of every attempt before dividing by the number of correct attempts. Check the stopping and grading fields for every method. For the branch comparison, keep the verifier fixed. For the cache comparison, keep the proposal rule fixed.
+
+The exporter reconstructs the reported totals and paired intervals from the original timings and generated token IDs. It checks the stored file digests and stops on any discrepancy. The CSV contains timing and grade data. The input and output tokens remain in the private records.
 
 ### Prepare the engines
 
@@ -586,6 +830,218 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/spine_depth.sbatch --tran
 
 The 30 prompts came from earlier development work. Ten answers came from the A6000 run and twenty from a CPU reference. These counts describe fixed answers. A speed comparison needs timed generation against native DSpine, ordinary Qwen and the controlled 15-position drafter on the same physical GPU.
 
+### Time actual 15, 23 and 31 position drafts
+
+1. Run the controlled comparison on one A6000, L40 or L40S. Use the same eight development questions that motivated the depth study.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch depth 8 "$panel"
+```
+
+2. Compare the separate 15, 23 and 31 position passes with the 31 position pass truncated to 15 or 23 predictions. Each tree supplies 31 candidates. The one-path control uses the original 15 proposals. All methods use one fused Qwen verifier. The warmup compares the fused and original caches, logits and hidden states. For each number of computed positions it checks the full transition grid before truncation and audits each search against the reference implementation.
+3. Include native DSpine and ordinary SGLang in a mirrored comparison. Use the same frozen prompts, kernel and release for both engines. The scorer checks the actual answers for every repeat before labeling a timing ratio as an exact speedup.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspine-depth 8 "$panel" "$kernel"
+```
+
+4. Read the tree names from left to right. The prefix `graph-tree-best31` gives the number of candidates. The suffix `d23` computes 23 predictions. The suffix `d31-first23` computes 31 and permits paths through position 23. The suffix `t20` divides scores by two. For the main comparison, keep the original scores and use the 15-position tree as the reference. Also report the chain, serial Qwen and native controls with their own complete request times.
+
+### Compare reuse and depth across the three drafters
+
+1. From the verified release, point `math` at the controlled run on the first eight questions. The runner checks the input and timing hashes before using its 1,911 generated tokens. Run one job for those answers and two for the alternating halves of the 64 conversations.
+
+```bash
+math="$study/native-runs/a357127bd1ce73ac86a7b3aaa772e6e090876150/L40S-14391272-0"
+for part in math even odd; do
+    sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch transfer "$part" "$math"
+done
+```
+
+2. In each output directory, verify `complete.json` against `inputs.json` and `progress.jsonl`. Check `same_answers` before pairing results with earlier work. The replay recovers Qwen features for the saved math answers with a causal forward pass on CPU. For the 64 conversations, Qwen generates fresh greedy answers one token at a time.
+3. Within each drafter, compare each rule with the unscaled 31-candidate tree. The `suffix` and `branch` rules query earlier text at the current position and along the first four ranked paths, respectively. The `frontier` rule waits for a path that reaches the final prediction. If its last three or more tokens occurred earlier, the rule can append up to four previously observed tokens. Every copied token displaces one lower-ranked node. All variants keep 31 candidates.
+4. Within `dspine-long`, compare depths 15, 23 and 31 for each score divisor using the same 31-position computation. Use `dspine/original` to check the effect of computing a shorter draft. Each policy follows its own sequence of verification calls. The counts exclude lookup, drafting and verification time.
+
+5. Set `math_run`, `even_run` and `odd_run` to the three replay directories. Export the check counts and paired comparisons.
+
+```bash
+python3 -m training.reuse.transfer_summary "$math_run"
+python3 -m training.reuse.transfer_summary --contrasts "$math_run"
+python3 -m training.reuse.transfer_summary "$even_run" "$odd_run"
+python3 -m training.reuse.transfer_summary --contrasts "$even_run" "$odd_run"
+```
+
+The exporter checks the prompt and answer hashes, token counts, stop flags and order against the earlier experiments. It verifies every advance of the five previously measured conversation controls. For each contrast, it divides the total number of new calls by the number in the control. A positive saving means that the change removes calls. Each of the 10,000 draws keeps the compared methods together for a given answer. The math comparison resamples within question-length quartiles. The conversation comparison resamples the 64 groups.
+
+### Rank paths when the next token can fall outside the shortlist
+
+Each position offers 16 tokens. Normalizing that row assigns all the probability to those tokens. Qwen can also choose a token outside the list. We test whether allowing some of the probability to leave the tree changes how many calls Qwen needs.
+
+Every tree uses 31 candidates. We add the log weights along a path and expand the largest remaining weight. The original rule uses log probabilities. The half-score control divides the scores by two before normalization. The fixed rule subtracts 0.25 from each log probability after normalization. A path of length $d$ then receives its original probability times $\exp(-0.25d)$. This change preserves the order of paths at equal depth.
+
+The confidence rule subtracts $0.02+0.30\sqrt{1-p}$, where $p$ is the largest probability in the current row. The subtraction grows when the leading candidate looks less certain. Both discounts represent hypotheses about the reliability of a longer path. We chose the coefficients after inspecting the first ten mixed answers. Only greedy Qwen can confirm a proposed token.
+
+1. From a verified source directory, set `study` to the experiment root and submit the CPU replays.
+
+```bash
+math="$study/native-runs/a357127bd1ce73ac86a7b3aaa772e6e090876150/L40S-14391272-0"
+for part in math even odd
+do
+    sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch discount "$part" "$math"
+done
+```
+
+2. Check the ordered prompt and answer hashes against the earlier transfer study. Each policy visits the positions that its own previous proposals reach.
+3. Compare each tree with the original scores and the greedy chain at the same depth. Use the DSpine pass at depth 15 for the initial test. Look for transfer to DSpine at depths 23 and 31, DSpark at depth 11 and Compact at depth seven. Use separate counts for the eight complete arithmetic answers and the 64 conversations with a 128-token cap.
+
+The replay measures verification calls on fixed answers. For a speed comparison, time full requests alongside ordinary Qwen, each drafter's native implementation and its chain and original tree in the same verifier.
+
+### Verify the paths before comparing score adjustments
+
+1. Set `math_run`, `even` and `odd` to the three output directories from the discount experiment.
+2. From the repository root, export each set of counts. Add `--contrasts` for the paired estimates.
+
+```bash
+python3 -m training.reuse.transfer_summary --ranking "$math_run"
+python3 -m training.reuse.transfer_summary --ranking "$even" "$odd"
+```
+
+3. Inspect the paired changes at each depth. The checks include the original 31-candidate trees for all three drafters. At depth 31 they also include the DSpine tree with halved scores. Each sequence of advances must match the earlier replay on the same answers. At depth 23 the arithmetic control must match job 14392481.
+4. Keep each question intact when estimating uncertainty. For arithmetic we sample two questions with replacement from each length quartile. For the 64 conversations we sample the groups with replacement. The export reports the central 95% interval from 10,000 draws. We treat the multiple comparisons as exploratory.
+
+### Locate a change in one DSpark trajectory
+
+For the two conversation runs 14393324 and 14393325, the strict ranking check above reports a changed reference. The following analysis preserves the discrepancy. Each estimate compares two methods from the same ranking run.
+
+1. Set `early_even`, `early_odd`, `late_even` and `late_odd` to jobs 14392263, 14392264, 14393324 and 14393325, respectively. From the repository root, verify the four receipts and inspect the first difference on each changed trajectory.
+
+```bash
+runs=("$early_even" "$early_odd" "$late_even" "$late_odd")
+python3 -m training.reuse.mixed_ranking --view differences "${runs[@]}"
+python3 -m training.reuse.mixed_ranking --view counts "${runs[@]}"
+python3 -m training.reuse.mixed_ranking --view changes "${runs[@]}"
+```
+
+2. Check conversation 21 at call 25. The earlier DSpark tree advances four tokens. The later one advances three tokens and then one. Both paths reach the same position. The analysis verifies every other advance of all five shared controls. The change file includes the 64-conversation comparison and a second analysis that removes conversation 21 from both methods.
+3. To test how the order of visiting positions affects the draft, use the following CPU jobs in a staged release. The first reproduces the two cache schedules up to the divergent prefix. It also changes the previous cache boundary by one token. The next two use a single new computation at every prefix. At a given prefix, all rules see the same candidate IDs and scores.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch history-steps "$early_even" "$late_even"
+sbatch --output="$study/logs/%x-%j.log" --time=03:30:00 training/reuse/ranking_probe.sbatch spark-table even "$early_even" "$late_even"
+sbatch --output="$study/logs/%x-%j.log" --time=03:30:00 training/reuse/ranking_probe.sbatch spark-table odd "$early_odd" "$late_odd"
+```
+
+4. In `history.csv`, inspect the cached values, token rankings and selected paths at the disputed position. In each `progress.jsonl`, follow the recorded advances separately for each policy. Position zero follows the first generated token. The last possible start precedes the final token. Each new answer begins with a fresh draft cache.
+
+5. Set `shared_even` and `shared_odd` to jobs 14393680 and 14393682. Compare every route with the corresponding original study. Each `same_` field checks every advance for a method on a given answer.
+
+```bash
+python3 -m training.reuse.spark_comparison "${runs[@]}" "$shared_even" "$shared_odd"
+python3 -m training.reuse.spark_comparison --paired "${runs[@]}" "$shared_even" "$shared_odd"
+```
+
+The last four call counts use the true answer to determine the best possible choice. The `best_one` column selects one tree policy for the entire answer. The `ranking`, `lookup` and `either` columns allow a new choice on every call using the specified family of trees. Each step consumes all confirmed tokens. Starting at the final position, compute one plus the smallest remaining count among the possible next positions. Repeat backwards to the first position.
+
+### Bound the benefit of choosing a path differently
+
+1. Point `first_grid`, `extra_grid`, `first_depth` and `extra_depth` to the outputs of jobs 14371827, 14371828, 14373438 and 14373439.
+2. From the repository root, run the following commands on a CPU. Both commands verify the archived score tables and write CSV data to standard output.
+
+```bash
+grids=("$first_grid" "$extra_grid" "$first_depth" "$extra_depth")
+python3 -m training.reuse.ranking_bounds "${grids[@]}"
+python3 -m training.reuse.calibration "${grids[@]}"
+```
+
+3. Compare `original`, `half`, `fixed` and `confidence` with the chain on each answer. Each policy uses its own sequence of checks. The calibration command fits the earlier score adjustments on ten prompts and measures their transfer to the other twenty.
+
+The remaining columns of the first command give optimistic bounds. For an answer with $n$ positions left after prefill, let $C(n)=0$. At offset $i$, let $A_i$ contain the possible advances in one check. Compute $C(i)=1+\min_{a\in A_i}C(i+a)$ in descending order. Each advance includes the verified matches and one more Qwen token when room remains.
+
+- In `choose_two`, the choices at each offset come from the original and half-score trees. In `choose_four` we also allow both discounts.
+- In `stop_half` the decoder may end a check after any positive number of tokens through the actual advance of the half-score tree.
+- In `longest_shortlist` the decoder takes every consecutive correct token present among the 16 candidates until the first missing one. In `choose_shortlist` it may also stop earlier.
+- In `perfect_depth` every check reaches the maximum possible depth until the end of the answer.
+
+All six bounds use future information or assume perfect proposals. They measure the opportunity available on these trajectories. Only the four score rules and the chain use predictions available during decoding.
+
+### Verify two requests on separate attention histories
+
+Each request owns its prompt, ordered keys and values, proposal tree and accepted tokens. We prefill each prompt separately. At each subsequent call, we concatenate rows for the Qwen matrix products. We split those rows before applying attention to the two histories. The separate control follows exactly the same order of proposals and host decisions, and runs each verification on its own.
+
+The first pair comes from the eight GSM8K development questions. The original DSpine chain proposes 15 tokens. The three trees use 31 candidates at depths 15, 23 and 31. Two more versions build 63 candidates at depth 31. Both keep the first 31 candidates while the two requests are active. After one terminates, the clipped version still keeps 31. The expanded version uses all 63. The extra comparison with the original 31-candidate implementation measures the work of constructing the larger tree.
+
+1. Set `study` to the experiment root. For a short check use a cap of 32. For a longer check use 512.
+
+```bash
+math="$study/native-runs/a357127bd1ce73ac86a7b3aaa772e6e090876150/L40S-14391272-0"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch pair "$math" 512
+```
+
+2. Check each answer against ordinary Transformers and serial Qwen. Compare the outputs and advances of each joint execution against the separate control.
+3. Verify the number of Qwen calls after prefill. Separate verification uses the sum of both request counts. Joint verification uses the larger of the two counts. A request that ends at prefill takes zero calls.
+
+The CPU test checks the recorded paths and termination. Speed, GPU time and the released SGLang plugin require separate GPU measurements.
+
+### Time additional DSpine candidates at fixed depth
+
+The [eight-question replay](../../measurements/results/qwen3-draft-reuse/math-depth-routes-14392481.csv) motivates a comparison at depths 23 and 31. At depth 31 the wider tree reduced the number of calls from 121 to 110. Equal prefill times would let a 63-candidate call cost up to 10% more than a 31-candidate call before losing that gain. At depth 23 the corresponding allowance is 3.39%.
+
+The primary exploratory comparison for width holds depth 31 fixed and compares 63 candidates against 31. The 47-candidate tree tests an intermediate point. The depth-23 pair tests how the benefit of width depends on depth. These comparisons are secondary to the registered depth-23 versus depth-15 test on the remaining 24 questions. Run the eight-question screen and the mixed prompts first. Measure total GPU-seconds per correct answer on arithmetic and per 1,000 output tokens on the mixed prompts. Keep both repeats of a question together in the paired bootstrap.
+
+1. From a checked release, compile the search, attention and matrix kernels on a CPU node with the first command. Check both architectures in the job log.
+2. With the frozen math panel and the verified SGLang wheel, run the controlled and native comparisons. Change `8` to `30` for the mixed prompts. Each GPU allocation times all its controls.
+3. In the output directory, inspect `controlled/checks.json`. The validation compares each row of the wider trees to serial Qwen at two prefix lengths. It also verifies the first query after committing a branch. The scorer requires identical raw scores within each depth on the warmup prompts, nested paths and the same tokens as serial Qwen during controlled generation.
+4. In `comparisons.csv`, compare each wider tree with its own 31-candidate tree, the released chain in the same decoder, native DSpine and the corresponding ordinary generations. Check both the exact output agreement and the fraction of naturally completed correct answers before interpreting the speed ratios.
+
+```bash
+sbatch training/reuse/compile_ordered.sbatch --projections
+sbatch training/reuse/native.sbatch width 8 "$panel"
+sbatch training/reuse/native.sbatch --mirrored dspine-width 8 "$panel" "$kernel"
+```
+
+Each ranked token occupies a verification row. Qwen also needs one row for the current token. Trees with 47 and 63 candidates therefore require 48 and 64 rows. The larger projection tile keeps the same reduction order along each dot product. A 64-bit integer records each candidate's ancestors. Bits 0 through 62 identify the nodes, and the sign bit stays clear. The attention kernel reads keys in sequence order along the selected path. Candidate rows from other branches remain invisible.
+
+### Choose the next DSpine depth from the previous advance
+
+A short proposal can return 15 matches and one Qwen token. Begin at depth 15. When the last check advances at least 16 tokens, use 23 positions for the next proposal. Otherwise use 15. Both computations share the same stored history. Every tree gives Qwen 31 candidate nodes.
+
+1. Set `math` to the recorded L40S directory described above. Set `additional` to the directory with the twenty recorded CPU answers from job 14371660.
+2. From the verified release, run the three CPU replays.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch routes math "$math"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch routes first "$study"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch routes additional "$additional"
+```
+
+3. Compare `adaptive` with `d15-w31` and `d23-w31` in `paths.jsonl`. Count every advance as one Qwen call after prefill. For the adaptive rule, count every nonterminal advance of at least 16 as one subsequent long proposal. Its first proposal always uses 15 positions.
+4. Within each fixed depth, compare 15, 31, 47 and 63 candidates. The larger trees use the same ranking and supply the same first 31 paths at every start. Each candidate count follows its own sequence through the answer. The adaptive rule runs independently with one cache. The 47- and 63-candidate replays estimate call counts. A GPU implementation needs separate checks of memory layout, token agreement and time.
+
+### Summarize the replay of adaptive depth and wider trees
+
+1. Pass the arithmetic folder on its own to `python3 -m training.reuse.route_summary "$math"`. For the 30 mixed prompts, run `python3 -m training.reuse.route_summary "$first" "$additional"`. Add `--contrasts` to obtain paired changes in verification calls.
+2. Inspect the reported agreement of the 15-position and 31-position trajectories with the earlier CPU runs. The exporter verifies each prompt and answer against the ordered inputs from jobs 14390049, 14390050 and 14392260. It checks every step against the verified count and the proposal length. A change in a control trajectory identifies a numerical or implementation difference to investigate.
+3. Count the short passes, long passes and switches on the adaptive path. At constant prefill cost, `break_even_cost_ratio` equals the reference call count divided by the new call count. For example, a ratio of 1.05 allows a 5% increase in mean round time before the saved calls cease to help. Check this estimate against the measured GPU times for both fixed depths.
+4. Interpret the intervals as exploratory. The exporter draws 10,000 paired samples within each question length quartile or each source of mixed prompts. It keeps all methods together on each draw.
+
+## Measure when a longer proposal helps
+
+1. From the staged source directory, submit the controlled comparison on the 30 conversation prompts. Use the same selection file and wheel as in the fixed depth study.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch adaptive 30 "$panel"
+```
+
+2. After the controlled comparison and the native eight-question check pass, submit the paired engine comparison.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspine-adaptive 30 "$panel" "$kernel"
+```
+
+3. For the eight complete math answers, repeat both commands with a count of `8`. Compare ordinary Transformers, serial Qwen, the released chain, the fixed trees and the adaptive tree within the allocation. The paired engine run adds ordinary SGLang and native DSpine. Check each engine against its own ordinary answers.
+4. Inspect the recorded `advances` and `depths`. The adaptive tree starts at 15 positions. After Qwen advances at least 16 tokens in one round, the next proposal computes 23 positions. Every smaller advance selects 15. Both shapes share the same verified history and use 31 candidates. Before timing, the run forces switches and compares every proposal with a control that copies the verified history explicitly. A second check starts with a shorter prompt to expose any reuse of stale entries.
+5. Compare elapsed time and calls with both fixed depths on the same answers. A reduction in calls can coincide with a slower round. Count the initial proposal and every switch when interpreting the time difference.
+
 ## Reduce the time Qwen spends verifying a proposal
 
 Grouping the query, key and value projections lets the GPU compute all three in one launch. The same operation groups the gate and up projections in each feed-forward layer. Each weight stays at its original address. The grouped kernel keeps the original matrix tiles and the order of the partial sums. The second change combines query and key normalization, rotary position encoding and cache writes. It preserves the separate BF16 rounding of each product.
@@ -603,3 +1059,399 @@ The timing experiment replays a single Qwen call with the same prompt history an
 3. In `comparisons.csv`, read each pair within the same proposal rule. Each timing includes the prompt, draft, verification, token selection and cache updates. The runner interleaves the 16 combinations for each prompt. The second repeat reverses the prompt and method orders. The script checks that every method returns the same tokens. It also checks that changing only the verifier preserves the number and outcome of each verification round.
 
 Each of the ten development sources contributes one prompt. The limit is 128 tokens. The two repeats count as one observation per prompt. The last two columns recompute the change in GPU time per token after removing each source in turn. The range describes sensitivity to the sources in this sample. The native comparison uses a separate run with SGLang.
+
+## Verify two requests together
+
+Qwen reads the same weight matrices for both requests. Joining rows lets one matrix multiplication handle both sets of tokens. Each request keeps its own attention history, positions and draft state. The two requests arrive together. The controlled decoder reads their prompts in sequence. The timer ends after both answers finish. The measurement includes both prompt passes, the drafts, verification, decisions and cache updates. The inputs arrive as token IDs. Each process warms up before timing. Model loading, graph capture, tokenization and scoring fall outside the timer.
+
+1. From the release directory, check both requests on a CPU node. Set `answers` to the verified L40S run from job 14391272. The CPU check uses the first two question IDs and a 512-token limit.
+
+```bash
+answers="$study/native-runs/a357127bd1ce73ac86a7b3aaa772e6e090876150/L40S-14391272-0"
+sbatch --output="$study/logs/%x-%j.log" --mem=72G --time=04:30:00 training/reuse/ranking_probe.sbatch pair "$answers" 512
+```
+
+2. For the first eight GSM8K development questions, run the comparison on one A6000, L40 or L40S. Use the same frozen panel and kernel wheel as the single-request comparison. The shorter command measures all controls in one process. The second command adds two independent SGLang processes per native method. The native order reverses around the controlled timings.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --pairs width 8 "$panel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --pairs --mirrored dspine-width 8 "$panel" "$kernel"
+```
+
+3. Before interpreting a timing, check the arithmetic records in `scored.json`. The test compares logits, intermediate states and every new cache entry across 196 rows. The prefix lengths are 63 and 511 tokens for one pair of tests and 2,047 and 64 tokens for another. The test also overwrites the cache entries before replay to expose missed writes. The CPU implementation uses ordinary PyTorch arithmetic. Its token sequences can change with the number of rows in a matrix.
+4. In `comparisons.csv`, check `joint/depth31` against `separate/depth31` first. Both paths advance two requests in the same loop. Separate verification reads the Qwen weights once for each active request. Joint verification shares that work while both requests remain active. Check `same_advances` and `identical_answers` for every pair. A change in either quantity complicates attribution. The successive control finishes one request before beginning the next with the original single-request kernels.
+5. Compare both methods with ordinary serial Qwen, the released DSpine chain, ordinary Transformers and the native SGLang controls. Read `joint/expand` against `joint/clipped` to isolate the effect of using 63 candidates once the other answer finishes. Both methods construct the larger proposal on each call. During overlap, both verify 31 candidates per request.
+6. In `groups.csv`, count each elapsed duration once. Both answers contribute tokens and grades. Divide total elapsed time by all generated tokens or all correct answers. An empty cost per correct answer means the method got zero answers right. Repeats reverse the order of the four pairs and the order of the methods within each pair. The throughput ratio compares tokens per second even when the requests produce different answers. The `exact_output_speedup` column gives the ratio of elapsed times only when every paired token sequence matches in both repeats. Otherwise the field stays empty. The two sensitivity columns give the smallest and largest throughput ratios after omitting both repeats of one pair at a time. These limits describe dependence on the four pairs. A count of `24` selects the remaining development questions.
+
+7. To verify the original output and publish the corrected field names, run the following command in the analysis environment. Supply the recorded allocation directory, the verified local Qwen tokenizer and an unused output directory.
+
+```bash
+python3 -m training.reuse.paired_export --folder "$allocation" --root "$root" --study "$panel" --tokenizer "$tokenizer" --out "$new_dir"
+```
+
+The exporter verifies the input questions, hardware identities and both repeats. It regrades every completion. For the first paired release at `daacc9b`, it reconstructs the original headers and checks every saved value. Each exported table uses the new names. The original files stay in place.
+
+### Separate completion times from the rate for a pair
+
+The first paired release (`daacc9b`) records elapsed time for a whole pair. The follow-up keeps the same command and primary timing. Each method that exposes two completion times gets a second pass with one clock reading at each completion. The order of those passes reverses on the second repeat. Every duration begins when the timed method receives the two tokenized prompts.
+
+1. In `groups.csv`, read `latency_a` and `latency_b` with the `endpoint` column. For `host_tokens`, the decoder has the complete answer on the CPU. For `single_return`, the earlier one-request decoder has returned the answer. For `batch_return`, Transformers or SGLang has returned both answers together. A synchronous batch exposes a single return time. The two equal values describe that interface. The engine may finish its internal calculations for one answer earlier.
+2. For the extra timed passes, check the two delivered lengths and grades alongside the primary results. The observation records when the first answer finishes even when the second answer reaches the length limit. Subtract `mean_first_ready_s` from `mean_both_ready_s` to find the average gap between completions.
+3. In `totals.csv`, inspect `tracked_same_groups`. The time ratio divides elapsed time with completion clocks by the original elapsed time. Reporting the ratio requires identical sequences and counters across both passes in every group. Run variation and the cost of collecting the extra times both affect this ratio. The primary throughput and cost calculations use the original timing pass only.
+
+### Start a new answer when one of two requests finishes
+
+The fixed schedule waits for both answers before reading the next two prompts. The refill schedule starts the oldest waiting request as soon as a slot opens. Every request arrives at time zero. A slot holds the confirmed tokens, draft state and attention cache for one answer. The new prompt uses the same GPU and can delay the ongoing answer. A lower count of shared verification calls can coincide with a longer wait for some requests.
+
+1. From the release directory, test the two schedules on the eight arithmetic questions. Set `answers`, `panel` and `kernel` as in the paired comparison. The CPU check uses 16 threads, a 512-token limit and ordinary Qwen generation for each question. For each of seven decoding methods, it saves a trace for each schedule.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=03:15:00 training/reuse/ranking_probe.sbatch stream "$answers"
+```
+
+2. After the CPU check, run the controlled comparison on one A6000, L40 or L40S. The first GPU command tests both schedules in the same process. The other two commands also run ordinary SGLang and native DSpine on the same device. Each native method runs once before and once after the controlled measurements, with the order reversed on the second pass. The arithmetic panel allows 2,048 tokens per answer. The mixed panel stops at 128 and carries no answer grades.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=01:15:00 training/reuse/native.sbatch --queue width 8 "$panel"
+sbatch --output="$study/logs/%x-%j.log" --time=02:25:00 training/reuse/native.sbatch --queue --mirrored dspine-width 8 "$panel" "$kernel"
+sbatch --output="$study/logs/%x-%j.log" --time=03:05:00 training/reuse/native.sbatch --queue --mirrored dspine-width 30 "$panel" "$kernel"
+```
+
+3. In `comparisons.csv`, compare `refill/depth31` with `pairs/depth31` to test scheduling at a fixed proposal size. Check ordinary Qwen, the released DSpine chain and the two native processes alongside each result. Separate the change from sharing two calls in the earlier paired experiment. To test whether a single active request benefits from 63 candidates, compare `expand` and `clipped` within the same schedule. Both construct 63 candidates. Both verify 31 while two requests are active. Only `expand` verifies all 63 while one request is active.
+4. In `queues.csv`, count one elapsed duration per queue. Each method processes the original and reversed question order twice. Method positions reverse between repeats within each direction. The four queues measure repeatability and order dependence on the same questions. Divide their combined duration by the total number of generated tokens for GPU-seconds per token. For arithmetic, divide that same duration by all correct answers for GPU-seconds per correct answer. Include time spent on wrong and incomplete answers. The field `exact_output_speedup` requires identical generated tokens for every matched request. The throughput ratio uses the token count for each method.
+5. In `answers.csv`, compare each request’s time from arrival until the host observes its complete answer. The controlled decoder returns individual answers to host memory (`host_tokens`). The synchronous Transformers call exposes each pair together (`pair_return`). SGLang accepts the full queue with at most two active requests and exposes all answers together (`queue_return`). The last two clocks measure when the interface returns. Internal completion times for those engines remain unknown. Use total queue time to compare throughput across engines.
+6. In the analysis environment, supply the private timing directory and the frozen tokenizer. The following command checks the weights’ revision identifiers, stopping tokens, questions, warmup prompts and allocation records. It recomputes every grade and elapsed-time ratio, compares the four tables with the saved values, and exports a fifth file named `admission.csv`.
+
+```bash
+python3 -m training.reuse.stream_export --folder "$allocation" --root "$root" --study "$panel" --tokenizer "$tokenizer" --out "$new_dir"
+```
+
+Each row of `admission.csv` pairs one question across the two schedules. The `same_output` column compares token sequences. The `same_decisions` column compares the candidate count, accepted count, advance and reuse flag at every step. Equal counters can accompany different tokens. The start columns count completed verification calls when each prompt enters a slot. The finish columns measure seconds since the entire queue arrived. Compare the number of requests finishing later with the total time saved. A higher rate for the entire queue can accompany a longer wait for an individual request.
+
+### Reconstruct the CPU queue from the generated answers
+
+1. From the repository root, point `run` at the directory for job 14393625. Use the tokenizer from the frozen Qwen weights. Set `panel` to the directory containing the arithmetic question selection in `panel.json`.
+2. With the private responses and training inputs mounted, run the two exports.
+
+```bash
+args=(--folder "$run" --root "$root" --study "$panel" --tokenizer "$tokenizer")
+python3 -m training.reuse.stream_cpu "${args[@]}"
+python3 -m training.reuse.stream_cpu "${args[@]}" --answers
+```
+
+3. Check the ordinary Qwen response for each question. Each `first_difference` starts at one and takes the value zero for matching responses. A matching grade can accompany different tokens.
+4. For each policy, compare the fixed pairs and refill schedules. The `start` and `finish` fields count completed verification calls since the start of the queue. Each row in the answer export covers a single request. At the queue level, a call shared by two requests contributes twice to `checks` and once to `calls`. The CPU records omit durations. Use the GPU timing export to compare costs.
+
+### Reconstruct up to four active requests
+
+1. For job 14393770, set `run` to the directory with the original `records.jsonl`, `checks.json`, `inputs.json` and `complete.json`. Use the same arithmetic panel and frozen tokenizer.
+2. Run each export. Each command verifies the recorded checksums, model revisions, prompts, method order and stop rules. Each command also grades all 72 responses, including ordinary Qwen.
+
+```bash
+args=(--folder "$run" --root "$root" --study "$panel" --tokenizer "$tokenizer")
+python3 -m training.reuse.slot_cpu "${args[@]}" --view totals
+python3 -m training.reuse.slot_cpu "${args[@]}" --view answers
+python3 -m training.reuse.slot_cpu "${args[@]}" --view checks
+```
+
+3. In the totals, multiply each `active_k` count by its number of active requests. Sum the products to recover the number of individual checks. Sum the original counts to recover the number of Qwen calls. Each active request uses one row for its last confirmed token and one for each candidate.
+4. In the answers, compare each response with ordinary generation. A zero in `first_difference` means that all tokens matched. In the checks, compare individual and joint verification at the same prefixes. Each row records agreement on the hidden states, final scores, selected tokens and attention cache.
+
+The three files under `measurements/results/qwen3-draft-reuse` that contain `14393770` in their names come from those exports. All nine methods returned eight correct numerical answers. Four of eight response sequences changed between two and four slots at 15 candidates. Both configurations used 164 drafts and 2,624 rows, with 89 and 51 joint calls. Only two questions followed identical sequences of accepted lengths and token counts across the two schedules.
+
+To measure the effect of using idle rows, compare `four15` with `four_expand`. Both schedules produced identical tokens and followed the same steps through call 32. For the remaining 395 tokens, the fixed tree used 19 calls and 576 rows. The wider tree used 15 calls and 960 rows. In that interval, a shorter elapsed time requires an average expanded step below 19/15 of the fixed step. Compare total queue time separately. The CPU check measures work and leaves elapsed time for the GPU test.
+
+On the 260 controlled row comparisons, the joint and separate CPU calculations chose the same token 258 times. Both disagreements occurred when two trees used 32 rows each. Keep the row comparisons separate from the answer grades.
+
+### Compare one, two and four active requests on the same GPU
+
+1. In the pinned release directory, set `panel` to the arithmetic panel and `kernel` to the verified SGLang wheel directory. After the CPU test completes, run the controlled comparison. Use an A6000, L40 or L40S. The arithmetic panel allows 2,048 output tokens per question.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=01:15:00 training/reuse/native.sbatch --slots width 8 "$panel"
+```
+
+2. After the controlled timing and the native SGLang check succeed, run both native comparisons. Each allocation repeats the controls on the same card as ordinary SGLang and native DSpine. Both engines admit up to four requests. Each allocation runs the methods in both input orders, then reverses the method sequence within each order. The mixed prompts allow up to 128 generated tokens.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=02:25:00 training/reuse/native.sbatch --slots --mirrored dspine-width 8 "$panel" "$kernel"
+sbatch --output="$study/logs/%x-%j.log" --time=03:05:00 training/reuse/native.sbatch --slots --mirrored dspine-width 30 "$panel" "$kernel"
+```
+
+3. Before interpreting a timing, verify the GPU identity, numerical checks and warmup records. The verifier captures 71 layouts for four attention caches. Each layout specifies the active caches, their widths and whether the candidates form a tree. The run checks all 2,592 output rows against isolated calls. A separate check covers 260 decisions on the five CPU layouts using the GPU warmup prompts and prefix lengths. The run requires identical intermediate states, scores, decisions and cache writes.
+4. With the private results and frozen data mounted, export the arithmetic or mixed comparisons. Supply an unused output directory. The exporter reads the raw answers and reconstructs the work, grades, elapsed times and reported tables.
+
+```bash
+python3 -m training.reuse.stream_export --folder "$allocation" --root "$root" --study "$panel" --tokenizer "$tokenizer" --out "$new_dir"
+```
+
+5. In `comparisons.csv`, compare each method with ordinary generation and the released DSpine chain. In the mirrored measurements, also check both native engines. The `exact_output_speedup` field requires identical tokens. Each throughput ratio uses the actual output lengths. Each arithmetic cost includes the duration of every attempt. The mixed panel has no answer grades.
+6. In `allocations.csv`, compare `four15` with `two15` to vary the number of active requests at a fixed width. Compare `two15` with `two31` to vary the width at fixed concurrency. Compare `four_expand` with `four15` to isolate the use of spare rows. These methods all rank 63 candidates before retaining a prefix. Each response time starts when the full queue arrives. The controlled comparisons use the instant the host sees the last token. Transformers reports a batch return and SGLang reports a queue return.
+
+### Measure the last part of the queue
+
+1. In the output from `training.reuse.stream_export`, open `tail.csv`. Each row pairs one queue order and repeat across the fixed and expanding trees. The queue first has spare rows when fewer than two or four requests remain and every prompt has entered the decoder.
+2. For rows marked `eligible`, compare the number of calls, verification rows and tokens after that boundary. The comparison requires the same assignment, prior verification decisions and complete output tokens. The ratio of fixed calls to expanded calls gives the break-even ratio of mean times per call.
+3. Compare the measured `mean_step_ratio` with `break_even_ratio`. For example, a change from eight calls to seven saves time if the ratio stays below 8/7. The interval runs from the host receiving the last completion at the boundary to the host receiving the final answer. It includes decoding, bookkeeping and any updates still underway at the first timestamp. Use whole-queue time to judge overall savings.
+4. Keep every excluded comparison in the table. A tie at the final call leaves no remaining interval. A new prompt at the boundary includes prefill work. A changed prefix or output breaks the match. Timestamps with insufficient resolution leave the interval uncertain. Each of these conditions leaves the paired time ratio empty.
+
+### Combine the vocabulary calculation across DSpine requests
+
+1. For the CPU comparison, use release `a13fbea` and set `answers` to the recorded requests and answers from job 14391272. The input check reads both files. The arithmetic panel supplies the grading questions.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/ranking_probe.sbatch grouped "$answers"
+```
+
+2. For the recorded comparison, set `run` to the output of job 14394147. From the current checkout, export all four tables. The exporter verifies the registered inputs, reconstructs the prefix of each request and grades every answer.
+
+```bash
+args=(--folder "$run" --root "$root" --study "$panel" --tokenizer "$tokenizer")
+for view in totals answers checks projections
+do
+    python3 -m training.reuse.slot_cpu "${args[@]}" --grouped --view "$view"
+done
+```
+
+3. In the files with `14394147` in their names, compare `tree4`, `individual` and `shared`. Each method returned 1,856 tokens and the same eight correct answers. The CPU probe also ran both vocabulary calculations on identical inputs during the shared run. Each comparison used 15 positions and 151,936 vocabulary entries. Across 164 drafts, all 373,762,560 scores and all proposed trees matched. The shared method uses one vocabulary call per active group, or 51 calls for the queue. Both methods still make 164 private passes through the draft transformer.
+4. For the GPU comparison, use release `62c10a5`. Run the controlled job first. Once the checks and the native SGLang test pass, run each mirrored panel in its own allocation.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --grouped width 8 "$panel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --grouped --mirrored dspine-width 8 "$panel" "$kernel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --grouped --mirrored dspine-width 30 "$panel" "$kernel"
+```
+
+5. With the original inputs mounted, use the `stream_export` command above. Check `projection-checks.csv` for agreement and `capture.csv` for graph setup time and additional allocated memory. In `allocations.csv`, compare `separate` with `individual` to measure replaying one graph per request or one per active group. Compare `individual` with `shared` to measure one vocabulary multiplication per request or one per group. Check complete queue times, token counts and answer grades against the released chain, native DSpine and ordinary generation. The CPU results establish arithmetic agreement on these inputs. GPU timing and numerical checks determine the effect on that hardware.
+
+### Test reuse of Qwen's vocabulary scores
+
+The original Compact predicts from three intermediate Qwen layers. Our history model adds a weighted average of earlier states to each of seven predicted vectors. The score experiment separates two changes to that model. The first change applies the learned channel weights only to the current prediction. The second reads Qwen's final state at each earlier position. Since Qwen has already projected each final state into vocabulary scores, the second change permits reuse of those scores during generation.
+
+1. From the pinned source directory for each stage, verify `release.sha256`. Set `features` to the frozen validation folder from job 14371435. Set `panel` to the arithmetic panel from job 14372867. Use the source revisions below to reproduce the existing run. The paths in `score_benchmark.py` identify the exact CPU runs for this comparison.
+2. At revision `c9e911b`, compute the three intermediate states and the final state for the last 32 tokens before each anchor. Job 14393909 records how often the intermediate states match the previous feature extraction exactly.
+
+```bash
+sbatch training/reuse/ranking_probe.sbatch score-context "$features"
+```
+
+3. At revision `dfe9782`, set `contexts` to the resulting folder containing `contexts.json`. Train the three students together on one CPU allocation. A separate optimizer updates each student. Check the common initialization, 2,048 training replies, 129,260 starts, 897,637 valid labels and 256 updates in the final record. Job 14393943 writes `original.pt`, `separate.pt`, `scores.pt` and `trained.json`.
+
+```bash
+sbatch training/reuse/shortlist.sbatch --scores "$features" "$contexts"
+```
+
+4. At revision `402bfe8`, set `models` to the training folder. Run the comparison from job 14393959. The program reconstructs every training start and checks all five source checkpoints. It evaluates the score model twice, once with the direct projection and once with the cached scores.
+
+```bash
+sbatch training/reuse/ranking_probe.sbatch score-replay "$features" "$contexts" "$models"
+```
+
+5. In `paired.csv`, separate the 128 selection windows from the 256 additional conversation groups. Compare `separate` with `original` to isolate channel scaling. Compare `scores` with `separate` to isolate the historical value. Compare `cached` with `scores` to measure changes in proposals from reduced precision. The 15-node and 31-node trees each use the same seven positions as the chain. The two external controls use the original Compact checkpoint and our previous learned history model at the same update.
+6. At revision `eafe610`, verify the CPU receipts before measuring full responses on an A6000, L40 or L40S. Job 14393971 uses the following command. For an independent rerun, update the context, training and replay locations in `score_benchmark.py` with the new job identifiers. Stage the change in a new release. Preserve the checkpoint, training and panel checks.
+
+```bash
+sbatch training/reuse/native.sbatch scores 8 "$panel"
+```
+
+7. For each model, compare its native chain with ordinary Qwen in the same implementation. Use `target/serial` for the accelerated verifier. Compare `compact-cached` with `compact-scores` for the same weights and search rule. Compare `compact-folded` with `compact` to measure the narrower projection on its own. Each timed request includes prompt processing, construction of its private history and all accepted-row updates. The run records one-time matrix construction and storage separately in `controlled/checks.json`. Each paired sample consists of one question with both repeats across every method.
+
+### Count the cost of constructing the vocabulary projection
+
+1. With the original responses, frozen panel and tokenizer available, set `allocation` to the completed scores run. Rebuild the answer grades and timing tables from the latest checkout. The command writes a CSV table to standard output.
+
+```bash
+python3 -m training.reuse.score_cost --folder "$allocation" --root "$root" --study "$panel" --tokenizer "$tokenizer"
+```
+
+2. For each method, compare the request total in `timed_seconds` with `charged_seconds`. The second column adds one construction of the folded matrix. For score reuse, the measured setup also includes one history allocation. Each row describes deploying a single policy. The setup column covers the extra projection work. The measurement excludes common model loading and CUDA graph capture. The charged cost per correct answer includes every attempt. When a method answers zero questions correctly, the field stays empty.
+3. For `compact-cached` and `compact-folded`, read `direct_control` to identify the same checkpoint and search rule. The controlled comparison requires identical output tokens. The estimated payback count assumes that the measured mean time per request persists. Divide the setup time by the mean saving, then take the first integer strictly above that ratio. A tie or slower request leaves the field empty.
+4. Report the allocator peak once for the whole process. All 27 policies share the process during timing. Each folded projection adds 311,164,928 bytes. Score reuse also adds 9,724,544 bytes per active history. Keep the score buffer calculations separate from measured memory use. The operand column counts one logical read of the 32-row score matrix per draft. Resetting the buffer and copying prompt scores have separate columns. These counts describe tensor data. Hardware caches affect the actual traffic.
+5. In the two update columns, inspect both limits. The decoder skips the final history write. The trace records the total length, the number of rounds and a digest of individual advances. Each round contributes one through eight tokens. The exporter bounds the possible writes using every feasible length of the last advance.
+
+### Test whether a history lookup helps more when the drafter can branch
+
+The four Compact models in each comparison share the training data, step count and evaluation groups. The original model samples up to 64 starts per reply. Dense training raises that limit to 512. The history model reads earlier Qwen states. The adapter uses the same number of added parameters to transform the current slot. The three initializations use seeds 42, 43 and 44. The order of the training conversations stays fixed.
+
+1. For the CPU replay at `7fb0440`, set `features` to job 14371435. Set `history` and `coverage` to the folders from jobs 14393010 and 14393011. Check all 12 weight files against `width_students.py`.
+2. From the staged release, submit the following command. Job 14394204 runs this comparison with 16 CPU threads.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --mem=64G --time=01:10:00 training/reuse/mtp_replay.sbatch \
+  --first-choices --features "$features" --history "$history" --coverage "$coverage"
+```
+
+3. At revision `c856d71` or later, set `common` to the resulting directory. Use an unused directory for `tables`. The exporter checks the original rows and the file hashes before writing anonymous path lengths, per-model totals and paired differences.
+
+```bash
+python3 -m training.reuse.width_report --history "$history" --coverage "$coverage" \
+  --common "$common" --out "$tables"
+```
+
+4. In `windows.csv`, check `same_prior` across all 3,072 rows. All original match lengths repeated on one machine. The field `first_rank` records the position of Qwen's first token in the list of 16 choices. Zero means that the list omitted that token. Each `firstK` tree reserves exactly K choices for the first token. The remaining nodes extend those choices in descending order of path probability.
+5. In `matches.csv`, sum `at_least_1` through `at_least_7` to reconstruct the number of consecutive matches. Within a model and initialization, `gain` counts matches added to the original chain and `loss` counts matches displaced. Their difference gives the net change.
+6. In `effects.csv`, compare the history read with dense training. Each of 10,000 resamples draws 256 whole conversations and keeps every model and seed for each selected conversation. A suffix of `_initial` measures coverage of the first token. The measure `tree31-chain` tests whether the extra matches from branching differ between models.
+
+Across the three initializations, the history model matches 568 tokens on a chain and 1,072 with 31 candidates. Dense training matches 573 and 988. With eight first choices each, the two models cover the first token 588 and 535 times in 768 trials. The analysis explores 256 conversation groups. The intervals condition on three initializations. All 108 comparisons use the same observations.
+
+7. At `6b1e7c4`, run the following command for each initialization. Set `panel` to the folder containing `panel.json` from job 14372867. Jobs 14394212 through 14394214 use eight arithmetic questions. Job 14394215 uses 30 mixed prompts at seed 42.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --mem=56G --time=02:25:00 \
+  training/reuse/native.sbatch retrieval-width-42 8 "$panel"
+```
+
+8. Within each allocation, compare every checkpoint's native chain with ordinary Qwen using `target/hf`. Compare `graph-7` and the two trees against `target/serial`. Also check `transformers/generate` and the native chain of each checkpoint. The primary width comparison uses the learned history model at 15 candidates and the original at 31. Compare both models at 15 and at 31 to separate architecture from width. Check output identity, numerical grades, GPU time per token and GPU time per correct answer. Mixed prompts use a 128-token limit and lack answer grades.
+
+### Select a vocabulary once from the first DSpine proposal
+
+On the first ten development responses, job 14373604 needed 171 checks for a 31-node tree with the full vocabulary. Restricting DSpine to the 32,768 most frequent training tokens increased the count to 175. The four extra checks might consume the time saved by the smaller projection. We test whether the first proposal helps choose a better list for each request.
+
+The drafter scores all vocabulary entries on the first call. For each token, take its largest log probability over the proposed positions. Reserve 1,024 rows in a fixed-size output matrix. Keep the most frequent training tokens in the other rows. Use the reserved space to hold tokens that score well at any position in the first draft. In the combined version, insert distinct tokens from the last 512 input positions, including the anchor, before filling the remaining space. Break score ties by global token ID. Freeze the list until the end of the request. Every verifier call retains the full Qwen vocabulary.
+
+Use identical total capacities of 8,192 and 32,768. Compare frequency alone, frequency after a full first pass, input tokens with frequency filling the spare rows, scores alone and input tokens followed by scores. The full first pass gives the four full-first methods the same starting point. The first-pass control separates the benefit of scoring all entries once from the benefit of the list itself.
+
+The primary screening comparison uses 23 draft positions, 31 best-first nodes and 32,768 entries. Compare the combined list with the control that uses frequency after a full first pass. Also compare both with unrestricted DSpine. Reproduce the earlier 171 and 175 counts with the original 15-position protocol. Then compute the first draft using Qwen states from the prompt alone. Keep the new and earlier protocols separate. Preserve the ten and twenty development responses as separate panels. Both sets have already informed earlier studies. A fixed-answer replay measures checks. Full GPU timing must include list selection, weight gathering, proposal generation and verification.
+
+1. In the staged directory, set `transfer` to `$study/offline/9ff888c55b8e7cc5ace44ad09d8cd0fd141329c1/14371660-0`. Run the original ten and the next twenty responses separately.
+
+```bash
+sbatch --time=04:30:00 --output="$study/logs/%x-%j.log" training/reuse/vocabulary.sbatch --forecast
+sbatch --time=06:30:00 --output="$study/logs/%x-%j.log" training/reuse/vocabulary.sbatch --forecast --transfer "$transfer"
+```
+
+2. In `counts.csv`, use `historical` and `restricted` for the reproduction. The main test uses `prompt`, depth 23 and `best`. The `projected_rows` column counts vocabulary rows per drafter call, summed over the answer. Multiply by depth for the number of proposed position and vocabulary row pairs. The CPU program takes columns from the full scores, so these counts describe a possible reduced implementation.
+3. In `advances.jsonl`, start at position zero and advance by the reported number of positions until the last output token. Check the total against `calls`. The first call for each adaptive rule must have the same advance as unrestricted DSpine. A missing token at a hypothetical start can have no effect if generation skips that start.
+
+4. Set `ten` and `twenty` to the two output directories. From the repository root, verify every step and the earlier reproduction. Run the analysis with a new destination directory.
+
+```bash
+python -m training.reuse.forecast_report --ten "$ten" --twenty "$twenty" \
+  --original measurements/results/qwen3-draft-reuse/vocabulary-14373604.csv --out "$dest"
+```
+
+5. Inspect `replication.csv` for differences in any earlier count. In `effects.csv`, positive values of `saved_fraction` mean fewer checks. The pooled primary row compares the combined method with the full-first frequency method across 30 answers. Each bootstrap draw keeps all examples from the same benchmark together. We draw ten benchmarks with replacement 10,000 times using seed 20261213. We retain the first and second panels separately to show how much each contributes.
+
+### Measure actual output matrices on complete DSpine requests
+
+We keep Qwen's full output matrix and give DSpine its own packed rows. A 32,768-row matrix takes 256 MiB at 4,096 values per row and two bytes per value. The history of an answer uses one frozen matrix. Selecting 1,024 new rows copies 8 MiB once. These sizes describe the tensors. They exclude ranking, temporary arrays and the memory traffic of the other kernels.
+
+1. From revision `833965b`, test the two matrix sizes and five rules with the released weights on CPU. Job 14395259 generated [the original checks](../../measurements/results/qwen3-draft-reuse/dspine-projection-14395259.csv).
+
+```bash
+sbatch --time=01:35:00 --output="$study/logs/%x-%j.log" training/reuse/vocabulary.sbatch --physical
+```
+
+2. From revision `2d6b077`, set `panel` to job 14372867 and `kernel` to the verified SGLang directory from job 14389085. Start the eight-question controlled comparison. Insomnia assigned job 14395359.
+
+```bash
+panel="$study/offline/0472c3c6e997cc06997bc88af0e614d733f66883/14372867-0"
+kernel="$study/native-qwen3-8b/build/wheel-14389085"
+first=$(sbatch --parsable --time=00:48:00 --output="$study/logs/%x-%j.log" \
+  training/reuse/native.sbatch forecast 8 "$panel")
+```
+
+3. Require a successful controlled run for the two native comparisons. Jobs 14395360 and 14395362 repeat the interleaved arms between opposite SGLang process orders. The eight questions measure complete, graded GSM8K answers. The mixed panel uses 30 responses capped at 128 tokens.
+
+```bash
+sbatch --dependency="afterok:$first" --kill-on-invalid-dep=yes --time=02:15:00 \
+  --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspine-forecast 8 "$panel" "$kernel"
+sbatch --dependency="afterok:$first" --kill-on-invalid-dep=yes --time=02:30:00 \
+  --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspine-forecast 30 "$panel" "$kernel"
+```
+
+4. Inspect `controlled/checks.json`. Under `forecast`, the two prefixes deliberately force advances of 24, one and 13 after the first proposal. Compare the same hidden states and the same token columns. Review any differences in scores or sets of 16 candidates before attributing changes to the selected vocabulary. The setup rows give elapsed time and PyTorch allocation readings for creating each graph and matrix in a warm process. The reading includes previously loaded methods. Use the before and after values when reporting the incremental allocation.
+5. Compare the combined 32,768-token method with the frequency method that starts with a full call. Both share the first draft and matrix capacity. Compare both methods with unrestricted DSpine at 23 positions. Each GPU timer includes the prompt, first full pass when required, vocabulary selection, weight gathering, verification and completion. The per-request score count is 23 times the sum of projected vocabulary rows across calls. The timing records also contain a digest of the ordered matrix IDs.
+6. Include serial Qwen, ordinary Transformers, the released chain, ordinary SGLang and native DSpine in the results. Keep output agreement and accuracy distinct. Divide the time for all attempted answers by the number correct. Report the token limit and number of cutoffs in the mixed study.
+
+### Measure one Compact deployment at a time
+
+The interleaved comparison estimates speed by rotating all policies within each question. Its GPU memory peak covers all 27 methods together. The separate deployment run measures the active memory of each policy. It uses the same eight arithmetic questions, five source checkpoints, two warmup prompts and Qwen verifier. The source checks require a completed score replay.
+
+1. Set `panel` to the frozen arithmetic directory from job 14372867. From the staged release, submit the deployment run after the score replay completes.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --dependency=afterok:14393959 \
+  training/reuse/native.sbatch --isolated scores 8 "$panel"
+```
+
+2. Review `deployments.csv` for each method and pass. The benchmark loads Qwen and prepares the shared verifier once. It keeps the student weights on the CPU until it transfers a single copy for the current method. It measures transfer, runner construction and graph capture separately. Construction includes any new projection and history buffer. Two warmup prompts precede timing. The run includes ordinary generation through Transformers, serial generation, native Compact generation and the corresponding direct policy for each accelerated implementation.
+3. Use `base_bytes` to identify the PyTorch allocation just before transfer. The run records the peaks through setup and warmup, resets the peak counter and measures eight complete answers. The request peak includes the model and verifier. Subtract the recorded base for the additional allocation above that common state. Check the difference after release for persistent allocations. The reserved pool, active allocations and logical score operands describe different quantities. Hardware counters would be needed to measure memory traffic.
+4. Compare direct and accelerated versions within the same pass. Each version runs first twice across four deployments. The second and fourth passes reverse their preceding method and prompt order. The `charged_s` field includes the three setup times and eight full requests. It excludes shared Qwen initialization, host copying, warmup, grading and teardown. The column `first_faster_request_count` projects the first strict saving at constant mean request time. A blank indicates that the mean request time did not improve. Check the actual saving on eight requests and its variation across deployments.
+5. Use `summary.csv` to review the ranges. Each method makes 32 timed attempts on eight distinct questions. The scorer checks the allocation, prompts, stop rules, hashes, every controlled output and each proposal trace across repeats. It records native token differences and grades all answers. The private files retain the answers for independent grading. Treat these repetitions as measurements of timing stability on the same questions.
+
+### Test first-token coverage on further conversation groups
+
+The development comparison in job 14394204 suggested that the learned history read improves coverage of the first eight tokens on the ranked list. On December 13 we fixed the following test before evaluating any new groups. All twelve checkpoints come from update 256. They include the original model, the current-position adapter, denser training and the learned history read, each at seeds 42, 43 and 44.
+
+Our primary measure is the difference in first-token coverage between the learned read and dense training. A success means that Qwen's first greedy continuation token occurs in the first eight of the sixteen shortlisted candidates. Use the original causal recording with the registered cut and the original conditional ranking. Average the three paired differences for each group. Report the mean across all 256 groups, the per-seed results and a two-sided percentile interval from 10,000 resamples of whole groups with seed 20261213. Keep the fitted initializations together on every draw.
+
+We also record consecutive matches in a chain and in flexible trees with 15 and 31 positions. We measure first-token coverage at one, two, four and sixteen choices. These comparisons and a second recording from a prefix followed by single-token Qwen steps measure sensitivity. The two protocols share a cut, anchor and maximum continuation length. We retain every selected group even when Qwen stops early. The study compares rankings and paths. The GPU runs measure actual generation cost.
+
+1. From the pinned release, set `panel` to the frozen arithmetic panel from job 14372867. Before any inference, run the source and membership checks.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --branch-panel --study "$panel"
+```
+
+2. Check the summary in `panel.json`. The sampler traces training and validation turns to the generation exports and verifies the earlier 64-prompt sample. It takes the next 256 eligible groups in the same hash order. It excludes the 128 selection windows, the 256 earlier additional windows and the 64 conversation groups. It checks conversation identities and groups within the local data. It checks tokenized prompts against training inputs, earlier panels, warmups, mixed benchmarks and 32 arithmetic prompts. Two groups can originate from a shared export. These checks cover exact matches in our local data.
+3. Record the membership digest and the checksum of `panel.json` before running the evaluation. Keep `members.json` private. The sampler fixes the input identities and cut positions without evaluating any of the models.
+
+4. From revision `ab9ff81`, set `lock` to the private output directory of job 14394607. Start both recordings in one job. Job 14394646 uses the following checksum.
+
+```bash
+checksum=e22c885836a46dce42d6c25f028e9d7ad3d04b6a729578189d5ecf077a8a6f44
+sbatch --output="$study/logs/%x-%j.log" --time=06:30:00 \
+  training/reuse/mtp_replay.sbatch --branch-confirm --study "$panel" --lock "$lock" --checksum "$checksum"
+```
+
+5. After the job finishes, set `replay` to its output directory. With the analysis code in this branch, regenerate the four tables. The analysis needs only `panel.json`, `study.json` and `matches.csv`.
+
+```bash
+python -m training.reuse.branch_summary --panel "$lock" --replay "$replay" --out "$dest"
+```
+
+6. Read the single row with `primary=1` in `effects.csv`. Multiply its difference and interval by 100 to express the change in percentage points. In `seeds.csv`, divide the counts in `first8` by 256. The denominator includes short continuations. The chain and tree columns count consecutive matches across all starts. In `references.csv`, check how often the two Qwen protocols agree on their first token and on their complete continuation. The protocol comparison changes the history computation and how Qwen computes the labels.
+
+### Separate changes to the history from changes to Qwen's reference
+
+The two recording procedures can change both the earlier Qwen states supplied to Compact and the reference tokens used for scoring. A direct comparison between procedures combines the two effects. To measure each effect separately, score a fixed prediction under each reference and repeat this comparison with the other history.
+
+1. Set `lock`, `replay` and `panel` to the output directories of jobs 14394607, 14394646 and 14372867. From revision `a668765`, submit the score comparison. Job 14395159 ran it on ins021.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=01:15:00 --constraint=mem512 --mem=76G \
+  training/reuse/mtp_replay.sbatch --cross-references --study "$panel" --lock "$lock" --replay "$replay"
+```
+
+2. For each of the nine different continuations, verify the two original score rows for each checkpoint before swapping the reference tokens. The job checks all columns in both rows. Where both references are identical, the score for a given history is already known for both references.
+3. Set `cross` to the new job directory. With the analysis code at `6ddba23`, regenerate all four combinations. The comparison uses the same groups, starts and 12 fitted checkpoints throughout.
+
+```bash
+python3 -m training.reuse.cross_reference_report \
+  --lock "$lock" --replay "$replay" --cross "$cross" --out "$dest"
+```
+
+4. In `levels.csv`, use the row with `history=recorded_causal`, `reference=recorded_causal` and `metric=first8` to reproduce the original gain. For each row, divide the counts by 768. The paired estimates use the same 10,000 resamples of conversation groups. In `changes.csv`, each main effect changes one factor from the original computation to the streamed one. The `held_at` field identifies the setting of the other factor. The interaction measures how much the reference effect changes across histories.
+
+### Check how rebuilding the prefix changes Qwen and Compact
+
+1. Set `features` to job 14371435 and `contexts` to job 14393909. From revision `6252aa2`, compare both versions of the confirmed Qwen states. Job 14394020 uses 16 threads on ins043.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=02:50:00 \
+  training/reuse/ranking_probe.sbatch prefix-drift "$features" "$contexts"
+```
+
+2. In `comparisons.csv`, group rows by `pair` and layer. The field `squared` sums squared differences. The field `energy` sums the squares of the first input. Divide the two sums and take the square root for the relative error. This calculation gives 1.002% across all 384 windows and three layers in the `saved` comparison. Retain the separate maximum errors.
+3. In every eighth window starting with the first, check the seven additional comparisons. At fixed length, replacing each token from the anchor onward changed zero of 144 arrays. Comparing the long and short inputs changed 137 with the cache enabled and 137 with the cache disabled. Changing cache use alone at the shorter length changed three. These results describe 48 cases on this host.
+4. In `predictions.csv`, keep the original greedy labels fixed. Compare tree path membership, match lengths and the number of changed first choices. Rebuilding the prefix changed one 31-node match length for each model on the additional set. The total rose by one for both models.
+5. To check the labels themselves, run `fresh-reference` with the original features at revision `9f4314d`. This step generates a new greedy continuation from scratch at each prefix. Keep the original and regenerated token IDs in the private experiment directory. The public `agreement.csv` reports the first difference and the score margin at the last shared prefix.
+6. After both training and regeneration finish, use `dual-reference` at `90228cb` to grade one set of proposals with each reference. Set `references` to the results directory from step 5 and `models` to the directory from job 14393943.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=11:40:00 \
+  training/reuse/ranking_probe.sbatch fresh-reference "$features"
+sbatch --output="$study/logs/%x-%j.log" --time=01:45:00 \
+  training/reuse/ranking_probe.sbatch dual-reference "$features" "$contexts" "$models" "$references"
+```

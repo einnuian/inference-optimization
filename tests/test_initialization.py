@@ -16,6 +16,7 @@ from training.reuse.artifacts import digest, read
 from training.reuse.compact import Compact, Config
 from training.reuse.diagnostic import read_compact
 from training.reuse.initialization import draw, EXPOSURE, SEEDS
+from training.reuse.continuation import Continuation
 from training.reuse.revisit import ORIGINAL
 from training.reuse.selection import FEATURES
 from training.reuse.train import DATA_SHA, TARGET, train, validate_recipe
@@ -36,10 +37,106 @@ def tiny():
 
 
 class TestInitialization(unittest.TestCase):
+    @patch("training.reuse.initialization.Compact", new=tiny)
+    @patch("training.reuse.continuation.Continuation", new=lambda rule: Continuation(rule, TOY))
+    def test_retrieval_pair_shares_exact_initial_tensors(self):
+        for seed in SEEDS:
+            original, _ = draw(seed)
+            a, d = draw(seed, "adapter")
+            b, e = draw(seed, "same-row")
+            self.assertEqual(d, e)
+            self.assertEqual(a.rule, "adapter")
+            self.assertEqual(b.rule, "same-row")
+            for k, v in original.state_dict().items():
+                self.assertTrue(torch.equal(v, b.state_dict()[k]))
+            for rule in ("same-row", "adapter"):
+                validate_recipe(options(init_seed=seed, continuation=rule))
+                with self.assertRaises(ValueError):
+                    validate_recipe(options(init_seed=seed, continuation=rule, anchors=512))
+                with self.assertRaises(ValueError):
+                    validate_recipe(options(init_seed=seed, continuation=rule, gate="token"))
+
+    @patch("training.reuse.continuation.Continuation", new=lambda rule: Continuation(rule, TOY))
+    @patch.dict(os.environ, REUSE_COMMIT="d"*40)
+    def test_training_and_replay_of_both_arms(self):
+        target = Frozen().bfloat16()
+        panel = [([target.emb(torch.tensor([4, 3]))]*2, torch.tensor([5]), torch.tensor([6, 9]))]
+        for variant in ("adapter", "same-row"):
+            with TemporaryDirectory() as tmp, redirect_stdout(StringIO()), \
+                    patch("training.reuse.train.selection_panel", return_value=panel), \
+                    patch("training.reuse.train.MILESTONES", (0, 1)), \
+                    patch("training.reuse.initialization.check_counts") as counts, \
+                    patch("training.reuse.spacing.verify_exposure") as exposure:
+                path = Path(tmp)
+                train(options(out=path, limit=1, continuation=variant), target, [ROW]*8,
+                      [], dict(slurm="test"))
+                counts.assert_called_once()
+                exposure.assert_called_once()
+                meta = read(path/"trained.json")
+                self.assertEqual(meta["signature"]["initial_sha256"], draw(43, variant)[1])
+                self.assertEqual(meta["signature"]["continuation"], variant)
+                self.assertEqual(meta["fixed_sha256"], sha_file(path/"fixed-0001.pt"))
+                payload = torch.load(path/"fixed-0001.pt", weights_only=True)
+                payload["signature"].update(limit=256, order=ORIGINAL, model=asdict(Config()))
+                payload["best"]["step"] = 256
+                checkpoint = path/"fixed-0256.pt"
+                torch.save(payload, checkpoint)
+                receipt = dict(signature=payload["signature"], progress=dict(validated=256),
+                               fixed_sha256=sha_file(checkpoint))
+                name, model, _ = read_compact(checkpoint, receipt=receipt)
+                self.assertEqual(name, f"prefix-{variant}-64-init43-256")
+                self.assertEqual(model.rule, variant)
+                for change in [dict(continuation="aligned"), dict(anchors=512)]:
+                    altered = payload["signature"] | change
+                    torch.save(payload | dict(signature=altered), checkpoint)
+                    with self.assertRaises(ValueError):
+                        read_compact(checkpoint, receipt=receipt | dict(
+                            signature=altered, fixed_sha256=sha_file(checkpoint)))
+
+    @patch("training.reuse.continuation.Continuation", new=lambda rule: Continuation(rule, TOY))
+    @patch.dict(os.environ, REUSE_COMMIT="d"*40)
+    def test_dense_architecture_counts_and_fixed_checkpoint(self):
+        target = Frozen().bfloat16()
+        panel = [([target.emb(torch.tensor([4, 3]))]*2, torch.tensor([5]), torch.tensor([6, 9]))]
+        for rule in ("adapter", "same-row"):
+            with TemporaryDirectory() as tmp, redirect_stdout(StringIO()), \
+                    patch("training.reuse.train.selection_panel", return_value=panel), \
+                    patch("training.reuse.train.MILESTONES", (0, 1)):
+                path = Path(tmp)
+                args = options(out=path, limit=1, continuation=rule, init_seed=None, anchors=512)
+                with patch("training.reuse.initialization.check_counts") as counts:
+                    train(args, target, [ROW]*8, [], dict(slurm="test"))
+                    counts.assert_called_once()
+                    self.assertEqual(counts.call_args.args[0], 512)
+                payload = torch.load(path/"fixed-0001.pt", weights_only=True)
+                payload["signature"].update(limit=256, order=ORIGINAL, model=asdict(Config()))
+                payload["best"]["step"] = 256
+                checkpoint = path/"fixed-0256.pt"
+                torch.save(payload, checkpoint)
+                progress = dict(step=256, validated=256, anchors=850568, rows=5923351, tokens=3235040)
+                receipt = dict(signature=payload["signature"], progress=progress,
+                               fixed_sha256=sha_file(checkpoint))
+                name, model, _ = read_compact(checkpoint, receipt=receipt)
+                self.assertEqual((name, model.rule), (f"prefix-{rule}-512-256", rule))
+                for change in [dict(progress=progress | {"rows": 897637}),
+                               dict(fixed_sha256="altered")]:
+                    with self.assertRaises(ValueError):
+                        read_compact(checkpoint, receipt=receipt | change)
+                torch.save(payload | dict(progress=progress), checkpoint)
+                with self.assertRaises(ValueError):
+                    read_compact(checkpoint, receipt=receipt)
+
     def test_restrict_to_matched_pilots(self):
         for seed in SEEDS:
             for cap in EXPOSURE:
                 validate_recipe(options(init_seed=seed, anchors=cap))
+        for rule in ("same-row", "adapter"):
+            args = dict(init_seed=None, continuation=rule, anchors=512)
+            validate_recipe(options(**args))
+            for change in (dict(gpu="L40", limit=2304), dict(continuation="aligned"),
+                           dict(anchors=128), dict(gate="context"), dict(sampler="spread")):
+                with self.assertRaises(ValueError):
+                    validate_recipe(options(**(args | change)))
         for bad in (dict(init_seed=42), dict(anchors=128), dict(limit=2304), dict(gate="token"),
                     dict(continuation="aligned"), dict(mode="overlap"), dict(sampler="spread"),
                     dict(chunk=32), dict(gpu="L40"), dict(turns_per_update=512), dict(features=None),

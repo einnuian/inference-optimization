@@ -1,0 +1,7 @@
+schedule,calls,prior,offset,chain,original,half,fixed,confidence,cache_elements,cache_rows,max_abs,changed_ids,changed_scores,changed_paths
+lookup,26,85,89,3,4,4,4,4,0,0,0,0,0,0
+ranking,53,88,89,3,4,4,4,4,0,0,0,0,0,0
+single,25,85,89,3,4,4,4,4,0,0,0,0,0,0
+lookup_one_more,27,88,89,3,4,4,4,4,0,0,0,0,0,0
+ranking_one_less,52,85,89,3,4,4,4,4,0,0,0,0,0,0
+lookup_repeat,26,85,89,3,4,4,4,4,0,0,0,0,0,0

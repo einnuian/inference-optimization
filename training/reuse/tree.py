@@ -106,7 +106,8 @@ class TreeQwen(StaticQwen):
         kv = self.bank[0][0]
         self.storage = kv.new_zeros((len(self.bank), 2, *kv.shape))
         self.bank = {i: tuple(row.unbind(0)) for i, row in enumerate(self.storage.unbind(0))}
-        self.tree_graph = self.shared_graph = self.short_graph = self.long_graph = None
+        self.tree_graph = None
+        self.routed_graphs = {}
         self.captured_options = None
 
     def tree_step(self, ids, physical, depth, ancestors, *, shared=False):
@@ -119,16 +120,13 @@ class TreeQwen(StaticQwen):
         return self.step(ids, position, layout=(physical, mask), shared=shared)
 
     def routed_graph(self, nodes):
-        if nodes == 7:
-            return self.short_graph
-        if nodes == 31:
-            return self.long_graph
-        return self.shared_graph
+        return self.routed_graphs.get(nodes)
 
     @torch.inference_mode()
     def capture_tree(self, k=15, *, shared=False):
         current = self.routed_graph(k) if shared else self.tree_graph
-        if (not self.all_pos.is_cuda or current is not None or k not in ((7, 15, 31) if shared else (15,))
+        if (not self.all_pos.is_cuda or current is not None or k >= self.capacity
+                or k not in ((7, 15, 31, 47, 63) if shared else (15,))
                 or (shared and not self.ordered)
                 or self.captured_options not in (None, (self.ordered, self.uniform_norm, self.uniform_silu))):
             raise ValueError("Expected a supported tree width with consistent verifier settings")
@@ -145,12 +143,8 @@ class TreeQwen(StaticQwen):
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph, stream=worker):
                 out = self.tree_step(ids, physical, depth, visible, shared=shared)
-            if shared and k == 7:
-                self.short_graph = (graph, ids, physical, depth, visible, out)
-            elif shared and k == 31:
-                self.long_graph = (graph, ids, physical, depth, visible, out)
-            elif shared:
-                self.shared_graph = (graph, ids, physical, depth, visible, out)
+            if shared:
+                self.routed_graphs[k] = (graph, ids, physical, depth, visible, out)
             else:
                 self.tree_graph = (graph, ids, physical, depth, visible, out)
             self.captured_options = self.ordered, self.uniform_norm, self.uniform_silu
@@ -159,7 +153,7 @@ class TreeQwen(StaticQwen):
     def verify_tree(self, ids, tree, cache, *, shared=False):
         start = cache.get_seq_length()
         k = ids.size(1)
-        if (start < 1 or start+k > self.capacity or not 1 < k <= 32 or ids.shape != (1, k)
+        if (start < 1 or start+k > self.capacity or not 1 < k <= 64 or ids.shape != (1, k)
                 or tree.depth.shape != (1, k-1) or tree.visible.shape != (1, k-1, k-1)):
             raise ValueError("Invalid packed block geometry")
         physical = self.all_pos[start:start+k]
@@ -189,7 +183,12 @@ class TreeQwen(StaticQwen):
 
 
 class Proposal:
-    def __init__(self, bridge, mode):
+    def __init__(self, bridge, mode, *, depth=None, nodes=None):
+        if nodes is not None and (mode != "tree-best31-flex" or depth is not None or nodes not in (47, 63)):
+            raise ValueError("Wider trees use the full DSpine pass and a dedicated verifier graph")
+        if depth is not None and (mode != "tree-best31-flex" or depth not in (15, 23, 31)):
+            raise ValueError("Expected a 31-node DSpine tree with a supported depth")
+        self.depth, self.nodes = depth, nodes
         self.base = bridge
         self.write_layer = bridge.write_layer
         self.mode = mode
@@ -219,8 +218,12 @@ class Proposal:
         if mode in ("tree-best", "tree-best31"):
             from .best import search_tree
             self.last_grid = cand[None], scores[None]
+            if self.depth is not None:
+                if scores.shape != (31, 16, 16) or cand.shape != (31, 16):
+                    raise ValueError("Depth controls need the entire 31-position proposal")
+                scores = scores[:self.depth]
             ranking = scores if self.divisor == 1. else scores.float()/self.divisor
-            self.tree = search_tree(ranking[None], rows)
+            self.tree = search_tree(ranking[None], self.nodes or rows)
         else:
             self.tree = pack(scores[None], rows=rows, **MODES[self.mode])
         if self.mode == "tree-repair":
@@ -302,7 +305,9 @@ class TreeDraft(RivalDraft):
                     return x.index_select(1, order)
             if getattr(self, "short", None) is not None and self.short.mode == "verified":
                 self.short.accept(take(out.logits)[0])
-            if hasattr(self, "append_raw"):
+            if hasattr(self, "collect_path"):
+                self.collect_path(out, n, take)
+            elif hasattr(self, "append_raw"):
                 self.append_raw([take(out.hidden_states[j+1])[0, -self.model.c.window:] for j in self.model.c.taps], n)
             else:
                 history = [take(out.hidden_states[j+1]) for j in self.model.target_layer_ids]

@@ -12,17 +12,39 @@ from .decode import Block, ParallelDraft, decode_head
 from .extension import visibility
 from .mtp_tree import MarkovTree, MTP_TREES, TREE_SHAPES
 from .static import attention, rotate
-from .temperature import SETTINGS
+from .temperature import SETTINGS, Setting
 from .tree import MODES, Proposal, TreeDraft
 
 WINDOW = 16
 DEEP = {"dspark", "dflash-deepspec"}
 
+# All six treatments compute the entire 31-position grid. Only the tree
+# search sees a truncation. Preserve the original temperature study's arms.
+LONG_SPINE = {
+    f"graph-tree-best31-d31-first{d}{suffix}-flex-shared":
+        Setting("graph-tree-best31-flex-shared", d, 31, t)
+    for d in (15, 23, 31) for suffix, t in (("", 1.), ("-t20", 2.))
+}
+
+MID_SPINE = {
+    f"graph-tree-best31-d23{suffix}-flex-shared":
+        Setting("graph-tree-best31-flex-shared", 23, 31, t)
+    for suffix, t in (("", 1.), ("-t20", 2.))
+}
+
+# Compute the same grid at each depth. Only the number of selected nodes
+# and the corresponding verification graph change within a width comparison.
+WIDE_SPINE = {
+    f"graph-tree-best{n}-d{d}-flex-shared":
+        Setting("graph-tree-best31-flex-shared", d, n, 1.)
+    for d in (23, 31) for n in (47, 63)
+}
+
 
 def layout(pos, cursor, count, capacity, pattern):
     """Expose the prefix and only the current block, even after a short acceptance."""
     width = pattern.size(0)
-    row = pos[:WINDOW]
+    row = pos[:max(WINDOW, width)]
     mem = torch.where(row < count, cursor+row, capacity+row)
     start = cursor+count
     block = start+pos[:width]
@@ -32,6 +54,13 @@ def layout(pos, cursor, count, capacity, pattern):
 
 
 def pattern_for(key, policy, device):
+    if key == "dspine" and policy in WIDE_SPINE:
+        size = WIDE_SPINE[policy].depth + 1
+        return torch.ones((size, size), dtype=torch.bool, device=device).tril()
+    if key == "dspine" and policy in MID_SPINE:
+        return torch.ones((24, 24), dtype=torch.bool, device=device).tril()
+    if key == "dspine" and policy in LONG_SPINE:
+        return torch.ones((32, 32), dtype=torch.bool, device=device).tril()
     if (key, policy) in SETTINGS:
         policy = SETTINGS[key, policy].control
     if key == "dspark" and policy in ("graph-11-first7", "graph-open-11"):
@@ -54,17 +83,21 @@ def pattern_for(key, policy, device):
 class GraphDraft(ParallelDraft):
     """Share the model across policies. Give each policy private mutable storage."""
     def __init__(self, weights, key, policy, target, capacity=1536):
-        scale = SETTINGS.get((key, policy))
-        if scale is not None:
-            policy = scale.control
+        long = LONG_SPINE.get(policy) if key == "dspine" else None
+        middle = MID_SPINE.get(policy) if key == "dspine" else None
+        wide = WIDE_SPINE.get(policy) if key == "dspine" else None
+        scale = long or middle or wide or SETTINGS.get((key, policy))
+        control = scale.control if scale is not None else policy
         if key in {"xpress", "dspine"}:
             model, self.refiner = weights
-            if policy.startswith("graph-tree-"):
-                self.refiner = Proposal(self.refiner, policy.removeprefix("graph-").removesuffix("-shared"))
+            if control.startswith("graph-tree-"):
+                mode = control.removeprefix("graph-").removesuffix("-shared")
+                self.refiner = Proposal(self.refiner, mode, depth=long.depth if long else None,
+                                        nodes=wide.nodes if wide else None)
         else:
             model = weights
-        if key == "dspark" and policy in TREE_SHAPES:
-            mode, width, _ = TREE_SHAPES[policy]
+        if key == "dspark" and control in TREE_SHAPES:
+            mode, width, _ = TREE_SHAPES[control]
             self.refiner = MarkovTree(mode, width)
         if scale is not None:
             self.refiner.divisor = scale.divisor
@@ -72,23 +105,25 @@ class GraphDraft(ParallelDraft):
         self.key, self.capacity = key, capacity
         self.short = None
         self.pattern = pattern_for(key, policy, sample.device)
-        super().__init__(model, policy, self.pattern.size(0))
+        super().__init__(model, control, self.pattern.size(0))
+        # A round can commit every proposed token and one bonus token.
+        self.window = max(WINDOW, self.width)
         if (model.training or any(getattr(layer, attr, None) is not None for layer in model.layers
                                   for attr in ("attention_conv", "mlp_conv"))
                 or any(layer.self_attn.sliding_window is not None for layer in model.layers)
-                or capacity < 2*WINDOW):
+                or capacity < 2*self.window):
             raise ValueError("Only the released, full-attention draft layout is supported")
         self.embed = model.embed_tokens if key in DEEP else target.get_input_embeddings()
         if key not in DEEP:
             self.head = target.get_output_embeddings()
         config = model.config
         self.dim = config.head_dim
-        self.pos = torch.arange(capacity+WINDOW, device=sample.device)
+        self.pos = torch.arange(capacity+self.window, device=sample.device)
         self.rope = tuple(p[:, None] for p in model.rotary_emb(sample, self.pos[None]))
-        shape = (1, config.num_key_value_heads, capacity+WINDOW, self.dim)
+        shape = (1, config.num_key_value_heads, capacity+self.window, self.dim)
         self.bank = [(sample.new_zeros(shape), sample.new_zeros(shape)) for _ in model.layers]
         self.noise = self.pos.new_full((1, self.width), model.mask_token_id)
-        self.features = sample.new_zeros((1, WINDOW, sample.size(1)))
+        self.features = sample.new_zeros((1, self.window, sample.size(1)))
         self.before = self.pos.new_zeros((1,))
         self.previous = self.pos.new_zeros((1,))
         self.count = self.pos.new_zeros((1,))
@@ -112,8 +147,9 @@ class GraphDraft(ParallelDraft):
         for i, layer in enumerate(self.model.layers):
             self.projection(layer.self_attn, memory, self.pos[:n], cos, sin, i)
 
-    def forward(self):
-        m, width = self.model, self.width
+    def hidden(self):
+        """Compute private draft states before the output projection."""
+        m, width, stash = self.model, self.width, None
         where, visible = layout(self.pos, self.previous, self.count, self.capacity, self.pattern)
         cos, sin = (p.index_select(2, where) for p in self.rope)
         memory = m.hidden_norm(m.fc(self.features))
@@ -130,7 +166,11 @@ class GraphDraft(ParallelDraft):
             x = x + layer.mlp(layer.post_attention_layernorm(x))
             if self.key == "dspine":
                 x, stash = self.refiner.write_layer(x, self.noise, i)
-        h = m.norm(x)
+        return m.norm(x), stash
+
+    def forward(self):
+        m = self.model
+        h, stash = self.hidden()
         if self.short is not None:
             if self.key == "dspark":
                 tree = self.refiner if self.policy in TREE_SHAPES else None
@@ -157,7 +197,7 @@ class GraphDraft(ParallelDraft):
         worker = torch.cuda.Stream()
         worker.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(worker):
-            self.count.fill_(WINDOW)
+            self.count.fill_(self.window)
             for _ in range(2):
                 self.forward()
             worker.synchronize()
@@ -173,17 +213,18 @@ class GraphDraft(ParallelDraft):
         if self.short is not None:
             self.short.reset(output.logits)
         self.collect(output, prefix_size)
-        self.cursor = max(0, prefix_size-WINDOW)
+        self.cursor = max(0, prefix_size-self.window)
         if self.cursor:
             if self.slices[0].size(1) != prefix_size:
                 raise ValueError("Missing prefill features")
             self.prime(self.slices[0][:, :self.cursor])
             self.slices[0] = self.slices[0][:, self.cursor:]
 
-    def propose(self, tokens, start):
+    def stage(self, tokens, start):
+        """Load the new prefix and anchor without advancing the draft cursor."""
         current, = self.slices
         n = current.size(1)
-        if not 1 <= n <= WINDOW or start != self.cursor+n or start+self.width > self.capacity:
+        if not 1 <= n <= self.window or start != self.cursor+n or start+self.width > self.capacity:
             raise ValueError("Invalid graph draft context")
         self.slices.clear()
         self.features[:, :n].copy_(current)
@@ -194,6 +235,9 @@ class GraphDraft(ParallelDraft):
             self.short.prefix(tokens, start)
         if self.key == "xpress":
             self.before.copy_(tokens[:, start-1])
+
+    def propose(self, tokens, start):
+        self.stage(tokens, start)
         if self.graph is None:
             ids = self.forward()
         else:

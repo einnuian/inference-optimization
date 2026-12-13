@@ -20,3 +20,6 @@ sha256sum --check --quiet release.sha256
 export TRITON_CACHE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hpml-compile-XXXXX")"
 trap 'rm -rf -- "$TRITON_CACHE_DIR"' EXIT
 "$python" -B -m training.reuse.compile_ordered
+if [[ ${1:-} == --projections ]]; then
+    "$python" -B -m training.reuse.compile_kernels
+fi

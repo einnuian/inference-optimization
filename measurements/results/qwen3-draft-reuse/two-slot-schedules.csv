@@ -1,0 +1,7 @@
+panel,depth,requests,checks,fixed_pairs,best_fixed_pairs,best_fixed_split,refill,reverse,best_packing,dual_calls,solo_calls,fewer_pct
+arithmetic,15,8,146,82,77,82,78,78,74,68,10,4.87804878
+arithmetic,23,8,122,72,66,70,66,66,61,56,10,8.33333333
+arithmetic,31,8,121,72,65,71,65,64,61,56,9,9.72222222
+mixed,15,30,479,303,247,291,240,246,240,239,1,20.7920792
+mixed,23,30,465,298,241,289,234,241,233,231,3,21.4765101
+mixed,31,30,461,296,239,286,232,239,231,229,3,21.6216216

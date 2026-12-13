@@ -18,7 +18,14 @@ from .artifacts import device_info, digest, panel, read, resolve, snapshot, sour
 from .peers import resolve_peer
 
 CACHE_PROFILES = ("cache", "dspine-cache")
-PROFILES = ("dspine", "dspark", "joint", "serving", "compact", *CACHE_PROFILES)
+DEPTH_PROFILES = ("depth", "dspine-depth")
+ROUTE_PROFILES = ("adaptive", "dspine-adaptive")
+FORECAST_PROFILES = ("forecast", "dspine-forecast")
+WIDTH_PROFILES = ("width", "dspine-width")
+RETRIEVAL_PROFILES = ("retrieval-256", "retrieval-2304", "retrieval-width-42", "retrieval-width-43",
+                      "retrieval-width-44")
+PROFILES = ("dspine", "dspark", "joint", "serving", "compact", "fold", "scores", *CACHE_PROFILES, *DEPTH_PROFILES,
+            *ROUTE_PROFILES, *WIDTH_PROFILES, *FORECAST_PROFILES, *RETRIEVAL_PROFILES)
 TARGET = ("serial", "hf")
 DSPINE = ("graph-15", "graph-tree-best-flex-shared", "graph-tree-best31-flex-shared",
           "graph-tree-best31-t20-flex-shared")
@@ -26,6 +33,7 @@ DSPARK = ("graph-7", "graph-11-first7", "graph-11", "graph-open-11", "graph-15",
           "graph-tree-best-d7-w31-flex-shared", "graph-tree-best-d11-w15-flex-shared",
           "graph-tree-best-d11-w31-flex-shared", "graph-tree-best-d11-w31-t20-flex-shared")
 MIXED = 30
+MATH_COUNTS = (4, 8, 16, 24, 32)
 LIMIT = 2304
 PLUGIN = "07f326a047f1d6c2f2a10451d80799499dad1406"
 
@@ -35,6 +43,15 @@ def groups(profile):
         raise ValueError(profile)
     if profile == "serving":
         return [("target", ()), ("dspark", ()), ("dflash-author", ())]
+    if profile in WIDTH_PROFILES:
+        from .width_benchmark import ARMS
+        return [("target", ("serial",)), ("dspine", ARMS)]
+    if profile in ROUTE_PROFILES+FORECAST_PROFILES:
+        from .route_benchmark import FIXED
+        return [("target", ("serial",)), ("dspine", FIXED)]
+    if profile in DEPTH_PROFILES:
+        from .depth_benchmark import ARMS
+        return [("target", ("serial",)), ("dspine", ARMS)]
     if profile in CACHE_PROFILES:
         from .verify_requests import POLICIES
         return [("target", ("serial",)), ("dspine", POLICIES[1:])]
@@ -52,11 +69,28 @@ def controlled_methods(profile):
     if profile == "serving":
         return []
     names = [(k, p) for k, arms in groups(profile) for p in arms]
+    if profile in FORECAST_PROFILES:
+        from .forecast_checks import POLICIES
+        return names + [("dspine", p) for p in POLICIES] + [("transformers", "generate")]
+    if profile in ROUTE_PROFILES:
+        from .adaptive_depth import POLICY
+        return names + [("dspine", POLICY), ("transformers", "generate")]
+    if profile in DEPTH_PROFILES:
+        return names
     if profile in CACHE_PROFILES:
         return names + [(k+"-cache", p) for k, p in names]
     if profile == "compact":
         from .history_benchmark import METHODS
         names.extend(("compact", p) for p in METHODS)
+    if profile == "scores":
+        from .score_benchmark import methods as score_methods
+        names.extend(score_methods())
+    if profile == "fold":
+        from .fold_benchmark import methods as projection_methods
+        names.extend(projection_methods())
+    if profile in RETRIEVAL_PROFILES:
+        from .retrieval_benchmark import methods
+        names.extend(methods(profile))
     names.append(("transformers", "generate"))
     if profile in ("joint", "dspark"):
         names.append(("deepspec", "dspark"))
@@ -68,7 +102,8 @@ def engines(profile):
     if profile not in PROFILES:
         raise ValueError(profile)
     result = []
-    if profile in ("joint", "dspine", "dspine-cache"):
+    if profile in ("joint", "dspine", "dspine-cache", "dspine-depth", "dspine-adaptive", "dspine-width",
+                   "dspine-forecast"):
         result += ["sglang/target", "sglang/dspine"]
     if profile in ("joint", "dspark", "serving"):
         result += ["vllm/target", "vllm/dspark", "vllm/dspark-open-11"]
@@ -84,6 +119,13 @@ def schedule(profile):
     return [(m, 0) for m in native]+middle+[(m, 1) for m in reversed(native)]
 
 
+def question_block(items, count):
+    """Keep the first eight development questions out of the 24-question follow-up."""
+    if count not in MATH_COUNTS or [v.index for v in items] != list(range(32)):
+        raise ValueError("Expected the original ordered panel and a registered subset")
+    return items[8:] if count == 24 else items[:count]
+
+
 def requests(root, study, count, profile, *, mirrored=False):
     from transformers import AutoTokenizer
     from ..qualify_released import PROMPTS
@@ -95,15 +137,16 @@ def requests(root, study, count, profile, *, mirrored=False):
         rows = [(k, x[0].tolist()) for k, x in cases]
         warm_ids = [x[0].tolist() for _, x in warm]
         workload, cap, receipt = "mixed", 128, None
-    elif count in (4, 8, 16, 32) and study:
+    elif count in MATH_COUNTS and study:
         tok = AutoTokenizer.from_pretrained(path, local_files_only=True, trust_remote_code=False)
-        rows = [(str(item.index), item.ids) for item in verified(root, tok, study)[:count]]
+        rows = [(str(item.index), item.ids) for item in question_block(verified(root, tok, study), count)]
         warm_ids = [tokenize(tok, text) for text in PROMPTS]
         workload, cap, receipt = "gsm8k", CAP, sha_file(study/"panel.json")
     else:
         raise ValueError("Expected the mixed panel or a frozen GSM8K comparison")
+    width = 64 if profile in WIDTH_PROFILES else 32
     if (len(rows) != count or len(warm_ids) != 2 or len(set(k for k, _ in rows)) != count
-            or any(not ids or len(ids)+cap+32 > LIMIT for _, ids in rows)):
+            or any(not ids or len(ids)+cap+width > LIMIT for _, ids in rows)):
         raise ValueError("Invalid panel length, duplicate ID or missing tree capacity")
     checkpoints = {"target": str(path)}
     for key, _ in groups(profile)[1:]:
@@ -114,11 +157,29 @@ def requests(root, study, count, profile, *, mirrored=False):
                   paths=checkpoints, overlap=receipt)
     if profile == "cache" and mirrored:
         raise ValueError("Use dspine-cache to compare the two SGLang process orders")
-    if profile == "compact":
+    if profile == "depth" and mirrored:
+        raise ValueError("Use dspine-depth to compare the two SGLang process orders")
+    if profile == "width" and mirrored:
+        raise ValueError("Use dspine-width for the mirrored SGLang comparison")
+    if profile == "forecast" and mirrored:
+        raise ValueError("Use dspine-forecast for both SGLang orders")
+    if profile == "adaptive" and mirrored:
+        raise ValueError("Use dspine-adaptive to compare both SGLang process orders")
+    if profile in ("compact", "fold"):
         from .history_benchmark import CHECKPOINT, MODEL_PATH
         if mirrored or sha_file(root/"research-reuse-dec12"/MODEL_PATH) != CHECKPOINT:
             raise ValueError("Use the pinned Compact weights and interleaved request order")
         result["compact"] = CHECKPOINT
+    if profile == "scores":
+        from .score_benchmark import registered
+        if mirrored:
+            raise ValueError("Interleave score readouts directly")
+        result.update(registered(root))
+    if profile in RETRIEVAL_PROFILES:
+        from .retrieval_benchmark import registered
+        if mirrored:
+            raise ValueError("The paired training benchmark interleaves all methods directly")
+        result["students"] = registered(root, profile)
     if mirrored:
         result["mirrored"] = True
     return result
@@ -275,22 +336,51 @@ def controlled(args):
     if any(revisions[k] != Path(data["paths"][k]).name for k in revisions):
         raise ValueError("Controlled and native models use different weights")
     info["weights"] = revisions
+    if profile in DEPTH_PROFILES:
+        from .depth_benchmark import bind
+        bind(methods, checks, net, warm)
+    if profile in WIDTH_PROFILES:
+        from .width_benchmark import bind
+        bind(methods, checks, net, warm)
+    if profile in FORECAST_PROFILES:
+        from .forecast_benchmark import bind, evidence
+        bind(args.root, methods, checks, net, warm)
+    if profile in ROUTE_PROFILES:
+        from .route_benchmark import bind, evidence
+        bind(methods, checks, net, warm)
     if profile == "compact":
         from . import history_benchmark as history
         methods.update(history.methods_for(history.load(args.root).cuda(), decoder, net, capture=True))
         info["weights"]["compact"] = history.CHECKPOINT
         checks["history"] = history.checks(methods, warm)
+    if profile == "fold":
+        from .fold_benchmark import prepare as fold_methods
+        from .history_benchmark import CHECKPOINT, load as original
+        group, checks["folding"] = fold_methods(original(args.root).cuda(), decoder, net, warm, capture=True)
+        methods.update(group)
+        info["weights"]["compact"] = CHECKPOINT
+    if profile == "scores":
+        from . import score_benchmark
+        group, checks["scores"] = score_benchmark.bind(args.root, data, decoder, net, warm)
+        methods.update(group)
+        info["weights"].update(data["students"])
+    if profile in RETRIEVAL_PROFILES:
+        from . import retrieval_benchmark
+        group, checks["retrieval"] = retrieval_benchmark.bind(args.root, data, decoder, net, warm)
+        methods.update(group)
+        info["weights"].update(data["students"])
     checks["truncation"] = truncation_checks(methods, warm)
     checks["temperature"] = check_scores(methods, warm, paired_subset=True)
-    checks.update(warmup({k: v for k, v in methods.items() if k != ("compact", "native")}, warm, set(eos)))
-    if profile == "compact":
-        full, eager = methods["compact", "native"]
-        checks["outputs"]["compact/native"] = [
-            digest(run_one(full, eager, "fresh", x, 32, set(eos), audit=True)["ids"]) for _, x in warm]
+    checks.update(warmup({k: v for k, v in methods.items() if k[1] != "native"}, warm, set(eos)))
+    for (key, policy), (full, eager) in methods.items():
+        if policy == "native":
+            checks["outputs"][key+"/native"] = [
+                digest(run_one(full, eager, "fresh", x, 32, set(eos), audit=True)["ids"])
+                for _, x in warm]
     if profile in CACHE_PROFILES:
         from .cache_cost import attach
         attach(methods, checks, net, warm, set(eos))
-    else:
+    elif profile not in DEPTH_PROFILES:
         methods["transformers", "generate"] = net, None
     if ("dspark", "graph-7") in methods:
         model = methods["dspark", "graph-7"][1].model
@@ -318,8 +408,14 @@ def controlled(args):
                         result = run_one(target, draft, p, cases[i], data["cap"], set(eos))
                     counts = {key: result[key] for key in ("rounds", "accepted", "proposed")
                               if key in result}
-                    if profile in CACHE_PROFILES:
+                    if (profile in CACHE_PROFILES+DEPTH_PROFILES+ROUTE_PROFILES+WIDTH_PROFILES
+                            +FORECAST_PROFILES+RETRIEVAL_PROFILES+("fold", "scores")
+                            and k != "transformers"):
                         counts["trace"] = digest(result["events"])
+                    if profile in WIDTH_PROFILES and k == "dspine":
+                        counts["verification"] = result["events"]
+                    if profile in ROUTE_PROFILES+FORECAST_PROFILES and k == "dspine":
+                        counts.update(evidence(p, draft, result["events"]))
                     append(out, make_record(k+"/"+p, rep, i, pos, result["seconds"], result["ids"],
                                            data, **counts))
                 print("PAIRED", rep, i, flush=True)
@@ -332,7 +428,7 @@ def main():
     parser.add_argument("action", choices=("prepare", "controlled", "cpu-check", "engine", "score"))
     parser.add_argument("--gpu", choices=("A6000", "L40", "L40S"))
     parser.add_argument("--profile", choices=PROFILES)
-    parser.add_argument("--count", type=int, choices=(4, 8, 16, 30, 32))
+    parser.add_argument("--count", type=int, choices=(*MATH_COUNTS, MIXED))
     parser.add_argument("--study", type=Path)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)

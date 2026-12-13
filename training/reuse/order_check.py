@@ -26,7 +26,7 @@ def sample_paths(start, width, device):
 @torch.inference_mode()
 def test_attention(device="cuda", *, shared=False, rows=16):
     from .ordered import chronological
-    if rows not in (8, 16, 32):
+    if rows not in (8, 16, 32, 48, 64):
         raise ValueError("Invalid attention test width")
     cap = 1536
     rng = torch.Generator(device).manual_seed(42)

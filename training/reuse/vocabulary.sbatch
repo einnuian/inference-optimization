@@ -19,4 +19,14 @@ export REUSE_COMMIT=${REUSE_COMMIT:-$(basename "$PWD")}
 out="$root/research-reuse-dec12/offline/$REUSE_COMMIT/$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
 sha256sum --check --quiet release.sha256
 "$python" -B -m unittest discover -s tests -p 'test_vocabulary.py'
-exec "$python" -B -u -m training.reuse.vocabulary --root "$root" --out "$out" "$@"
+module=training.reuse.vocabulary
+if [[ ${1:-} == --physical ]]; then
+    shift
+    PYTHONPATH=.:tests "$python" -B -m unittest test_forecast_checks test_forecast_graph test_packed_head
+    module=training.reuse.forecast_cpu
+elif [[ ${1:-} == --forecast ]]; then
+    shift
+    PYTHONPATH=.:tests "$python" -B -m unittest test_forecast_vocab test_forecast_replay test_narrow
+    module=training.reuse.forecast_replay
+fi
+exec "$python" -B -u -m "$module" --root "$root" --out "$out" "$@"
