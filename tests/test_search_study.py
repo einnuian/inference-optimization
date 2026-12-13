@@ -22,7 +22,8 @@ def runs(parents, seq):
 class TestSearch(unittest.TestCase):
     def test_against_independent_heap(self):
         torch.manual_seed(43)
-        for d, width in ((7, 7), (7, 15), (15, 15), (15, 31)):
+        for d, width in ((7, 7), (7, 15), (15, 15), (15, 31),
+                         (23, 47), (23, 63), (31, 47), (31, 63)):
             x = torch.randn(3, d, 16, 16, dtype=torch.float64).log_softmax(-1)
             p = reference(x, width)
             for i, val in enumerate(x.tolist()):
@@ -51,6 +52,23 @@ class TestSearch(unittest.TestCase):
             audit(pack(x, rows=15), x)
         with self.assertRaises(ValueError):
             reference(torch.ones_like(x))
+
+    def test_each_larger_tree_preserves_every_earlier_edge_and_high_bit(self):
+        x = torch.zeros(3, 31, 16, 16)
+        x[1, :, :, 3] = 1e4
+        x[2] = torch.randn(x[2].shape, generator=torch.Generator().manual_seed(42))*5
+        x = x.log_softmax(-1)
+        full = reference(x, 63)
+        self.assertTrue(full.visible[:, -1, 62].all())
+        self.assertTrue((full.parent > 31).any())
+        for n in (31, 47):
+            part = reference(x, n)
+            for attr in ("depth", "parent", "lane"):
+                self.assertTrue(torch.equal(getattr(part, attr), getattr(full, attr)[:, :n]))
+            self.assertTrue(torch.equal(part.visible, full.visible[:, :n, :n]))
+            self.assertFalse(full.visible[:, :n, n:].any())
+        with self.assertRaises(ValueError):
+            reference(x, 64)
 
     def test_optimal_runs_by_exhaustion(self):
         for parents in itertools.product(*[range(i) for i in range(1, 6)]):

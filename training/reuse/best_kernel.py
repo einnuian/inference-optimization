@@ -18,10 +18,18 @@ def _search(logp, lanes, depth, mask, parents,
     base = batch*steps*256
     edge = tl.arange(0, cap)
     lane = edge % 16
-    bits = tl.zeros((cap,), tl.int32)
+    # The highest occupied bit is at most 62. Keeping it below the sign
+    # bit lets the reduction pick a single non-negative path against zeros.
+    if rows > 31:
+        bits = tl.zeros((cap,), tl.int64)
+        one = tl.full((), 1, tl.int64)
+        col = tl.arange(0, 64)
+    else:
+        bits = tl.zeros((cap,), tl.int32)
+        one = tl.full((), 1, tl.int32)
+        col = tl.arange(0, 32)
     level = tl.full((cap,), 1, tl.int32)
     scores = tl.load(logp+base+lane, mask=edge < 16, other=-float("inf"))
-    col = tl.arange(0, 32)
     # Assign edge numbers in order of parent creation, then by candidate
     # index. This also settles ties between equally probable continuations.
     for j in range(rows):
@@ -29,7 +37,7 @@ def _search(logp, lanes, depth, mask, parents,
         chosen = edge == top
         value = tl.max(scores, axis=0)
         d = tl.max(tl.where(chosen, level, 0), axis=0)
-        path = tl.max(tl.where(chosen, bits, 0), axis=0) | (1 << j)
+        path = tl.max(tl.where(chosen, bits, 0), axis=0) | (one << j)
         dest = batch*rows + j
         tl.store(lanes+dest, top%16)
         tl.store(depth+dest, d)
@@ -47,7 +55,7 @@ def _search(logp, lanes, depth, mask, parents,
 def from_logp(logp, rows=15):
     if (not logp.is_cuda or not logp.is_contiguous() or logp.dtype != torch.float32
             or logp.ndim != 4 or logp.shape[2:] != (16, 16) or logp.size(0) < 1
-            or logp.size(1) not in (7, 11, 15, 23, 31) or rows not in (7, 15, 31)):
+            or logp.size(1) not in (7, 11, 15, 23, 31) or rows not in (7, 15, 31, 47, 63)):
         raise ValueError("Expected a contiguous CUDA FP32 transition grid")
     n, d = logp.shape[:2]
     lane, depth, parent = torch.empty((3, n, rows), device=logp.device, dtype=torch.long).unbind(0)
