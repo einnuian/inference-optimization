@@ -797,6 +797,24 @@ We ran the calibration and bound calculations locally with PyTorch 2.9.1 on the 
 | Fitted ranking | `e2b0b74` | `5d0f6830f2b31d317bd6a3533bcea1573f41b4b2182cb4543c759f3107efdf6c` |
 | Search bounds | `2e61301` | `52c46d66885de86fff0bd1b23c43589a936a2e48cf1dd447f460fc4efb800bde` |
 
+### How the same ranking rules behave on arithmetic
+
+CPU job 14393323 on ins021 replayed the eight complete answers from the L40S development run 14391272. The [counts per answer](math-ranking-14393323.csv) cover 1,911 output tokens. Each column measures calls to Qwen after the prompt. A chain proposes one path. Each tree uses 31 nodes from the same set of 16 candidate tokens at each position. We compare four ways to score the paths.
+
+| Drafter and positions | Chain | Original tree | Half scores | Fixed penalty | Confidence penalty |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Compact, 7 | 653 | 496 | 517 | 498 | 496 |
+| DSpark, 11 | 217 | 195 | 196 | 196 | 195 |
+| DSpine, 15 | 172 | 146 | 149 | 149 | 146 |
+| DSpine, 23 | 144 | 122 | 126 | 130 | 122 |
+| DSpine, 31 | 134 | 121 | 123 | 128 | 119 |
+
+The half-score rule saved 32 checks with DSpine at depth 15 on the earlier mixed prompts. On these eight questions, it added three checks with that drafter and 21 with Compact. For Compact it required more checks on seven questions and tied on one. Changing the panel also changes the answer length distribution and the replay conditions. We treat the reversal as a warning against using one ranking rule everywhere.
+
+At depth 31, the confidence penalty saved two checks on question 2 and tied on seven questions. The [paired comparison](math-ranking-14393323-changes.csv) gives a saving of 1.65%. The 95% interval runs from 0.00% to 3.48% across 10,000 bootstrap samples drawn within the four length groups. We use seed 20261212. The number of checks indicates how much work a method can avoid on the recorded answers. Measuring time requires live generation.
+
+The replay uses `e2b0b74`. The exporter verifies every prompt, answer, stop decision and the earlier sequences of advances for the original trees. The count file has SHA-256 `c2378e2a11a1499c3a74922197e07403c24382343e306fa80f477bfcc7147648`. The comparison file has SHA-256 `e9a30e8df13ce47733bf80f0619cd176272f7e21b44973e4b048fed3c372817c`.
+
 ## How far does the published training configuration transfer?
 
 We ran the [authors' optimizer](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/deepspec/utils/optim.py) on a small BF16 tensor with a constant gradient. We recorded the learning rate before every update. We also restored the halfway checkpoint in a second optimizer. The remaining learning rates, BF16 weights and FP32 master weights agreed exactly in each [schedule](optimizer-schedule.csv).
