@@ -44,6 +44,11 @@ def validate_run(data, method, info, checks, *, two_slots=False, warm=None):
                 validate_checks(checks["folding"])
             else:
                 validate(checks["history"])
+        if data["profile"] == "scores":
+            from .score_benchmark import hashes, validate
+            hashes(data)
+            validate(checks["scores"])
+            expected.update(data["students"])
         if data["profile"] in RETRIEVAL_PROFILES:
             from .retrieval_benchmark import validate_checks, validate_hashes
             validate_hashes(data["profile"], data["students"])
@@ -231,6 +236,9 @@ def collect(folder, data):
         validate_records(records, data["count"])
     if data["profile"] in ROUTE_PROFILES:
         from .route_benchmark import validate_records
+        validate_records(records, data["count"])
+    if data["profile"] == "scores":
+        from .score_benchmark import validate_records
         validate_records(records, data["count"])
     if data["profile"] == "fold":
         from .fold_benchmark import validate_records
