@@ -13,12 +13,16 @@ from torch.nn import functional as F
 from .compact import Compact
 
 
-class Folded:
-    """Inference-only readout for the original, unmodified Compact architecture."""
+class Projection:
+    """Store W diag(gamma) P once for a supported frozen base projection."""
+
+    @staticmethod
+    def supports(model):
+        return type(model) is Compact
 
     @torch.no_grad()
     def __init__(self, model, head, *, chunk=4096):
-        if (type(model) is not Compact or model.training or head.training or
+        if (not self.supports(model) or model.training or head.training or
                 any(p.requires_grad for p in model.parameters()) or head.weight.requires_grad):
             raise ValueError("Use a frozen Compact model and output matrix")
         W, P, gamma = head.weight, model.project.weight, model.final.weight
@@ -46,6 +50,10 @@ class Folded:
     @property
     def nbytes(self):
         return self.weight.numel() * self.weight.element_size()
+
+
+class Folded(Projection):
+    """Inference-only readout for the original, unmodified Compact architecture."""
 
     def __call__(self, slots):
         # The denominator is shared by vocabulary entries within each slot.
