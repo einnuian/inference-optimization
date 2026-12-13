@@ -13,6 +13,39 @@ Each A6000 file contains timing and verification counts for one GPU allocation. 
 | [a6000-14371726.csv](a6000-14371726.csv) | Released models on all 30 prompts before the normalization fix | `0fb2255` | 1020 | `0b83317e5e7e40c9cb551dd38439e79f6e7beb3288185a64fcfa1e9935228504` |
 | [a6000-14371935.csv](a6000-14371935.csv) | Compact continuation with 1,407 matched substitutions, selected update 2,048 | `c4b6dda` | 80 | `b3c688d30dd441d27e1fdceceadc85ea361d04a879e4e1f80b5f7737c34af06f` |
 | [a6000-14372201.csv](a6000-14372201.csv) | Fixed normalization and recorded chain graphs. Exclude tree timings. | `a9f9d8b` | 420 | `a407d8e379d8b6791780df55732e9ad617e5d2f9926dbddb3b6cd79d0a5bfe6c` |
+| [a6000-14372475.csv](a6000-14372475.csv) | Our drafter and released drafters on the same card | `c4b5483` | 400 | `2979a04d643124cecd2397745e7305a3570797adc165ccd43f574af86598e927` |
+| [a6000-14373871.csv](a6000-14373871.csv) | Branching with DSpark and DSpine on 30 prompts | `347a837` | 1740 | `1986ab81f18e39a47c941691317a6da641898ec9541df2ee698c812cee57a8a5` |
+
+## Branching with our drafter and the released drafters
+
+We train a drafter called Compact from scratch. We initialize its 68.3 million parameters randomly and freeze Qwen3-8B. [Job 14372475](a6000-14372475.csv) compares our original drafter at update 2,304 with its first branching variants on one RTX A6000. All five versions returned the same 2,146 tokens as serial Qwen, including the 128-token cutoffs. Each method matched ordinary Transformers on 10 of the 20 requests.
+
+| Method | Tokens per second | GPU-seconds per 1,000 tokens | Verification calls |
+| --- | ---: | ---: | ---: |
+| Serial Qwen | 41.46 | 24.122 | 2,126 |
+| Compact, original eager chain | 63.14 | 15.838 | 1,168 |
+| Compact, captured chain | 65.29 | 15.316 | 1,168 |
+| Compact, 15 candidates | 75.36 | 13.269 | 976 |
+| DSpark, seven proposals | 137.70 | 7.262 | 454 |
+| DSpine, 15 proposals | 151.21 | 6.613 | 408 |
+| DSpine, 15 candidates | **168.90** | **5.921** | **358** |
+
+For DSpine the tree considers the second and third choices at each possible fork and keeps 15 candidates in total. The captured chain records the drafter operations for GPU replay. Both chains need the same number of checks. The recursive tree saves 192 checks and 13.36% of GPU time per token compared with the captured chain. The tree saves 16.22% compared with the original eager chain and 44.99% compared with serial Qwen.
+
+[Job 14373871](a6000-14373871.csv) tests whether the benefit of branching extends to both released drafters. The comparison covers 30 prompts, with two repeats and a 128-token cap. We hold the drafter weights and controlled Qwen implementation fixed within each pair.
+
+| Method | Tokens per second | GPU-seconds per 1,000 tokens | Verification calls |
+| --- | ---: | ---: | ---: |
+| Serial Qwen | 41.55 | 24.069 | 6,232 |
+| DSpark, seven proposals | 137.51 | 7.272 | 1,344 |
+| DSpark, eleven proposals | 145.88 | 6.855 | 1,228 |
+| DSpark, eleven positions and 31 candidates | 159.87 | 6.255 | 1,056 |
+| DSpine, 15 proposals | 158.31 | 6.317 | 1,150 |
+| DSpine, 15 positions and 31 candidates | **180.06** | **5.554** | **956** |
+
+At fixed depth the 31-candidate tree saves 8.75% of GPU time per token for DSpark and 12.08% for DSpine. Summing both repeats for each prompt, the tree saves time on 25 of 30 prompts for DSpark and 26 for DSpine. The listed methods agree on all 6,292 tokens. Each matches Transformers on 44 of 60 requests. Nineteen of the 30 answers reach the length limit.
+
+All drafter timings in these tables use the project decoder. The `native_same` column checks agreement with Transformers. Native DSpine requires a separate measurement with Tencent's plugin in SGLang. The DSpark comparison uses DeepSpec and vLLM. Use the [native evaluation protocol](../../../training/reuse/README.md#compare-each-change-with-the-released-implementation-and-ordinary-qwen) to measure those implementations.
 
 ## First reuse experiment
 
