@@ -48,9 +48,9 @@ def study_groups(suffix_ids=None):
     ]
 
 
-def bundle(args, decoder, net):
+def bundle(args, decoder, net, groups=None):
     methods, weights = {}, {}
-    for name, policies in study_groups(args.suffix_ids):
+    for name, policies in study_groups(args.suffix_ids) if groups is None else groups:
         if name == "target":
             register(methods, decoder, name, ["serial"])
             register(methods, net, name, ["hf"])
@@ -105,11 +105,13 @@ def validate_search():
     return len(x)
 
 
-def qualification(target, decoder, warm, compact):
+def qualification(target, decoder, warm, compact, *, wide=False):
     details = dict(matrix=tiles(target), grids=validate_search())
     decoder.uniform_norm = decoder.uniform_silu = True
     decoder.capture([1, 8, 12, 16])
     decoder.capture_tree(shared=True)
+    if wide:
+        decoder.capture_tree(k=31, shared=True)
     if compact:
         decoder.capture_tree(k=7, shared=True)
     details["widths"] = [verify(target, decoder, ids, top=16) for _, ids in warm]
@@ -120,7 +122,7 @@ def qualification(target, decoder, warm, compact):
     details["routes"] = []
     for n in (63, 64, 511, 2047):
         ids = history.repeat(1, 1+n//history.size(1))[:, :n].contiguous()
-        for rows in ([8, 16] if compact else [16]):
+        for rows in ([8, 16] if compact else [16]) + ([32] if wide else []):
             checked = routed_model_check(decoder, ids, shared=True, rows=rows)
             details["routes"].append(dict(prefix=n, width=rows, **checked))
     return details

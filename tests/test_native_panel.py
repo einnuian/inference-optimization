@@ -1,0 +1,81 @@
+"""Native baselines, prefix eligibility, and EOS accounting for paired decoding."""
+from types import SimpleNamespace as NS
+import unittest
+
+import torch
+
+from training.reuse.graphdraft import GraphDraft, pattern_for
+from training.reuse.native_engine import sgl_options, sgl_usage
+from training.reuse.native_panel import PROFILES, controlled_methods, engines, make_record, validate_ids
+from training.reuse.temperature import check_scores
+
+try:
+    from test_graphdraft import Toy
+except ImportError:
+    from .test_graphdraft import Toy
+
+
+class NativePanelTests(unittest.TestCase):
+    def test_baselines(self):
+        for profile in PROFILES:
+            official = engines(profile)
+            controlled = controlled_methods(profile)
+            self.assertEqual(len(set(controlled)), len(controlled))
+            self.assertIn(("target", "serial"), controlled)
+            self.assertIn(("transformers", "generate"), controlled)
+            if profile != "dspark":
+                self.assertIn("sglang/dspine", official)
+                self.assertIn("sglang/target", official)
+                self.assertIn(("dspine", "graph-15"), controlled)
+            if profile != "dspine":
+                self.assertIn("vllm/dspark", official)
+                self.assertIn("vllm/target", official)
+                self.assertIn(("deepspec", "dspark"), controlled)
+                self.assertIn(("dspark", "graph-7"), controlled)
+
+    def test_truncate_only_after_eleven_predictions(self):
+        torch.manual_seed(2)
+        m = Toy().eval()
+        ids = torch.tensor([[8, 4, 3, 6]])
+        y = NS(hidden_states=[torch.randn(1, 3, 16) for _ in range(4)])
+        output = []
+        for p in ("graph-11", "graph-11-first7"):
+            graph = GraphDraft(m, "dspark", p, None, 64)
+            graph.begin(ids, y, None, 3)
+            output.append(graph.propose(ids, 3)[0].ids)
+            self.assertEqual(m.logits.shape, (1, 11, 41))
+        self.assertEqual(output[1].shape, (1, 7))
+        self.assertTrue(torch.equal(output[0][:, :7], output[1]))
+        stair = pattern_for("dspark", "graph-11-first7", "cpu")
+        self.assertTrue(stair[:, :7].all())
+        self.assertFalse(stair[:7, 7:].any())
+        self.assertTrue(pattern_for("dspark", "graph-open-11", "cpu").all())
+
+    def test_native_configuration_and_activity(self):
+        paths = {"target": "frozen", "dspine": "native"}
+        a, b = (sgl_options(k, paths) for k in paths)
+        self.assertEqual({k: b[k] for k in a}, a)
+        self.assertFalse(any(k.startswith("speculative_") for k in a))
+        self.assertTrue(a["disable_radix_cache"])
+        self.assertEqual(b["speculative_num_draft_tokens"], 16)
+        counts = dict(spec_verify_ct=2, spec_num_proposed_drafts=30, spec_num_correct_drafts=12)
+        self.assertEqual(sgl_usage(counts, 15, "dspine")["rounds"], 2)
+        self.assertEqual(sgl_usage({}, 15, "target")["rounds"], 0)
+        for meta, name in [({}, "dspine"), (counts, "target"), (counts | dict(spec_verify_ct=1), "dspine")]:
+            with self.assertRaises(ValueError):
+                sgl_usage(meta, 15, name)
+
+    def test_stop_and_time(self):
+        validate_ids([1, 2, 3], 3, [8])
+        validate_ids([1, 8], 3, [8])
+        for ids in ([], [1, 8, 2], [False, 8], [2, -1, 8], [1], [1, 2, 3, 4]):
+            with self.assertRaises(ValueError):
+                validate_ids(ids, 3, [8])
+        for s in (0, float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                make_record("x", 0, 0, 0, s, [8], dict(cap=3, eos=[8], inputs=[[1]]))
+
+    def test_paired_subset_requires_unmodified_tree(self):
+        methods = {("dspine", "graph-tree-best31-t20-flex-shared"): (None, None)}
+        with self.assertRaisesRegex(ValueError, "unit-temperature"):
+            check_scores(methods, [], paired_subset=True)

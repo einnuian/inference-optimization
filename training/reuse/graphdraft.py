@@ -34,6 +34,8 @@ def layout(pos, cursor, count, capacity, pattern):
 def pattern_for(key, policy, device):
     if (key, policy) in SETTINGS:
         policy = SETTINGS[key, policy].control
+    if key == "dspark" and policy in ("graph-11-first7", "graph-open-11"):
+        return visibility(11, "open" if policy == "graph-open-11" else "stair", device)
     if key == "dspark" and policy in TREE_SHAPES:
         return visibility(TREE_SHAPES[policy][2], "stair", device)
     if key in DEEP and policy in ("graph-7", "graph-11", "graph-15", "graph-open"):
@@ -198,6 +200,9 @@ class GraphDraft(ParallelDraft):
             self.graph.replay()
             ids = self.output
         self.cursor = start
+        if self.key == "dspark" and self.policy == "graph-11-first7":
+            # Pay for all eleven predictions. Give the verifier only the first seven.
+            ids = ids[:, :7]
         return Block(ids, None), False
 
     def update(self, output, block, proposal, target_ids, n, committed):
