@@ -1303,6 +1303,16 @@ sbatch --output="$study/logs/%x-%j.log" --mem=56G --time=02:25:00 \
 
 8. Within each allocation, compare every checkpoint's native chain with ordinary Qwen using `target/hf`. Compare `graph-7` and the two trees against `target/serial`. Also check `transformers/generate` and the native chain of each checkpoint. The primary width comparison uses the learned history model at 15 candidates and the original at 31. Compare both models at 15 and at 31 to separate architecture from width. Check output identity, numerical grades, GPU time per token and GPU time per correct answer. Mixed prompts use a 128-token limit and lack answer grades.
 
+### Select a vocabulary once from the first DSpine proposal
+
+On the first ten development responses, job 14373604 needed 171 checks for a 31-node tree with the full vocabulary. Restricting DSpine to the 32,768 most frequent training tokens increased the count to 175. The four extra checks might consume the time saved by the smaller projection. We test whether the first proposal helps choose a better list for each request.
+
+The drafter scores all vocabulary entries on the first call. For each token, take its largest log probability over the proposed positions. Reserve 1,024 rows in a fixed-size output matrix. Keep the most frequent training tokens in the other rows. Use the reserved space to hold tokens that score well at any position in the first draft. In the combined version, insert distinct tokens from the last 512 input positions, including the anchor, before filling the remaining space. Break score ties by global token ID. Freeze the list until the end of the request. Every verifier call retains the full Qwen vocabulary.
+
+Use identical total capacities of 8,192 and 32,768. Compare frequency alone, frequency after a full first pass, input tokens with frequency filling the spare rows, scores alone and input tokens followed by scores. The full first pass gives the four full-first methods the same starting point. The first-pass control separates the benefit of scoring all entries once from the benefit of the list itself.
+
+The primary screening comparison uses 23 draft positions, 31 best-first nodes and 32,768 entries. Compare the combined list with the control that uses frequency after a full first pass. Also compare both with unrestricted DSpine. Reproduce the earlier 171 and 175 counts with the original 15-position protocol. Then compute the first draft using Qwen states from the prompt alone. Keep the new and earlier protocols separate. Preserve the ten and twenty development responses as separate panels. Both sets have already informed earlier studies. A fixed-answer replay measures checks. Full GPU timing must include list selection, weight gathering, proposal generation and verification.
+
 ### Measure one Compact deployment at a time
 
 The interleaved comparison estimates speed by rotating all policies within each question. Its GPU memory peak covers all 27 methods together. The separate deployment run measures the active memory of each policy. It uses the same eight arithmetic questions, five source checkpoints, two warmup prompts and Qwen verifier. The source checks require a completed score replay.
