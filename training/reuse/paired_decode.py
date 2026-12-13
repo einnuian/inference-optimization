@@ -114,6 +114,31 @@ def advance(bank, request, top, output, evidence, cap, eos, audit):
         draft.slices.append(torch.cat(states, dim=-1))
 
 
+def verify_round(engine, active, policy, cap, eos, joint, audit, finished):
+    """Verify each active request exactly once. Call the host once for all decisions."""
+    items = [proposal(engine, r, policy, len(active)) for r in active]
+    blocks = [b for b, _ in items]
+    if joint:
+        outputs = engine.verify(blocks)
+        calls = 1
+    else:
+        outputs = [engine.verify([b])[0] for b in blocks]
+        calls = len(blocks)
+    tops = [o.logits.argmax(-1) for o in outputs]
+    # Synchronize once for both requests, including in the separate control.
+    pieces = [torch.cat((b.tokens[:, 1:], parents, best), 1)[0]
+              for (b, parents), best in zip(items, tops, strict=True)]
+    evidence = torch.cat(pieces).tolist()
+    begin = 0
+    for r, top, out, part in zip(active, tops, outputs, pieces, strict=True):
+        end = begin+part.numel()
+        advance(engine.banks[r.owner], r, top, out, evidence[begin:end], cap, eos, audit)
+        if finished is not None and not r.active(cap, eos):
+            finished(r.owner)
+        begin = end
+    return calls
+
+
 @torch.inference_mode()
 def generate(engine, prompts, drafts, policy, cap, eos, *, joint, audit=False, finished=None):
     """The controls use identical prefill, draft, host decisions and cache commits."""
@@ -129,26 +154,7 @@ def generate(engine, prompts, drafts, policy, cap, eos, *, joint, audit=False, f
             finished(i)
     calls = 0
     while active := [r for r in pair if r.active(cap, eos)]:
-        items = [proposal(engine, r, policy, len(active)) for r in active]
-        blocks = [b for b, _ in items]
-        if joint:
-            outputs = engine.verify(blocks)
-            calls += 1
-        else:
-            outputs = [engine.verify([b])[0] for b in blocks]
-            calls += len(blocks)
-        tops = [o.logits.argmax(-1) for o in outputs]
-        # Synchronize once for both requests, including in the separate control.
-        pieces = [torch.cat((b.tokens[:, 1:], parents, best), 1)[0]
-                  for (b, parents), best in zip(items, tops, strict=True)]
-        evidence = torch.cat(pieces).tolist()
-        begin = 0
-        for r, top, out, part in zip(active, tops, outputs, pieces, strict=True):
-            end = begin+part.numel()
-            advance(engine.banks[r.owner], r, top, out, evidence[begin:end], cap, eos, audit)
-            if finished is not None and not r.active(cap, eos):
-                finished(r.owner)
-            begin = end
+        calls += verify_round(engine, active, policy, cap, eos, joint, audit, finished)
     if audit:
         for r in pair:
             audit_tree(r.steps, r.answer, eos, cap)
