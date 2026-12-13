@@ -1049,3 +1049,25 @@ The first paired release (`daacc9b`) records elapsed time for a whole pair. The 
 1. In `groups.csv`, read `latency_a` and `latency_b` with the `endpoint` column. For `host_tokens`, the decoder has the complete answer on the CPU. For `single_return`, the earlier one-request decoder has returned the answer. For `batch_return`, Transformers or SGLang has returned both answers together. A synchronous batch exposes a single return time. The two equal values describe that interface. The engine may finish its internal calculations for one answer earlier.
 2. For the extra timed passes, check the two delivered lengths and grades alongside the primary results. The observation records when the first answer finishes even when the second answer reaches the length limit. Subtract `mean_first_ready_s` from `mean_both_ready_s` to find the average gap between completions.
 3. In `totals.csv`, inspect `tracked_same_groups`. The time ratio divides elapsed time with completion clocks by the original elapsed time. Reporting the ratio requires identical sequences and counters across both passes in every group. Run variation and the cost of collecting the extra times both affect this ratio. The primary throughput and cost calculations use the original timing pass only.
+
+### Start a new answer when one of two requests finishes
+
+The fixed schedule waits for both answers before reading the next two prompts. The refill schedule starts the oldest waiting request as soon as a slot opens. Every request arrives at time zero. A slot holds the confirmed tokens, draft state and attention cache for one answer. The new prompt uses the same GPU and can delay the ongoing answer. A lower count of shared verification calls can coincide with a longer wait for some requests.
+
+1. From the release directory, test the two schedules on the eight arithmetic questions. Set `answers`, `panel` and `kernel` as in the paired comparison. The CPU check uses 16 threads, a 512-token limit and ordinary Qwen generation for each question. For each of seven decoding methods, it saves a trace for each schedule.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=03:15:00 training/reuse/ranking_probe.sbatch stream "$answers"
+```
+
+2. After the CPU check, run the controlled comparison on one A6000, L40 or L40S. The first GPU command tests both schedules in the same process. The other two commands also run ordinary SGLang and native DSpine on the same device. Each native method runs once before and once after the controlled measurements, with the order reversed on the second pass. The arithmetic panel allows 2,048 tokens per answer. The mixed panel stops at 128 and carries no answer grades.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" --time=01:15:00 training/reuse/native.sbatch --queue width 8 "$panel"
+sbatch --output="$study/logs/%x-%j.log" --time=02:25:00 training/reuse/native.sbatch --queue --mirrored dspine-width 8 "$panel" "$kernel"
+sbatch --output="$study/logs/%x-%j.log" --time=03:05:00 training/reuse/native.sbatch --queue --mirrored dspine-width 30 "$panel" "$kernel"
+```
+
+3. In `comparisons.csv`, compare `refill/depth31` with `pairs/depth31` to test scheduling at a fixed proposal size. Check ordinary Qwen, the released DSpine chain and the two native processes alongside each result. Separate the change from sharing two calls in the earlier paired experiment. To test whether a single active request benefits from 63 candidates, compare `expand` and `clipped` within the same schedule. Both construct 63 candidates. Both verify 31 while two requests are active. Only `expand` verifies all 63 while one request is active.
+4. In `queues.csv`, count one elapsed duration per queue. Each method processes the original and reversed question order twice. Method positions reverse between repeats within each direction. The four queues measure repeatability and order dependence on the same questions. Divide their combined duration by the total number of generated tokens for GPU-seconds per token. For arithmetic, divide that same duration by all correct answers for GPU-seconds per correct answer. Include time spent on wrong and incomplete answers. The field `exact_output_speedup` requires identical generated tokens for every matched request. The throughput ratio uses the token count for each method.
+5. In `answers.csv`, compare each request’s time from arrival until the host observes its complete answer. The controlled decoder returns individual answers to host memory (`host_tokens`). The synchronous Transformers call exposes each pair together (`pair_return`). SGLang accepts the full queue with at most two active requests and exposes all answers together (`queue_return`). The last two clocks measure when the interface returns. Internal completion times for those engines remain unknown. Use total queue time to compare throughput across engines.
