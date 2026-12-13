@@ -333,6 +333,7 @@ def replay(args, target, models):
         raise ValueError("Unverified teacher features")
     rows = [json.loads(line) for line in data.read_text().splitlines()]
     stats, count = {}, 0
+    trace_frame = None
     with (args.out / "predictions.jsonl").open("x") as stream:
         for path, checksum in sorted(manifest["features"].items()):
             if Path(path).name != path or sha_file(args.replay/path) != checksum:
@@ -346,10 +347,22 @@ def replay(args, target, models):
                 for name, model in models.items():
                     metrics = compact_score(model, target, frame, teacher, trace_ranks=args.trace_ranks)
                     emit(stats, frame, row, name, metrics)
+                if row["id"] == args.trace_window:
+                    if trace_frame is not None:
+                        raise ValueError("Repeated window identifier")
+                    trace_frame = frame, row["models"]
                 append(stream, row)
                 count += 1
     if count != len(rows):
         raise ValueError("Missing rows")
+    if args.trace_window is not None:
+        from .rounding import platform, probe
+        if trace_frame is None:
+            raise ValueError("Window identifier missing from verified replay")
+        frame, observed = trace_frame
+        results = {k: probe(m, target, frame, observed[k]["hits"]) for k, m in models.items()}
+        write_json(args.out/"rounding.json", dict(window=args.trace_window,
+                   platform=platform(), results=results))
     return {}, stats
 
 
@@ -362,9 +375,12 @@ def main():
     parser.add_argument("--extra", type=int, default=256)
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--trace-ranks", action="store_true", help="Audit each greedy continuation after drafting")
+    parser.add_argument("--trace-window", help="Inspect CPU arithmetic on one recorded window after replay")
     args = parser.parse_args()
     if args.trace_ranks and args.replay is None:
         parser.error("--trace-ranks requires --replay")
+    if args.trace_window is not None and args.replay is None:
+        parser.error("--trace-window requires --replay")
     args.out.mkdir(parents=True, exist_ok=False)
     if args.extra < 0:
         raise ValueError("Invalid validation cohort")
@@ -383,7 +399,8 @@ def main():
                                         split="validation_selection", revision=TARGET)) as rows:
             check_data(data, tr, rows)
             features, summary = validate(args, target, rows, models, revisions, eos)
-    write_json(args.out/"complete.json", dict(revisions=revisions, teacher=TARGET, data=DATA_SHA,
+    audit = {"rounding_sha256": sha_file(args.out/"rounding.json")} if args.trace_window else {}
+    write_json(args.out/"complete.json", dict(revisions=revisions, teacher=TARGET, data=DATA_SHA, **audit,
                release=os.environ["REUSE_COMMIT"], torch=str(torch.__version__), summary=summary,
                sha256=sha_file(args.out/"predictions.jsonl"), features=features,
                replay=sha_file(args.replay/"complete.json") if args.replay else None))

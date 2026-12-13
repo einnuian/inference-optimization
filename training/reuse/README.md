@@ -261,6 +261,28 @@ Add `--trace-ranks` to a compact validation replay with `--replay "$panel"`. Aft
 
 Run `python3 -m training.reuse.on_path "$panel" --replay "$paired_replay"` to compare two hypothetical trees with fourteen nodes each. One tree follows both leading choices at the root for seven positions. The other places a single second choice at each of the seven positions along the main path. The summary also counts how far the model would advance with the opening token supplied or its first mistake corrected. A supplied token contributes to the total. The analysis leaves the checkpoint selection and the GPU timings unchanged.
 
+### Reproducing a CPU disagreement
+
+Two replays of the same public replacement weights disagree on one additional validation window. Keep the two checkpoints, saved Qwen vectors, software revision and thread count fixed. Request only CPUs on each node type. The A6000 constraint identifies hosts with the earlier CPU configuration.
+
+1. Set `study` to the experiment directory and use the frozen panel from job 14371435. From the checked release directory, run these commands.
+
+```bash
+panel="$study/offline/cee8f2a1f9714c5394acd5f6bdaae3e4c9041f2c/14371435-0"
+original="$study/training/adcd65113cab0e5d2965c3a8cb53231b0b829254/A6000-prefix-2304/last.pt"
+public="$study/training/c4b6dda84a312ff12b0161345ed35226227fe735/A6000-matched-extra/last.pt"
+window=e54bff1fd61c1167d3489aceebf177d9f661747a71f6c81625b5d245bf05a514
+for host in mem512 A6000; do
+    sbatch --constraint="$host" --cpus-per-task=16 training/reuse/diagnostic.sbatch \
+        --replay "$panel" --trace-window "$window" --compact "$original" "$public"
+done
+```
+
+2. Check the model digests and panel digest in each `complete.json`. Compare the per-window results in `predictions.jsonl` for each model and both validation groups.
+3. In `rounding.json`, compare the CPU models and the second proposal on the recorded window. A positive gap means Qwen's token has the highest score. At zero the smallest token ID wins the tie. A negative gap favors a competitor.
+
+The diagnostic runs after scoring. It first reproduces the recorded prefix. It then forces the math attention backend, disables oneDNN or promotes the same BF16 values to FP32 in three independent passes. The trace keeps the unmodified greedy labels in every pass. A shared outcome under a given setting can narrow the cause. These single-window interventions leave the full replay totals unchanged.
+
 ## How much weight should alternative paths receive?
 
 We compare the unmodified tree search with two versions that divide the transition scores by 1.5 or 2 before normalization. The divisor changes how many nodes the search assigns to competing paths. Each row keeps the same leading token. Qwen verifies the resulting tree with its ordinary greedy rule.
