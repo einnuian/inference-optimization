@@ -1320,6 +1320,22 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/mtp_replay.sbatch --branc
 2. Check the summary in `panel.json`. The sampler traces training and validation turns to the generation exports and verifies the earlier 64-prompt sample. It takes the next 256 eligible groups in the same hash order. It excludes the 128 selection windows, the 256 earlier additional windows and the 64 conversation groups. It checks conversation identities and groups within the local data. It checks tokenized prompts against training inputs, earlier panels, warmups, mixed benchmarks and 32 arithmetic prompts. Two groups can originate from a shared export. These checks cover exact matches in our local data.
 3. Record the membership digest and the checksum of `panel.json` before running the evaluation. Keep `members.json` private. The sampler fixes the input identities and cut positions without evaluating any of the models.
 
+4. From revision `ab9ff81`, set `lock` to the private output directory of job 14394607. Start both recordings in one job. Job 14394646 uses the following checksum.
+
+```bash
+checksum=e22c885836a46dce42d6c25f028e9d7ad3d04b6a729578189d5ecf077a8a6f44
+sbatch --output="$study/logs/%x-%j.log" --time=06:30:00 \
+  training/reuse/mtp_replay.sbatch --branch-confirm --study "$panel" --lock "$lock" --checksum "$checksum"
+```
+
+5. After the job finishes, set `replay` to its output directory. With the analysis code in this branch, regenerate the four tables. The analysis needs only `panel.json`, `study.json` and `matches.csv`.
+
+```bash
+python -m training.reuse.branch_summary --panel "$lock" --replay "$replay" --out "$dest"
+```
+
+6. Read the single row with `primary=1` in `effects.csv`. Multiply its difference and interval by 100 to express the change in percentage points. In `seeds.csv`, divide the counts in `first8` by 256. The denominator includes short continuations. The chain and tree columns count consecutive matches across all starts. In `references.csv`, check how often the two Qwen protocols agree on their first token and on their complete continuation. The protocol comparison changes the history computation and how Qwen computes the labels.
+
 ### Check how rebuilding the prefix changes Qwen and Compact
 
 1. Set `features` to job 14371435 and `contexts` to job 14393909. From revision `6252aa2`, compare both versions of the confirmed Qwen states. Job 14394020 uses 16 threads on ins043.
