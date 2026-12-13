@@ -484,6 +484,19 @@ sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored 
 
 For the cache effect, keep the method after the slash fixed. For the tree effect, keep the verifier fixed and compare each tree with `graph-15` and serial Qwen. For the native comparison, use `sglang/dspine` and `sglang/target` on the same GPU. A single GPU runs every method at batch size one.
 
+### Check the remaining 24 questions separately
+
+1. After the initial eight questions, select the unscaled tree with 31 candidates and fused cache writes for the follow-up. Compare it with the same verifier running serial Qwen and the DSpine chain. Compare the tree separately with native SGLang DSpine and ordinary SGLang on the same GPU.
+2. From the verified release, pass `24` for the last 24 questions in the frozen panel. The runner uses positions 8 through 31, with six questions in each length quartile. Counts of 4, 8, 16 and 32 select the corresponding prefix of the panel.
+
+```bash
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch cache 24 "$panel"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/native.sbatch --mirrored dspine-cache 24 "$panel" "$kernel"
+```
+
+3. Inspect `requests.json` for the original panel labels and compare input digests across runs. The scorer pairs each local row with its original question and answer key. Each repeat uses the full time of every attempt, including unsuccessful answers. Pair the repeats when resampling questions within a quartile.
+4. Report the seconds per correct answer, correct count, end-of-sequence count, token agreement and time per 1,000 tokens for each method. Keep allocations separate. The 24 questions test transfer beyond the pilot on the same GSM8K development split.
+
 ### Prepare the engines
 
 1. Follow the [release instructions](#run-and-verify) and set `panel` to the directory containing the frozen GSM8K `panel.json`. Keep the verified model snapshots, peer sources and runtime directories in place. Use the existing [vLLM environment](../../baselines/hspec-setup.md) for DSpark and the [CUDA 12.9 image](../../baselines/sglang-setup.md) for DSpine.

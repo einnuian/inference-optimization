@@ -61,7 +61,7 @@ class TestPairedCost(unittest.TestCase):
         self.assertEqual(summary["serving_dspark_ratio"], "")
 
     def test_question_length_strata_and_batch_draws(self):
-        for n in (4, 8, 16, 32):
+        for n in (4, 8, 16, 24, 32):
             for b in (1, 4):
                 w = resamples(n, b, 300)
                 np.testing.assert_array_equal(w, resamples(n, b, 300))

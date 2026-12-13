@@ -16,6 +16,23 @@ except ImportError:
 
 
 class NativePanelTests(unittest.TestCase):
+    def test_followup_keeps_original_indices_and_grades(self):
+        from training.reuse.math_panel import Item
+        from training.reuse.native_panel import question_block
+        items = [Item(i, [i+1], str(i+10)) for i in range(32)]
+        pilot = question_block(items, 8)
+        other = question_block(items, 24)
+        self.assertEqual(pilot+other, items)
+        self.assertEqual([x.gold for x in other], list(map(str, range(18, 42))))
+        self.assertEqual([x.ids for x in other], [[j] for j in range(9, 33)])
+        for n in (4, 8, 16, 32):
+            self.assertEqual(question_block(items, n), items[:n])
+        for invalid in (items[:24], items[8:]+items[:8], items[:31]+[items[0]]):
+            with self.assertRaises(ValueError):
+                question_block(invalid, 24)
+        with self.assertRaises(ValueError):
+            question_block(items, 20)
+
     def test_baselines(self):
         for profile in PROFILES:
             official = engines(profile)

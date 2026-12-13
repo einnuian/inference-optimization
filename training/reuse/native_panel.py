@@ -26,6 +26,7 @@ DSPARK = ("graph-7", "graph-11-first7", "graph-11", "graph-open-11", "graph-15",
           "graph-tree-best-d7-w31-flex-shared", "graph-tree-best-d11-w15-flex-shared",
           "graph-tree-best-d11-w31-flex-shared", "graph-tree-best-d11-w31-t20-flex-shared")
 MIXED = 30
+MATH_COUNTS = (4, 8, 16, 24, 32)
 LIMIT = 2304
 PLUGIN = "07f326a047f1d6c2f2a10451d80799499dad1406"
 
@@ -84,6 +85,13 @@ def schedule(profile):
     return [(m, 0) for m in native]+middle+[(m, 1) for m in reversed(native)]
 
 
+def question_block(items, count):
+    """Keep the first eight development questions out of the 24-question follow-up."""
+    if count not in MATH_COUNTS or [v.index for v in items] != list(range(32)):
+        raise ValueError("Expected the original ordered panel and a registered subset")
+    return items[8:] if count == 24 else items[:count]
+
+
 def requests(root, study, count, profile, *, mirrored=False):
     from transformers import AutoTokenizer
     from ..qualify_released import PROMPTS
@@ -95,9 +103,9 @@ def requests(root, study, count, profile, *, mirrored=False):
         rows = [(k, x[0].tolist()) for k, x in cases]
         warm_ids = [x[0].tolist() for _, x in warm]
         workload, cap, receipt = "mixed", 128, None
-    elif count in (4, 8, 16, 32) and study:
+    elif count in MATH_COUNTS and study:
         tok = AutoTokenizer.from_pretrained(path, local_files_only=True, trust_remote_code=False)
-        rows = [(str(item.index), item.ids) for item in verified(root, tok, study)[:count]]
+        rows = [(str(item.index), item.ids) for item in question_block(verified(root, tok, study), count)]
         warm_ids = [tokenize(tok, text) for text in PROMPTS]
         workload, cap, receipt = "gsm8k", CAP, sha_file(study/"panel.json")
     else:
@@ -332,7 +340,7 @@ def main():
     parser.add_argument("action", choices=("prepare", "controlled", "cpu-check", "engine", "score"))
     parser.add_argument("--gpu", choices=("A6000", "L40", "L40S"))
     parser.add_argument("--profile", choices=PROFILES)
-    parser.add_argument("--count", type=int, choices=(4, 8, 16, 30, 32))
+    parser.add_argument("--count", type=int, choices=(*MATH_COUNTS, MIXED))
     parser.add_argument("--study", type=Path)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)

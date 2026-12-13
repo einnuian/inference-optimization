@@ -21,7 +21,7 @@ if [[ ${1:-} == --mirrored ]]; then
     shift
 fi
 profile=${1:?Pass dspine, dspark, serving, joint, compact, cache or dspine-cache}
-count=${2:?Pass 30 for mixed or 4, 8, 16 or 32 for scored}
+count=${2:?Pass 30 for mixed, 24 for the follow-up, or 4, 8, 16 or 32 for scored prefixes}
 panel=${3:?Pass the frozen GSM8K directory}
 kernel=${4:-}
 case "$profile" in
@@ -30,7 +30,7 @@ case "$profile" in
     compact|cache) test -z "$kernel" && test "${#mode[@]}" = 0 ;;
     *) exit 2 ;;
 esac
-case "$count" in 4|8|16|30|32) ;; *) exit 2 ;; esac
+case "$count" in 4|8|16|24|30|32) ;; *) exit 2 ;; esac
 test "$#" -le 4
 test -s "$panel/panel.json"
 case "$(nvidia-smi --query-gpu=name --format=csv,noheader | sort -u)" in

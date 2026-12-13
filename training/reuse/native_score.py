@@ -13,7 +13,7 @@ from .joint import order_for
 from .math_panel import grade, verified
 from .native_engine import sgl_options, sgl_usage, vllm_config
 from .native_panel import (CACHE_PROFILES, MIXED, PLUGIN, controlled_methods, engines, groups,
-                           make_record, requests, schedule)
+                           make_record, question_block, requests, schedule)
 from .paired import export
 from .serving import ENGINES
 from .summarize import checked_lines
@@ -323,7 +323,9 @@ def score(args):
     if scored:
         tok = AutoTokenizer.from_pretrained(data["paths"]["target"], local_files_only=True,
                                             trust_remote_code=False)
-        items = verified(args.root, tok, args.study)
+        items = question_block(verified(args.root, tok, args.study), data["count"])
+        if data["labels"] != [str(item.index) for item in items] or data["inputs"] != [x.ids for x in items]:
+            raise ValueError("Grading questions differ from timed questions")
         def grading(i, ids):
             return grade(tok, ids, data["eos"], items[i].gold)
     else:
