@@ -912,6 +912,24 @@ For mixed prompts at depth 31, 84,270 orders reach or exceed the original 21.62%
 python3 -m training.reuse.admission_order measurements/results/qwen3-draft-reuse
 ```
 
+### Starting the next prompt as soon as a slot opens
+
+Job 14393625 on ins008 generated answers on CPU for the eight arithmetic questions with a limit of 512 tokens. Ordinary Qwen in Transformers and 14 controlled conditions produced [120 grades](cpu-answers-14393625.csv). Every response ended and gave the correct number. The 120 responses contain 23 distinct token sequences across the eight questions. Each policy produced identical answers under the two admission schedules. At depth 31, three of the eight answers matched ordinary Transformers token for token. The [queue totals](cpu-admission-14393625.csv) count each joint call once.
+
+| Method | Qwen calls with fixed pairs | Qwen calls with immediate admission |
+| --- | ---: | ---: |
+| Serial Qwen per request | 1,078 | 1,043 |
+| Released DSpine chain | 99 | 93 |
+| Tree at depth 15 | 82 | 78 |
+| Tree at depth 23 | 72 | 66 |
+| Tree at depth 31 | 71 | 65 |
+| Build 63 candidates and keep 31 | 71 | 65 |
+| Keep all 63 when one request remains active | 70 | 64 |
+
+The three depth comparisons use 31 candidates. At depth 31, the two schedules each verified 122 drafts. Immediate admission raised the number of shared calls from 51 to 57. Four answers finished earlier in verification calls and four finished at the same call. Prompt processing and draft time still count toward each response time on a GPU.
+
+To isolate the benefit of spare rows, the last two methods compute the same ranking of 63 candidates at each common prefix. With immediate admission, the eighth answer had 210 confirmed tokens when the seventh ended. Retaining 31 candidates required eight more calls with 32 rows each. Using all 63 required seven with 64 rows each. The eighth answer ended at 324 tokens either way. Over the whole queue this change saved one call and increased the rows from 3,904 to 4,096. Saving one of eight steps allows each wider step to take up to 14.29% longer on average before the gain disappears. Each step includes drafting and verification.
+
 ### How many requests can share 64 verification rows
 
 At depth 31, two requests can each use 31 candidate rows and one confirmed token. Four requests can each use 15 candidates and one confirmed token. We estimate the number of calls under each schedule using the [recorded paths](verification-rows.csv) from jobs 14392481 through 14392483. Every request arrives at time zero. Each free slot takes the next waiting request in input order. Every active request keeps its candidate count through completion.

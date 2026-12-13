@@ -1,0 +1,16 @@
+policy,schedule,output_tokens,correct,same_ordinary,checks,calls,shared,solo,wide_calls,same_pairs,same_decisions
+transformers,ordinary,1888,8,8,,,,,,,
+serial,pairs,1908,8,2,1900,1078,822,256,0,,
+serial,refill,1908,8,2,1900,1043,857,186,0,8,8
+chain,pairs,1908,8,2,171,99,72,27,0,,
+chain,refill,1908,8,2,171,93,78,15,0,8,8
+depth15,pairs,1881,8,4,147,82,65,17,0,,
+depth15,refill,1881,8,4,147,78,69,9,0,8,8
+depth23,pairs,1872,8,2,123,72,51,21,0,,
+depth23,refill,1872,8,2,123,66,57,9,0,8,8
+depth31,pairs,1874,8,3,122,71,51,20,0,,
+depth31,refill,1874,8,3,122,65,57,8,0,8,8
+clipped,pairs,1874,8,3,122,71,51,20,0,,
+clipped,refill,1874,8,3,122,65,57,8,0,8,8
+expand,pairs,1874,8,3,121,70,51,19,19,,
+expand,refill,1874,8,3,121,64,57,7,7,8,5
