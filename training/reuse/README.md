@@ -1504,3 +1504,64 @@ rows = iter_replies(folder, manifest)
 first = next(rows)
 print(manifest["train_replies"], sum(first["assistant_loss_mask"]))
 ```
+
+## Train six drafters on paired L40S GPUs
+
+Each job keeps the frozen Qwen3-8B model on GPU 0 and trains a drafter on GPU 1. The jobs use the same source conversations. Each method keeps the prefix that fits its context limit. The limit covers the prompt, assistant text, earlier turns and chat markers together.
+
+### Training data
+
+The new preparation starts with the 1,790,316 reply requests in the reference split above. The sampled archive supplies 1,789,112 replies. A [greedy Qwen3-8B archive](https://huggingface.co/datasets/wingchiuloong/OpenPerfectBlend-Qwen3-8B-Regen/tree/6374900dd1eaa1d3cf36ac353e1cff8e87d712df) covers the remaining 1,204. The CPU job checks each missing conversation against its original user messages. Both sources stay private on the cluster.
+
+The selection pass restores repeated prompts in eligible training families and protects the evaluation splits. The screen checks all messages against the benchmark and development panels. A match excludes the entire family across shards. The [DeepSpec parser](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/deepspec/data/parser.py) marks the assistant spans in each conversation. Each retained prefix needs at least 14 supervised tokens and one adjacent supervised pair. The index counts each surviving answer span once, including a partial answer at the cutoff. The optimizer processes one conversation at a time, which can contain several replies.
+
+### Training settings
+
+| Method | Maximum tokens | Epochs | Conversations per update | Peak learning rate |
+|---|---:|---:|---:|---:|
+| Compact | 3,072 | 6 | 112 | 0.0006 |
+| [DSpine](https://arxiv.org/html/2609.36173v1#A1) | 3,072 | 6 | 112 | 0.0006 |
+| [DSpark](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/config/dspark/dspark_qwen3_8b.py) | 4,096 | 10 | 512 | 0.0006 |
+| [EAGLE-3](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/config/eagle3/eagle3_qwen3_8b.py) | 4,096 | 10 | 512 | 0.0006 |
+| [EAGLE-4](https://github.com/NVIDIA-NeMo/Automodel/tree/0d6313b855dfcd09093542fde1dc6c3f199bea1a/examples/speculative/eagle4) | 4,096 | 1 per stage | 1 | 0.0001 then 0.001 |
+| [P-EAGLE](https://huggingface.co/inference-optimization/Qwen3-8B-speculators.peagle-qwen3arch-ckpt4/tree/8132772cc7717108ad12b111351bd5e684dbaaac) | 8,192 | 5 | 2 | 0.0006 |
+
+Compact starts with the DSpine architecture. Initial seeds 43 and 42 give us two independent initializations with the same example order. Any early difference measures training variability. The DSpine implementation computes its alignment coefficient per conversation. The EAGLE-4 implementation trains the draft first, then freezes it while fitting the candidate head. P-EAGLE uses Qwen3 attention and a 32,000-token output vocabulary selected from training replies.
+
+The project uses the DeepSpec optimizer with 4% warmup, cosine decay, zero weight decay and gradient clipping at 1. The EAGLE-4 and P-EAGLE update sizes are local choices. The DSpine paper reports its schedule on ShareGPT. Our experiments use Open-PerfectBlend and independently generated answers. The first GPU run must establish memory use and training speed for each implementation.
+
+### Submit a new comparison on Insomnia
+
+1. From a fixed checkout, set the training root and the directory containing the verified `reference` data and `reply-counts.json` from the CPU workflow above. Create one private output directory for the comparison.
+
+```bash
+set -eu
+umask 077
+export T="/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203"
+export SRC="${HPML_SHARED:?Set HPML_SHARED to the existing dataset directory}"
+export HPML_REVISION=$(git rev-parse HEAD)
+export P=$(mktemp -d "$HOME/hpml-comparison.XXXXXXXX")
+log="$P/%x-%j.log"
+```
+
+2. On the cluster, verify the pinned DeepSpec and Speculators checkouts under `$T/sources`. Run the tests with the installed training environment.
+
+```bash
+PYTHONPATH="$T/sources/deepspec:$T/sources/speculators/src" OMP_NUM_THREADS=1 \
+  "$T/envs/baselines-torch291-cu126/bin/python" -B -m unittest discover -s tests -p 'test_l40s_*.py'
+```
+
+3. Submit the two CPU jobs, then submit each training job once. Slurm releases the GPUs for scheduling after the data checks pass.
+
+```bash
+selection=$(sbatch --parsable --output="$log" training/reuse/l40s_inputs.sbatch)
+inputs=$(sbatch --parsable --output="$log" --dependency=afterok:"$selection" training/reuse/l40s_tokens.sbatch)
+for model in compact dspine dspark eagle3 eagle4 peagle; do
+    sbatch --parsable --job-name="hpml-2L-$model" --output="$log" \
+      --dependency=afterok:"$inputs" training/reuse/l40s_train.sbatch "$model"
+done
+```
+
+4. After preparation finishes, check `$P/inputs/manifest.json` for each method's reply count. Use `squeue --me --start` for the current scheduler estimates. Each job reports its first long-context backward pass and peak memory on each GPU. The optimizer also allocates memory during the first update.
+
+5. Under `$P/runs/<model>/<stage>`, read `progress.jsonl` for the time per completed update and projected active hours for that stage. Queue delays and interruptions extend elapsed time. The trainer saves `latest.pt` after the first update, at epoch boundaries and about every 30 minutes. A scheduled time warning triggers a checkpoint and a requeue request when the allocation has completed an update. An error stops the run. After a failure, check the log and job state before resuming the same revision and inputs. The final `complete.json` records the checksum of `trained.pt`. Inference speed and answer quality require separate measurements.
