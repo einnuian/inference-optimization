@@ -1551,15 +1551,22 @@ PYTHONPATH="$T/sources/deepspec:$T/sources/speculators/src" OMP_NUM_THREADS=1 \
   "$T/envs/baselines-torch291-cu126/bin/python" -B -m unittest discover -s tests -p 'test_l40s_*.py'
 ```
 
-3. Submit the two CPU jobs, then submit each training job once. Slurm releases the GPUs for scheduling after the data checks pass.
+3. Submit the CPU jobs first. When both data checks pass, Slurm can schedule Compact, DSpine and DSpark independently. EAGLE-3, EAGLE-4 and P-EAGLE wait for all three training jobs to finish successfully. If an earlier run fails, inspect the failure and check its dependents before submitting a replacement.
 
 ```bash
 selection=$(sbatch --parsable --output="$log" training/reuse/l40s_inputs.sbatch)
 inputs=$(sbatch --parsable --output="$log" --dependency=afterok:"$selection" training/reuse/l40s_tokens.sbatch)
-for model in compact dspine dspark eagle3 eagle4 peagle; do
-    sbatch --parsable --job-name="hpml-2L-$model" --output="$log" \
-      --dependency=afterok:"$inputs" training/reuse/l40s_train.sbatch "$model"
+hpml_submit_drafter() {
+    sbatch --parsable --job-name="hpml-2L-$1" --output="$log" \
+      --dependency="afterok:$2" training/reuse/l40s_train.sbatch "$1"
+}
+compact=$(hpml_submit_drafter compact "$inputs")
+dspine=$(hpml_submit_drafter dspine "$inputs")
+dspark=$(hpml_submit_drafter dspark "$inputs")
+for model in eagle3 eagle4 peagle; do
+    hpml_submit_drafter "$model" "$inputs:$compact:$dspine:$dspark"
 done
+squeue --me --format="%.12i %.24j %.10T %E"
 ```
 
 4. After preparation finishes, check `$P/inputs/manifest.json` for each method's reply count. Use `squeue --me --start` for the current scheduler estimates. Each job reports its first long-context backward pass and peak memory on each GPU. The optimizer also allocates memory during the first update.
