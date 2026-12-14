@@ -11,6 +11,7 @@ from pathlib import Path
 import random
 import shutil
 import signal
+import subprocess
 import time
 import uuid
 
@@ -20,7 +21,7 @@ from ..candidate_retention import sha_file, sync_dir, write_json
 from ..native_export_contract import TARGET
 from ..regenerated_rows import RegeneratedRows
 from ..refresh_warmup import sample_cuts
-from . import accumulation, dspark_updates
+from . import accumulation, dspark_updates, matched_round1
 from .artifacts import device_info, digest, panel, read, snapshot, target_model
 from .compact import Compact, CompactDraft, Config
 from .overlap import OverlapDraft, backward_turn, sample_positions
@@ -36,11 +37,13 @@ ANCHORS = 64
 STEPS = 2304
 MILESTONES = (0, 32, 128, 256, 512, 1024, 1536, 2048, STEPS)
 STOP = False
+TIME_WARNING = False
 
 
-def request_stop(*_):
-    global STOP
+def request_stop(sig=None, *_):
+    global STOP, TIME_WARNING
     STOP = True
+    TIME_WARNING = sig == signal.SIGUSR1
 
 
 def atomic_save(path, payload):
@@ -58,10 +61,10 @@ def atomic_save(path, payload):
         temp.unlink(missing_ok=True)
 
 
-def learning_rate(step):
+def learning_rate(step, total=STEPS):
     if step <= 64:
         return 4e-4 * step / 64
-    return 4e-5 + 1.8e-4*(1+math.cos(math.pi*(step-64)/(STEPS-64)))
+    return 4e-5 + 1.8e-4*(1+math.cos(math.pi*(step-64)/(total-64)))
 
 
 def check_data(folder, train, valid):
@@ -134,6 +137,11 @@ def persist(path, signature, progress, model, optimizer):
 
 
 def train(args, target, train, valid, identity, *, intervention=None):
+    match = getattr(args, "match_round1", False)
+    if match:
+        matched_round1.validate(args)
+        if intervention is not None:
+            raise ValueError("The round-one comparison requires the original replies")
     torch.manual_seed(SEED)
     overlap = args.mode in ("overlap", "detached")
     pilot = args.gpu == "cpu"
@@ -171,7 +179,11 @@ def train(args, target, train, valid, identity, *, intervention=None):
     else:
         opt = torch.optim.AdamW(model.parameters(), lr=learning_rate(1), betas=(0.9, 0.95),
                                 weight_decay=0.01, fused=not pilot)
-        order = selection(train, STEPS * BATCH)
+        if match:
+            order, audit = matched_round1.verify(args.root, train, valid)
+            print("MATCHED", audit, flush=True)
+        else:
+            order = selection(train, STEPS * BATCH)
     repeat = getattr(args, "revisit", None)
     visits = schedule(order, repeat, SEED) if repeat else None
     milestones = set(MILESTONES)
@@ -186,6 +198,10 @@ def train(args, target, train, valid, identity, *, intervention=None):
         order = visits.order
         milestones.update(p*TURNS//BATCH for p in range(1, PASSES+1))
     sig = dict(recipe(args.mode, args.gpu, order), limit=args.limit)
+    if match:
+        fixed_steps = matched_round1.EPOCH_ENDS
+        milestones = set(fixed_steps)
+        sig.update(steps=matched_round1.STEPS, matched_round1=audit)
     if init_seed is not None:
         sig.update(init_seed=init_seed, initial_sha256=initial)
     if gate:
@@ -217,6 +233,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
     folder = args.out
     progress = restore_or_start(folder, model, opt, sig)
     print("TRAIN", count, progress, flush=True)
+    initial_step = progress["step"]
     stem = f"{identity['slurm']}-{uuid.uuid4().hex[:8]}"
     write_json(folder / f"run-{stem}.json", dict(runtime=identity, trainable=count,
                signature=sig, initial_progress=progress.copy()))
@@ -243,7 +260,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
                         atomic_save(candidate(folder, progress["best"]), dict(
                             signature=sig, model=model.state_dict(), best=progress["best"]))
                     save_final = (architecture or init_seed is not None) and step == args.limit
-                    if rollout and (step in fixed_steps or save_final):
+                    if (rollout or match) and (step in fixed_steps or save_final):
                         # Preserve predeclared exposures in addition to the selected weights.
                         fixed = folder / f"fixed-{step:04d}.pt"
                         atomic_save(fixed, dict(signature=sig, model=model.state_dict(),
@@ -254,6 +271,9 @@ def train(args, target, train, valid, identity, *, intervention=None):
                         candidate(folder, previous).unlink(missing_ok=True)
             if STOP:
                 persist(folder / "last.pt", sig, progress, model, opt)
+                if match and TIME_WARNING and step > initial_step:
+                    print("Saved step", step, "before requesting another allocation", flush=True)
+                    subprocess.run(["scontrol", "requeue", os.environ["SLURM_JOB_ID"]], check=True)
                 raise SystemExit(75)
             if step == args.limit:
                 break
@@ -267,7 +287,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
                 lr = opt.get_learning_rate()
                 model.zero_grad(set_to_none=True)
             else:
-                lr = learning_rate((step+1)*scale)
+                lr = learning_rate((step+1)*scale, matched_round1.STEPS if match else STEPS)
                 opt.param_groups[0]["lr"] = lr
                 opt.zero_grad(set_to_none=True)
             stats = []
@@ -351,6 +371,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
     if depth is not None:
         from .capacity import check_progress
         check_progress(depth["parent"], progress)
+    if match and (progress["tokens"] != audit["tokens"] or progress["step"] != matched_round1.STEPS):
+        raise ValueError("Completed training differs from the reference token count")
     chosen = candidate(folder, progress["best"])
     best = torch.load(chosen, map_location="cpu", weights_only=True)
     if best["signature"] != sig or best["best"] != progress["best"]:
@@ -363,6 +385,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
     record = dict(progress=progress, signature=sig, selected_sha256=sha_file(folder / "selected.pt"))
     if architecture or init_seed is not None:
         record["fixed_sha256"] = sha_file(folder/f"fixed-{args.limit:04d}.pt")
+    if match:
+        record["epoch_files"] = {step: sha_file(folder/f"fixed-{step:04d}.pt") for step in fixed_steps}
     write_json(folder / "trained.json", record)
     return model.eval().bfloat16()
 
@@ -400,6 +424,10 @@ def check_prefix_counts(progress):
 
 
 def validate_recipe(args):
+    if getattr(args, "match_round1", False):
+        return matched_round1.validate(args)
+    if args.gpu == "H100-PCIe":
+        raise ValueError("The H100 PCIe run requires --match-round1")
     if getattr(args, "init_seed", None) is not None:
         from .initialization import check_options
         return check_options(args)
@@ -459,7 +487,8 @@ def entry():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--gpu", choices=("A6000", "L40", "L40S", "cpu"), required=True)
+    parser.add_argument("--gpu", choices=("A6000", "L40", "L40S", "H100-PCIe", "cpu"), required=True)
+    parser.add_argument("--match-round1", action="store_true")
     parser.add_argument("--mode", choices=("prefix", "uniform", "overlap", "detached", "capacity"), required=True)
     parser.add_argument("--capacity-replay", type=Path)
     from .continuation import VARIANTS
@@ -487,7 +516,7 @@ def entry():
     except ValueError as error:
         parser.error(str(error))
     pilot = args.gpu == "cpu"
-    has_panel = bool(args.features)
+    has_panel = bool(args.features) or args.match_round1
     args.out.mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGUSR1, request_stop)
     signal.signal(signal.SIGTERM, request_stop)

@@ -18,7 +18,7 @@ from ..native_export_contract import TARGET, verify_export
 
 
 GPUS = {"A6000": "NVIDIA RTX A6000", "L40": "NVIDIA L40", "L40S": "NVIDIA L40S",
-        "H100": "NVIDIA H100 NVL"}
+        "H100": "NVIDIA H100 NVL", "H100-PCIe": "NVIDIA H100 PCIe"}
 PANEL = Path(__file__).resolve().parents[1] / "released_dev32.json"
 PANEL_SHA = "4afe1c6d3858ff4f7a69d7cc6a79d00b54f3c10a077dda3a5f83382ae9919c97"
 
