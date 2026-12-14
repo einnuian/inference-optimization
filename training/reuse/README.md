@@ -1565,3 +1565,38 @@ done
 4. After preparation finishes, check `$P/inputs/manifest.json` for each method's reply count. Use `squeue --me --start` for the current scheduler estimates. Each job reports its first long-context backward pass and peak memory on each GPU. The optimizer also allocates memory during the first update.
 
 5. Under `$P/runs/<model>/<stage>`, read `progress.jsonl` for the time per completed update and projected active hours for that stage. Queue delays and interruptions extend elapsed time. The trainer saves `latest.pt` after the first update, at epoch boundaries and about every 30 minutes. A scheduled time warning triggers a checkpoint and a requeue request when the allocation has completed an update. An error stops the run. After a failure, check the log and job state before resuming the same revision and inputs. The final `complete.json` records the checksum of `trained.pt`. Inference speed and answer quality require separate measurements.
+
+## Compare Compact with the first DSpark and DFlash runs on H100
+
+This experiment trains the two-layer Compact model from scratch with the early-token objective. The [earlier RTX A6000 comparison](../../measurements/results/qwen3-draft-reuse/a6000-14372475.csv) tested branching with the same weights as the original chain. The new experiment keeps that architecture and objective while matching the two passes of data used for our local DSpark and DFlash exports.
+
+### How the comparison works
+
+The source pool contains 18,618 training replies. Each pass keeps the first 18,432 replies from a permutation of the eligible rows. The first pass uses seed 42 and the second uses seed 43. Across both passes, the models see 18,614 distinct replies and process 36,864 replies including the second visits. The comparison also uses the same 128 validation replies.
+
+The checker reconstructs the order from the original code and compares token counts with each of the 72 recorded batches for each reference. The logs contain batch totals. The reconstruction supplies the individual row order. Both reference exports selected their second checkpoint.
+
+Compact updates its weights after eight replies. Each native trainer updated after 512. Compact takes 4,608 updates with 64 warmup steps and cosine decay over the remaining steps. Each method runs on one NVIDIA H100 PCIe. The comparison matches exposure to the data, while batch size, optimizer settings, prediction targets and training work vary by method.
+
+### Run on Insomnia
+
+1. From the repository root, check the pinned training files and the two completed reference runs. The command reads the original records and reports the order checksum and reply counts.
+
+```bash
+export HPML_TRAIN_ROOT="/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203"
+py="$HPML_TRAIN_ROOT/envs/baselines-torch291-cu126/bin/python"
+"$py" -B -m training.reuse.matched_round1 --root "$HPML_TRAIN_ROOT"
+```
+
+2. In a fixed checkout, submit one Compact run with a fresh output directory. For a restart, reuse the same directory and commit after checking that the previous allocation has ended.
+
+```bash
+umask 077
+export REUSE_COMMIT=$(git rev-parse HEAD)
+export COMPACT_OUT=$(mktemp -d "$HOME/compact-round1.XXXXXXXX")
+sbatch --output="$COMPACT_OUT/compact-%j.log" training/reuse/matched_round1.sbatch
+```
+
+3. After training, compare `fixed-4608.pt` with both second-pass reference exports for the matched exposure analysis. The file `fixed-2304.pt` preserves the first pass. The trainer also records the best validation checkpoint as `selected.pt`. Check `trained.json` for its step and both epoch checksums.
+
+4. Measure the Compact chain and branching decoder on the same GPU and prompts as ordinary Qwen and both reference exports. Report output agreement, completed answers, throughput and GPU time per correct answer. Report training time separately.
