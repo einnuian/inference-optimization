@@ -1727,6 +1727,25 @@ sbatch --export=ALL,HPML_QUARTETS=3 --output="$log" training/reuse/route_inputs.
 4. In `admission.csv`, start with `reverse=0` and `first=0`. The 24 answers arrive in waves of four, eight, 12 or 24. Each free slot takes the next waiting request immediately. The simulation starts a new wave when the prior wave finishes. Compare the 12 rotations and reversals as a sensitivity check. Each order uses the same 24 answers.
 5. Interpret `wait` and `completion` as sums of round numbers relative to arrival. GPU measurements determine how changes in the work per round and time to process each prompt affect elapsed time.
 
+### Estimate how much one extra token can change the remaining calls
+
+1. Use the full math and Compact grids from the preceding study. Stage revision `f563b797514a99954c2429aeea669297e5a85742` with the verification instructions. Set `states` to the original directory of Qwen captures and `log` to the private Slurm log pattern.
+
+```bash
+for set in math compact; do
+    case "$set" in
+        math) inputs=(math "$math_tables" "$private/recovery-value" "$HPML_REFERENCE" "$panel") ;;
+        compact) inputs=(compact "$compact_tables" "$private/recovery-value" "$states") ;;
+    esac
+    sbatch --parsable --export=ALL,HPML_ANALYSIS=recovery --output="$log" \
+        training/reuse/route_inputs.sbatch "${inputs[@]}"
+done
+```
+
+2. Check the four file hashes against `complete.json`. Keep `cases.csv` and `trajectories.csv` private. The latter stores the advance and type of miss at every possible start. The first 512 Compact replies supply the training labels. The next 128 support development comparisons.
+3. In `totals.csv`, start with the 31-node tree and the longest available horizon. The four exit counts must sum to `base`. For each kind of miss, the isolated savings, ties and increases must sum to that kind's count.
+4. In `effects.csv`, compare `absent_25`, `pruned_25` and `both_25`. Each case allows an independent 25% chance of advancing one additional token at the specified misses. The recurrence follows the actual successor after every decision. The `minimum` row uses the known answer to choose the best of the two available advances.
+
 ### Test whether a common prefix leads to the same answer
 
 1. Use the development panel, baseline run and private directories from the [matched comparison](#verify-speed-cost-and-answer-quality-on-matched-requests). Submit the two CPU checks once. For each GPU class, use the corresponding `card` array to run the last command.

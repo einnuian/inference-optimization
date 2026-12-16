@@ -149,6 +149,42 @@ The [replay procedure](../../../training/reuse/README.md#compare-tree-widths-wit
 python3 -B -m training.reuse.refill_effect measurements/results/qwen3-draft-reuse
 ```
 
+## Where one extra token reduces Qwen calls
+
+Recovering one missed prediction has more potential to help Compact on these replies. For DSpine, most of the potential lies in branches that survive the shortlist and then lose a place in the tree. The two drafters therefore call for different experiments.
+
+### Where each proposal ends
+
+The math replay holds the recorded answer fixed at the 26 positions where a separate CPU projection of Qwen chose a different token. Each row uses a 31-node tree and follows the model's own sequence of starts on frozen answers. At the first missing edge, the correct token can be absent from the 16 candidates at that position or available and omitted from the tree. The remaining calls reach the model's maximum depth or end the reply. Compact can propose seven positions and the extended DSpine can propose 31.
+
+| Model and development set | Qwen calls | Absent from list | Omitted from tree | Full depth | End of reply |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DSpine, 24 complete math answers | 454 | 83 | 325 | 22 | 24 |
+| Compact, same 24 answers | 1,895 | 949 | 719 | 203 | 24 |
+| Compact, 128 other replies capped at 128 tokens | 5,471 | 3,563 | 1,683 | 97 | 128 |
+
+Suppose a correction lets the model advance by one extra token. The next call starts at a different prefix. If the original next call would have accepted a long proposal, the change can increase the number of calls still needed. The [math counts](recovery-totals-14457259.csv) and [128-token counts](recovery-totals-14457260.csv) measure that effect separately at every eligible miss. Each intervention changes one advance and resumes the original rule at the resulting prefix.
+
+| Model and set | Eligible misses | Fewer calls | Same calls | More calls |
+| --- | ---: | ---: | ---: | ---: |
+| DSpine, math | 408 | 50 | 338 | 20 |
+| Compact, math | 1,668 | 625 | 999 | 44 |
+| Compact, 128 other replies | 5,246 | 2,197 | 2,942 | 107 |
+
+### How much a one-token intervention could save
+
+The second calculation allows repeated corrections. At each eligible miss it recovers exactly one extra token with probability 0.25. The next start depends on that choice. The calculation averages over all possible paths. The assumed probability defines a sensitivity test. The replay uses knowledge of Qwen's answer, so a deployed model must learn to predict useful edges on its own.
+
+| Model and set | Recover absent tokens | Recover omitted branches | Recover both kinds of miss | Paired 95% interval for both |
+| --- | ---: | ---: | ---: | ---: |
+| DSpine, math | 0.31% | 1.53% | 1.91% | 0.75% to 3.10% |
+| Compact, math | 4.76% | 2.71% | 7.20% | 6.35% to 7.96% |
+| Compact, 128 other replies | 6.62% | 2.45% | 8.84% | 8.36% to 9.32% |
+
+Each percentage measures the expected reduction in Qwen calls under that intervention. The effects interact because a new start changes the misses encountered later. Timing, answer accuracy and the probability of learning each correction require additional experiments. Even an oracle choosing the best one-token intervention at every eligible Compact miss needs 1,440 calls on the math set. DSpine uses 454. Closing that gap requires larger gains in how many consecutive tokens Compact predicts.
+
+The [math sensitivity analysis](recovery-effects-14457259.csv) and [Compact sensitivity analysis](recovery-effects-14457260.csv) also cover rates of 0.10, 0.50 and 1.00. The paired intervals use 10,000 resamples of whole replies within the original strata. They describe variation across prompts conditional on the saved answers and the intervention. The 512 training replies and the 128 development replies have separate rows. A second reconstruction for training matched every step and miss type across all 63,309 training starts. Both analyses share the same reference tree implementation.
+
 ## What changed Qwen’s answer on the CPU
 
 We replayed the first disagreements among serial Qwen in our implementation, ordinary SGLang and native DSpine in SGLang. The 24 development questions yielded 28 distinct prefixes on 19 questions. We also checked the preceding positions and one midpoint for each of the five questions with identical answers. The [61 observations](qwen-cpu-positions-14455359.csv) use the same BF16 Qwen3-8B weights throughout.
