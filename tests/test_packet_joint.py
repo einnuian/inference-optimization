@@ -7,6 +7,17 @@ from training.reuse import packet_joint as j
 
 
 class Joint(TestCase):
+    def test_relocating_a_private_copy_preserves_receipts(self):
+        paths = dict(target="/shared/"+j.TARGET, dspine="/released/dspine")
+        data = dict(paths=paths, inputs=[[1], [2]])
+        temp = j.relocate(data, "/private/"+j.TARGET)
+        self.assertEqual(data["paths"]["target"], "/shared/"+j.TARGET)
+        self.assertEqual(temp["paths"]["dspine"], paths["dspine"])
+        self.assertNotEqual(j.digest(data), j.digest(temp))
+        self.assertEqual(j.relocate(temp, paths["target"]), data)
+        with self.assertRaises(ValueError):
+            j.relocate(data, "/another/revision")
+
     def test_ownership(self):
         devices = []
         for i, (name, phase) in enumerate(j.schedule()):

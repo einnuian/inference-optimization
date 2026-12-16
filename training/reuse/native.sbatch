@@ -112,6 +112,13 @@ fi
 echo "Allocation $SLURM_JOB_ID on $(hostname), source $REUSE_COMMIT"
 nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv,noheader
 sha256sum --check --quiet release.sha256
+inputs="$root"
+if [[ $program == packet_joint ]]; then
+    inputs="$work/inputs"
+    "$dev" -B -S training/reuse/stage_teacher.py "$root" "$inputs" &
+    staged=$!
+    extra_bind+=(--bind "$inputs:$inputs")
+fi
 PYTHONPATH=.:tests "$dev" -B -m unittest test_native_panel test_native_score test_engine_schedule test_serving test_task_cost
 if [[ $profile == cache || $profile == dspine-cache ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_cache_cost test_verify_requests
@@ -141,9 +148,10 @@ if [[ $profile == compact || $profile == retrieval-* ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_history_benchmark test_history_graph test_compact_probe test_copy_tree
     PYTHONPATH=.:tests "$dev" -B -c 'from test_history_graph import parity; print("GPU COPY CHECKS", parity("cuda"))'
 fi
-args=(--gpu "$gpu" --root "$root" --study "$panel" --out "$out")
+args=(--gpu "$gpu" --root "$inputs" --study "$panel" --out "$out")
 if [[ $program == packet_joint ]]; then
-    PYTHONPATH=.:tests "$dev" -B -m unittest test_packet_checks test_packet_decode test_packet_records \
+    wait "$staged"
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_stage_teacher test_packet_checks test_packet_decode test_packet_records \
         test_full_groups test_group_native test_packet_joint test_packet_cost
     args+=(--match "${HPML_MATCH:?Select the matched Compact run}")
 fi

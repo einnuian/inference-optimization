@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..candidate_retention import sha_file, write_json
-from .artifacts import GPUS, digest, read
+from .artifacts import GPUS, TARGET, digest, read
 from .group_native import NATIVE, schedule, run as native
 from .math_panel import grade, verified
 from .native_panel import question_block, requests
@@ -30,7 +30,14 @@ def sequence_file():
     return "".join(f"{m}\t{phase if phase is not None else '-'}\n" for m, phase in schedule())
 
 
-def design(args):
+def relocate(data, target):
+    """Reconstruct a receipt with the recorded path after verifying the current snapshot."""
+    if Path(target).name != TARGET or Path(data["paths"]["target"]).name != TARGET:
+        raise ValueError("Changed Qwen revision")
+    return dict(data, paths=dict(data["paths"], target=target))
+
+
+def design(args, recorded_target=None):
     if args.count not in (4, 24) or args.profile != "joint" or not args.mirrored:
         raise ValueError("Expected a mirrored native development group study")
     plan = requests(args.root, args.study, args.count, "joint", mirrored=True)
@@ -39,6 +46,9 @@ def design(args):
         raise ValueError("Different questions, stopping rule or warmup")
     if any(plan["paths"][k] != path for k, path in custom["paths"].items()):
         raise ValueError("Inconsistent released Qwen or draft weights")
+    if recorded_target is not None:
+        plan = relocate(plan, recorded_target)
+        custom = relocate(custom, recorded_target)
     plan.update(controlled=digest(custom), native=list(NATIVE), program="packet-joint-v1")
     return plan
 
@@ -79,7 +89,7 @@ def unpack(folder, expected):
     return info, rows, read(folder/"checks.json")
 
 
-def collect(args, plan):
+def collect(args, plan, current):
     records, clocks, receipts = [], [], []
     for method, phase in schedule():
         folder = args.out/method
@@ -89,7 +99,7 @@ def collect(args, plan):
                 raise ValueError("Changed controlled panel")
             info, rows, checks = unpack(folder, plan["controlled"])
             verify(custom, rows, SERIAL, MAX_HITS)
-            replay = rescore(args, custom, folder)
+            replay = rescore(args, relocate(custom, current), folder)
             if any(digest(checks[k]) != digest(v) for k, v in replay.items()):
                 raise ValueError("Grading or verification paths changed")
         else:
@@ -107,10 +117,11 @@ def score(args):
     data = read(args.out/"requests.json")
     args.count = data["count"]
     args.profile, args.mirrored = "joint", True
-    if (design(args) != data or (args.out/"schedule.tsv").read_text() != sequence_file()):
+    if (design(args, data["paths"]["target"]) != data or (args.out/"schedule.tsv").read_text() != sequence_file()):
         raise ValueError("Frozen group plan changed")
-    records, identity, receipts = collect(args, data)
-    tok = AutoTokenizer.from_pretrained(data["paths"]["target"], local_files_only=True, trust_remote_code=False)
+    current = read(args.root/"teacher-snapshot.json")["path"]
+    records, identity, receipts = collect(args, data, current)
+    tok = AutoTokenizer.from_pretrained(current, local_files_only=True, trust_remote_code=False)
     items = question_block(verified(args.root, tok, args.study), data["count"])
     def grader(index, ids):
         return grade(tok, ids, data["eos"], items[index].gold, data["cap"])
