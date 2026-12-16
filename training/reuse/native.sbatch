@@ -27,7 +27,7 @@ elif [[ ${1:-} == --quality ]]; then
     shift
 elif [[ ${1:-} == --verification ]]; then
     program=verified_panel
-    design=${2:?Pass p1, p2 or p3}
+    design=${2:?Pass a registered verification study}
     shift 2
 elif [[ ${1:-} == --isolated ]]; then
     program=score_isolated
@@ -100,6 +100,7 @@ out="$study/native-runs/$REUSE_COMMIT/$gpu-$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-
 if [[ $program == verified_panel || $program == quality_panel || $program == packet_joint ]]; then
     case "$design:$profile:${#mode[@]}" in
         p1:depth:0|p2:dspine-depth:1|p3:depth:0) ;;
+        rank31:depth:0|pool31:depth:0) test "$count" = 24 ;;
         quality:dspine-depth:0) test "$count" = 24 ;;
         packets:joint:1) [[ $count == 4 || $count == 24 ]] ;;
         *) exit 2 ;;
@@ -163,6 +164,11 @@ if [[ $program == verified_panel ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_verified_search test_verified_panel
     args+=(--design "$design")
     case "$design" in
+        rank31) PYTHONPATH=.:tests "$dev" -B -m unittest test_rank31 ;;
+        pool31)
+            args+=(--match "${HPML_MATCH:?Select the matched Compact run}")
+            PYTHONPATH=.:tests "$dev" -B -m unittest test_pool_tree test_pool_codes test_pool_gpu
+            ;;
         p1) args+=(--match "${HPML_MATCH:?Select the directory with the matched training receipt}") ;;
         p3) args+=(--dense "${HPML_DENSE:?Select the directory with the two dense runs}") ;;
     esac

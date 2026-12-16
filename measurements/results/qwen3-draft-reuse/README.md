@@ -16,6 +16,264 @@ Each A6000 file contains timing and verification counts for one GPU allocation. 
 | [a6000-14372475.csv](a6000-14372475.csv) | Our drafter and released drafters on the same card | `c4b5483` | 400 | `2979a04d643124cecd2397745e7305a3570797adc165ccd43f574af86598e927` |
 | [a6000-14373871.csv](a6000-14373871.csv) | Branching with DSpark and DSpine on 30 prompts | `347a837` | 1740 | `1986ab81f18e39a47c941691317a6da641898ec9541df2ee698c812cee57a8a5` |
 
+## What Compact saved on an L40
+
+A seven-position Compact drafter generated 3,132 tokens in 42.05 GPU seconds with one chain and 36.10 seconds with a 15-node tree. The tree reduced elapsed time by 14.15% and improved 29 of 30 requests. A paired 95% interval ranges from 12.35% to 16.19%. We resampled prompts within each of ten sources 10,000 times. The interval describes variation across the development prompts. It excludes variation across devices and allocations.
+
+| Method | Qwen checks | Tokens per second | GPU seconds per 1,000 tokens |
+| --- | ---: | ---: | ---: |
+| Serial Qwen3-8B | 3,102 | 41.06 | 24.36 |
+| Local DSpark, fresh | 3,056 | 31.82 | 31.43 |
+| Local DFlash, fresh | 3,014 | 33.11 | 30.20 |
+| Compact, fresh | 1,488 | 73.10 | 13.68 |
+| Compact, seven-position chain | 1,488 | 74.49 | 13.43 |
+| Compact, 15-node recursive tree | 1,241 | 86.76 | 11.53 |
+| Released DSpark, 15-node recursive tree | 597 | 151.34 | 6.61 |
+| Released xPress, 512 candidates | 562 | 162.80 | 6.14 |
+| Released DSpine, 15-position chain | 568 | 161.89 | 6.18 |
+| DSpine, search over two alternative branches per position | 515 | 175.78 | 5.69 |
+
+The fresh implementations regenerate draft tokens from the confirmed prefix at each round. Each local model uses that same interface. The two timed Compact graph methods use the same trained weights and seven prediction positions. Searching alternatives removed 247 checks. The tree took 29.09 milliseconds per check including its share of prompt processing. The chain took 28.26. The additional work per check consumed part of the benefit. Our tree with released DSpine weights still generated just over twice as many tokens per second as the Compact tree.
+
+All listed methods matched the serial implementation on every output token. Across the [22 methods](l40-pilot-14454610.csv), the Transformers reference matched the serial implementation on 22 prompts. A separate Qwen graph matched on 19. The [paired timing comparisons](l40-contrasts-14454610.csv) require equal output tokens. Nineteen serial answers reached 128 tokens. These timings describe short generation on mixed prompts. Assessing answer quality requires complete answers and separate grading.
+
+Job 14454610 ran on one NVIDIA L40 with release `81b3732`. Slurm stopped the allocation after 900 measurements. We retained the complete first pass of 660 measurements. Ten prompts, one per source, also completed the [reverse order](l40-reverse-14454610.csv). The Compact tree saved 16.81% of chain time in both orders on those ten prompts. The remaining 20 measurements form an incomplete request.
+
+The [pilot scorer](../../../training/reuse/pilot_partial.py) checks Slurm's recorded command, the frozen model loader and the selected checkpoint against the 4,608-update digest. The loader checks the weights before use. The time limit prevented the normal final receipt. Job 14456525 reproduced each first-pass table from job 14456478. The SHA-256 of the timing records is `ab01b78ed441d1a07245bfa658867eec67b2de2768c461fae1b04f49f22ececf`.
+
+## What the locally trained models learned
+
+The second training pass reduced Compact's Qwen checks from 2,838 to 2,499 on 24 complete math answers. All 24 questions improved. The reduction was 11.95%, with a paired 95% interval of 10.21% to 13.68%. Training with up to 512 starts per reply in a single pass produced a similar result. Compared with the two-pass checkpoint, the denser model saved 30 checks, or 1.20%. The interval spans a 0.08% increase to a 2.63% reduction. The two models still need a paired GPU comparison.
+
+| Seven-position chain | Qwen checks | Checks with two or more matches | Checks with seven matches |
+| --- | ---: | ---: | ---: |
+| Local DSpark | 7,347 | 0 | 0 |
+| Local DFlash | 7,131 | 1 | 0 |
+| Compact after 2,304 updates | 2,838 | 1,158 | 108 |
+| Compact after 4,608 updates | 2,499 | 1,199 | 150 |
+| Compact with 512 starts | 2,469 | 1,219 | 157 |
+| Compact with retrieval and 64 starts | 2,541 | 1,240 | 123 |
+
+Each model starts at the first generated token. At each check it proposes up to seven further tokens from the confirmed history. The replay advances by the number of consecutive matches and one correction or bonus token, stopping at the end of the answer. Models therefore visit different positions. The [per-question records](chains-14455953.csv) retain both these paths and a common grid sampled every 16 positions. The [totals](chain-totals-14455953.csv) count 7,581 answer tokens. Qwen on the CPU preferred a different next token at 26 positions. We preserved the answers from A6000 job 14404329 throughout. The [comparisons](chain-pairs-14455953.csv) use 10,000 paired resamples of whole questions within the four length groups. These counts estimate verification work on a fixed answer.
+
+### How much the preceding context contributes
+
+Local DSpark generated one distinct seven-token block across 484 shared positions. Local DFlash generated 21, including one block on 379 occasions. Compact at 4,608 updates generated 468 distinct blocks. A diverse block can still be wrong, so we also measured how well a proposed block fits its original context.
+
+For 370 positions with seven available labels, another question contained the same last confirmed token. We [substituted drafts](chain-context-14456127.csv) from those questions, giving each donor question equal weight. Compact at 4,608 updates averaged 3.10 consecutive matches with its own proposal and 0.67 with the substitute. Local DFlash averaged 0.078 and 0.072. Local DSpark averaged 0.016 in both cases. These positions share questions and histories. They measure sensitivity to context within the 24 answers.
+
+### What the authors' implementation reproduces
+
+We checked the first four answers with both our implementation and the authors' DeepSpec model code. Across [98 shared positions](chain-control-14456128.csv), local DSpark matched two tokens in both implementations. Released DSpark matched 591 in each. Local DFlash matched ten in each, while released DFlash matched 560 and 561. The [independent routes](chain-native-14455987.csv) took 1,493 checks with local DSpark and 221 with released DSpark in both implementations. Local DFlash took 1,434 and 1,435. The [second reconstruction](chain-replication-14456128.csv) checks the shared inputs.
+
+The local checkpoint problem persists with the authors' implementation. This finding limits the architecture claim. Matching 36,864 reply presentations leaves a large difference in training dynamics. Compact received 4,608 updates and each local reference received 72. The controlled training experiment changes update frequency within Compact while preserving the sampled starts.
+
+## How proposal depth and branching affect Qwen calls
+
+Longer proposals account for most of the reduction in verification work on 24 development questions from GSM8K. Branching saves additional calls at every depth. Qwen supplies the first token of each answer. We replay the remaining 7,557 tokens of the 7,581 recorded tokens. Each policy starts its next proposal at the position it reaches, so a change in one round can alter the rest of the answer. The [depth comparisons](depth-effects-14455883.csv) hold the DSpine transition scores fixed and restrict the positions that search can use. Each tree has room for 31 candidate tokens. A chain follows the highest scoring token at each position.
+
+| Proposal | 7 positions | 15 positions | 23 positions | 31 positions |
+| --- | ---: | ---: | ---: | ---: |
+| Greedy chain | 1,071 | 649 | 529 | 501 |
+| Tree with four parents per level | 981 | 569 | 471 | 454 |
+| Tree with global path ranking | 981 | 569 | 471 | 454 |
+
+Extending the chain from 15 to 31 positions saves 148 calls. Adding branches at depth 31 saves another 47 calls, or 9.38% of the remaining 501. Fifteen answers improve, eight tie and one takes more calls. The 95% paired bootstrap interval spans 5.50% to 12.48%. We draw whole questions within each question length quartile. The two trees make the same progress at every visited position at depth 31. A timing comparison can therefore test whether either search uses less GPU time for the same work.
+
+Individual changes save 68 calls and add 21, for a net saving of 47. At each position that the tree visits, we compare the chain’s remaining calls with one tree round followed by the chain. Summing these changes gives the exact difference in final calls. A longer accepted prefix can lead to a position where Qwen rejects the next proposal early. Assume both methods process the prompt in the same time. The tree breaks even when each round costs 10.35% more on average than a 31-position chain round.
+
+### How the GPU timing compares with the replay
+
+The [A6000 records and CPU replay](ranking-full-14456357.csv) preserve the answer for each policy. Job 14404329 computes 31 positions in both GPU conditions. Allowing search to use positions 16 through 31 lowers verification calls from 569 to 458 per pass. The total time for both passes falls from 38.169 to 31.113 seconds. The two passes produce 15,162 tokens, or 487.32 tokens per second at depth 31. The GPU and CPU use different numerical paths. The CPU counts 454 calls at depth 31, so we use the GPU counts to interpret its timing.
+
+Dividing the transition scores by two before normalization spreads probability across more alternatives. At depth 31 this change raises CPU calls from 454 to 481 and GPU calls from 458 to 485. GPU time rises to 32.879 seconds. The [first 128 tokens](ranking-first-14456357.csv) show the same direction. The [paired estimates](ranking-horizon-14456357.csv) give a 7.43% increase in calls on short prefixes and a 5.95% increase on complete answers. The [difference](ranking-changes-14456357.csv) has a 95% interval that includes zero. We retain the original scores for the main comparison.
+
+### Can a learned rule choose better branches?
+
+In each of four folds, we use 18 questions to choose a ranking and fit a rule that exchanges a leaf for another candidate. We evaluate on six questions in the remaining length quartile. The [policy results](ranking-edits-14455802.csv) show that the rule predicting later calls ties the selected fixed DSpine ranking at 455 calls. A rule that predicts immediate progress takes 452. Shuffling the future cost labels within each depth gives 450. Compact saves two calls out of 1,886 with the predictor of later calls. Its 95% interval spans a 0.16% increase to a 0.41% reduction. Neither result supports deploying the predictor.
+
+The [hindsight calculations](ranking-limits-14455802.csv) explain the opportunity. With the original ranking and the correct continuation available at each decision, choosing the edit that advances furthest takes 433 DSpine calls. Choosing edits to minimize all remaining calls takes 419. Those figures use future information. A useful runtime rule has to recover enough of this gap from the current prefix to cover its own time.
+
+A separate experiment chooses the ranking on 512 short training replies and evaluates on 128 development replies. The [short reply comparison](ranking-short-14455803.csv) favors a ranking that reduces a path’s score more when a transition is uncertain. The original tree takes 5,471 calls and the selected tree takes 5,433. Predicting future cost raises that count to 5,434. Predicting immediate progress takes 5,432. The difference is too small to support a GPU implementation. We reuse these development replies for diagnostics. The final independent comparison remains separate.
+
+### How much could longer Compact proposals save?
+
+The [Compact extension calculation](compact-depth-14455883.csv) preserves the first seven predictions at each position. After all seven match, we allow up to eight additional correct predictions at zero cost. The [per-question results](compact-depth-cases-14455883.csv) give 1,895 tree calls with seven positions and 1,611 with the longest possible extension. An oracle that chooses the extension length at each step takes 1,501 calls. The oracle can save 20.79% under these assumptions. On [128 short replies sampled from the training split](compact-depth-short-14456233.csv), the same calculation saves at most 3.74%. On the [128 short development replies](compact-depth-validation-14455884.csv), the oracle reduces 5,471 calls to 5,261, a 3.84% saving. Capping the same 24 math answers at 128 tokens still allows an 18.99% reduction. Answer length alone therefore fails to explain the gap. The bounds assume fixed early predictions and free additional positions. Training a longer drafter can change early predictions, and the GPU incurs the cost of computing the extra positions. We therefore evaluate the first seven positions and all 15 positions from the same trained checkpoint.
+
+## What the following position tells us about a candidate
+
+Compact can assign a slightly better probability to a token by looking at what the model predicts would come next. The change saves one Qwen call across 128 short development replies. A simpler rule that discounts uncertain transitions uses 18 fewer calls than this new predictor. The evidence supports a small improvement in probability estimation. The timing experiment should prioritize methods that can save more verification work.
+
+Compact produces 16 possible tokens per position. For each candidate, we measure the probability of its most likely successor and how closely its successor distribution resembles the average across candidates. The fitted score also accounts for the current token probability, rank, position and membership in the greedy path. The final position has no successor, so we set both additional features to zero.
+
+The [first fit](successor-effects-14456435.csv) uses 512 training replies. The [control study](successor-controls-14456618.csv) reuses that split and checks what happens when each candidate receives another candidate’s successor features. Both jobs produce identical common fields for all [128 development replies](successor-replies-14456618.csv). The 57,561 observations include all reachable positions through the first missing token. Of these, 43,821 include Qwen’s token among the candidates. We evaluate conditional log loss on those observations. The call count includes misses and follows each policy’s own continuation.
+
+| Scoring rule | Correct first choices among 43,821 | Qwen calls |
+| --- | ---: | ---: |
+| Current features with probability and rank | 28,382 | 5,452 |
+| Same inputs plus the candidate’s own successor | 28,395 | 5,451 |
+| Successor features moved one place | 28,371 | 5,451 |
+| Successor features moved five places | 28,385 | 5,451 |
+| Successor features moved eight places | 28,385 | 5,454 |
+| Successor features moved 13 places | 28,380 | 5,450 |
+
+Using the candidate’s own successor reduces average log loss by 0.00161 nats relative to the first row. The paired 95% interval spans 0.00097 to 0.00224 nats. We resample whole replies within the seven prompt sources. The corresponding reduction in Qwen calls is 0.018%, with an interval from a 0.198% increase to a 0.234% reduction. Better probabilities can leave the selected tree unchanged. Even when a tree changes, the difference must occur on a verified path and reduce future work to help latency.
+
+## How admitting the next request changes the work
+
+Keeping four slots busy saves more group calls in this replay than widening the last tree. With 24 math questions available at the start, immediate refill reduces group checks by 37.37% for DSpine and 32.90% for Compact. At a fixed width of 32 the schedules process the same Qwen rows and follow the same path for each request. Fuller groups can take longer per call. The GPU experiment measures the difference in elapsed time.
+
+Each round combines all active requests into one Qwen call. One request uses 32 rows to check the current token and 31 candidate nodes. A group waits at a barrier until all four requests finish. The next group then starts. With immediate refill, each free slot takes the next question in the original order.
+
+| Policy on the 24 full answers | DSpine group calls | Compact group calls |
+| --- | ---: | ---: |
+| Six groups with a barrier, 32 rows | 198 | 772 |
+| Six groups with a barrier, 48 rows for the final request | 193 | 764 |
+| Immediate refill, 32 rows | 124 | 518 |
+| Immediate refill, 48 rows for the final request | 124 | 517 |
+| Immediate refill, 64 rows for the final two requests | 123 | 513 |
+
+At width 32, DSpine reduces the sum of completion times across the 24 requests from 2,882 to 1,634 rounds. Compact reduces the sum from 11,211 to 6,750 rounds. Both schedules measure each wait from a common arrival at round zero. These counts give equal weight to each round and exclude prompt processing. The result holds in direction across 12 rotations and reversals of the same questions. The rotations test sensitivity to order.
+
+### When wider trees pay for their cost
+
+In the six separate groups, DSpine runs 93 rounds with one request. Increasing the width for that request from 32 to 48 reduces these rounds to 88. The GPU can spend up to 5.68% longer per solo round before losing the gain, assuming the other work takes the same time. With immediate refill only eight solo rounds remain. Both widths take eight rounds and the wider policy adds 128 rows. The [arrival replay](arrivals-math-14457199.csv) covers 13 policies. The 1,248 records reproduce the output of job 14457172 byte for byte.
+
+On 128 short development replies, Compact uses 1,806 group calls at width 32. Widening to 64 for the final two requests saves 33 calls, or 1.83%, with a paired 95% interval of 1.08% to 2.66%. The total number of verification rows increases from 175,072 to 197,248. Average time per group call can increase by 1.86% before the change loses its advantage. Width 16 processes 46.81% fewer rows than width 32 and needs 1,904 calls. It saves decode time if each call costs over 5.15% less on average. These comparisons support measuring several fixed widths on the same card.
+
+The uniform-width results cover [complete and truncated math answers](quartets-math-14457102.csv) and [short development replies](quartets-short-14457103.csv). The separate simulations for [math](quartets-flex-math-14456941.csv) and [short replies](quartets-flex-short-14456942.csv) allow different widths within a group in increments of eight. Directing more rows to requests with slower past progress changes 1,806 group calls to 1,796 on the short replies. The same rule changes DSpine's 198 calls to 202 on complete math answers. The GPU implementation uses uniform widths within each round.
+
+The [replay procedure](../../../training/reuse/README.md#compare-tree-widths-with-four-concurrent-requests) describes the input checks. Revisions `054c64a`, `7402ac0` and `0864420` produced the flexible, uniform and arrival tables respectively. The intervals use 10,000 paired draws of four-request groups with seed 20261213. The CPU tables hold the recorded answers fixed. The following command checks the five files and independently reconstructs all 288 fixed-width schedules with one common arrival time.
+
+```bash
+python3 -B -m training.reuse.refill_effect measurements/results/qwen3-draft-reuse
+```
+
+## Where one extra token reduces Qwen calls
+
+Recovering one missed prediction has more potential to help Compact on these replies. For DSpine, most of the potential lies in branches that survive the shortlist and then lose a place in the tree. The two drafters therefore call for different experiments.
+
+### Where each proposal ends
+
+The math replay holds the recorded answer fixed at the 26 positions where a separate CPU projection of Qwen chose a different token. Each row uses a 31-node tree and follows the model's own sequence of starts on frozen answers. At the first missing edge, the correct token can be absent from the 16 candidates at that position or available and omitted from the tree. The remaining calls reach the model's maximum depth or end the reply. Compact can propose seven positions and the extended DSpine can propose 31.
+
+| Model and development set | Qwen calls | Absent from list | Omitted from tree | Full depth | End of reply |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DSpine, 24 complete math answers | 454 | 83 | 325 | 22 | 24 |
+| Compact, same 24 answers | 1,895 | 949 | 719 | 203 | 24 |
+| Compact, 128 other replies capped at 128 tokens | 5,471 | 3,563 | 1,683 | 97 | 128 |
+
+Suppose a correction lets the model advance by one extra token. The next call starts at a different prefix. If the original next call would have accepted a long proposal, the change can increase the number of calls still needed. The [math counts](recovery-totals-14457259.csv) and [128-token counts](recovery-totals-14457260.csv) measure that effect separately at every eligible miss. Each intervention changes one advance and resumes the original rule at the resulting prefix.
+
+| Model and set | Eligible misses | Fewer calls | Same calls | More calls |
+| --- | ---: | ---: | ---: | ---: |
+| DSpine, math | 408 | 50 | 338 | 20 |
+| Compact, math | 1,668 | 625 | 999 | 44 |
+| Compact, 128 other replies | 5,246 | 2,197 | 2,942 | 107 |
+
+### How much a one-token intervention could save
+
+The second calculation allows repeated corrections. At each eligible miss it recovers exactly one extra token with probability 0.25. The next start depends on that choice. The calculation averages over all possible paths. The assumed probability defines a sensitivity test. The replay uses knowledge of Qwen's answer, so a deployed model must learn to predict useful edges on its own.
+
+| Model and set | Recover absent tokens | Recover omitted branches | Recover both kinds of miss | Paired 95% interval for both |
+| --- | ---: | ---: | ---: | ---: |
+| DSpine, math | 0.31% | 1.53% | 1.91% | 0.75% to 3.10% |
+| Compact, math | 4.76% | 2.71% | 7.20% | 6.35% to 7.96% |
+| Compact, 128 other replies | 6.62% | 2.45% | 8.84% | 8.36% to 9.32% |
+
+Each percentage measures the expected reduction in Qwen calls under that intervention. The effects interact because a new start changes the misses encountered later. Timing, answer accuracy and the probability of learning each correction require additional experiments. Even an oracle choosing the best one-token intervention at every eligible Compact miss needs 1,440 calls on the math set. DSpine uses 454. Closing that gap requires larger gains in how many consecutive tokens Compact predicts.
+
+The [math sensitivity analysis](recovery-effects-14457259.csv) and [Compact sensitivity analysis](recovery-effects-14457260.csv) also cover rates of 0.10, 0.50 and 1.00. The paired intervals use 10,000 resamples of whole replies within the original strata. They describe variation across prompts conditional on the saved answers and the intervention. The 512 training replies and the 128 development replies have separate rows. A second reconstruction for training matched every step and miss type across all 63,309 training starts. Both analyses share the same reference tree implementation.
+
+## How Compact can avoid seven full-vocabulary corrections
+
+Compact's original recursive search needs 2,468 Qwen calls on 64 training replies. The existing parallel search needs 2,588. A new method using the probabilities of several possible predecessors needs **2,470**. The result closes 118 of the 120 extra calls. The remaining question is whether the new method can produce its tree faster on the GPU.
+
+### Why the predecessor matters
+
+Suppose Compact first expects “a” and prepares the next list of tokens for that choice. If Qwen follows a branch that says “an”, the next list may omit an appropriate continuation. The example illustrates the decision. The counts below use actual Qwen token IDs.
+
+At 815 first misses on the recursive path, Qwen had followed a different predecessor and the next token was missing from the list. Supplying the recorded predecessor to the original calculation restored the missing token in 456 cases, or 55.95%. The diagnostic uses the recorded predecessor. A live drafter has to estimate that predecessor before verification. The result isolates one reason a useful branch can end early.
+
+The proposed method starts with 64 candidate tokens per position. Every token receives a score under each possible preceding token. The method propagates probabilities from the last confirmed token and keeps the 16 successors with the highest total probability at each position. During search, each edge keeps its own parent's conditional probability among all 64 successors. The search selects 31 candidate nodes for verification. The drafter uses one projection across the full vocabulary to produce its initial scores. All subsequent corrections operate on the smaller lists.
+
+| Rule | Qwen calls | Restored tokens out of 815 | Longer steps at those misses |
+| --- | ---: | ---: | ---: |
+| Original recursive search | 2,468 | 0 | 0 |
+| Original parallel search | 2,588 | 175 | 77 |
+| Keep 16 using one path and preserve the original probabilities | 2,497 | 60 | 29 |
+| Keep 16 using all paths and normalize over 16 | 2,487 | 289 | 150 |
+| Keep 16 using all paths and preserve the original probabilities | **2,470** | 289 | 148 |
+| Search all 64 candidates at each position | 2,468 | 457 | 148 |
+
+The final two columns use the original starts. The call column follows each method's own path through the reply. The last row restores another 168 tokens compared with the proposed method. Both produce a longer step at 148 of those misses. Even when a useful token appears in a list, Qwen can accept it only if the tree retains the entire path to it.
+
+### What the controls establish
+
+Compared with the original parallel method, the proposed method saves **4.56%** of calls. The paired 95% interval spans 3.59% to 5.55%. Keeping the probability convention fixed, using all paths saves 27 calls over the single path, or 1.08% (0.50% to 1.67%). Keeping the selected tokens fixed, preserving their probabilities among all 64 successors saves 17 calls, or 0.68% (0.21% to 1.16%). Each estimate compares one control with the same final method.
+
+Against the original recursive search, the proposed method wins on 23 replies, ties on 20 and loses on 21. The interval spans 0.99% more calls to 0.86% fewer. Assume prompt processing takes the same time. At the observed counts, the proposed method breaks even when its mean verification round takes 0.081% less time. A GPU measurement must include candidate selection, search, verification and updating the accepted prefix.
+
+CPU job `14457495` ran revision `9b8f7ac`. The [counts](pool-totals-14457495.csv) and [comparisons](pool-effects-14457495.csv) cover 7,667 possible starts in the first training shard. The original trajectories agree at every start with job `14457260`. We resampled 64 replies in pairs within seven sources 10,000 times with seed 20261213. The [reproduction steps](../../../training/reuse/README.md#form-the-16-token-shortlist-from-a-larger-pool) include the two additional comparisons. The SHA-256 of the private input to those comparisons is `732cb260e419d1d615c0c72c31e8d4e49354da20f88818c96901a6150f57ed14`. The training replies support method development. The intervals describe variation across these replies.
+
+## What changed Qwen’s answer on the CPU
+
+We replayed the first disagreements among serial Qwen in our implementation, ordinary SGLang and native DSpine in SGLang. The 24 development questions yielded 28 distinct prefixes on 19 questions. We also checked the preceding positions and one midpoint for each of the five questions with identical answers. The [61 observations](qwen-cpu-positions-14455359.csv) use the same BF16 Qwen3-8B weights throughout.
+
+| Position type | Positions | Histories reproduced by incremental Qwen | BF16 ties in either schedule | Winners changed by grouping | Winners changed on reproduced histories |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First disagreement | 28 | 19 | 20 | 6 | 2 |
+| Preceding agreement | 28 | 19 | 0 | 0 | 0 |
+| Midpoint of an identical answer | 5 | 4 | 0 | 0 | 0 |
+
+Processing the full prefix at once changed six choices compared with adding answer tokens individually. Each change involved a tied score in at least one schedule. Recomputing the full model with the BF16 weights converted to FP32 changed 15 choices compared with the full BF16 pass. The FP32 gap between the two leading log probabilities ranged from 0.0076 to 0.2657 at the disputed positions. The smallest control gap was 0.3597. Selection on an observed disagreement favors small margins. These observations describe the selected positions on a CPU.
+
+### A later disagreement can change the grade
+
+On question 4187 the correct answer is 2,700. Job 14455737 repeated the eight original forced continuations from job 14455359 exactly. The [three schedules](qwen-cpu-schedules-14455737.csv) hold the input tokens fixed through the forced position. The incremental schedule processes the prompt, then adds one answer token at a time. The combined schedule reads the whole supplied sequence in one pass. The split schedule reads everything through the preceding token in one pass and then adds the forced token alone.
+
+| Forced choice | Incremental | Combined | Split |
+| --- | --- | --- | --- |
+| Position 14, our serial Qwen | Wrong | Wrong | Wrong |
+| Position 14, ordinary SGLang and native DSpine | Correct | Wrong | Wrong |
+| Position 71, ordinary SGLang | Correct | Correct | Correct |
+| Position 71, native DSpine | Wrong | Wrong | Wrong |
+
+For the second row, Qwen produced the same tokens through position 46. At position 47 the incremental and split runs chose different tokens. Each score gap was 0.125. Both runs processed the last supplied token individually. A check triggered only by a tied score at the disagreement would miss this pair.
+
+### Where the score difference arose
+
+Job 14455870 varied the prompt computation and the grouping of the first 13 answer tokens. For the 89-position prompt control, we appended 13 tokens to the 76-token prompt and discarded the appended cache rows before continuing. Substituting two other suffixes of the same length preserved the stored prompt keys and values exactly. The test found no dependence on the identities of the discarded tokens. Changing the computation width from 76 to 89 positions changed the stored states.
+
+The [final projection comparison](qwen-cpu-readout-14455870.csv) recomputes the output scores from the same saved BF16 hidden vector in each row. A positive margin favors the incremental run’s choice at token 47. A negative margin favors the split run’s choice.
+
+| Prompt computation | First 13 answer tokens | BF16 margin | Margin with FP32 output projection |
+| --- | --- | ---: | ---: |
+| 76 positions | Individually | 0.125 | 0.07990 |
+| 76 positions | As a block | 0.000 | 0.00154 |
+| 89 positions, then crop | Individually | 0.125 | 0.07131 |
+| 89 positions, then crop | As a block | −0.125 | −0.01174 |
+| 89 positions together | Included in the same pass | −0.125 | −0.07262 |
+
+With either prompt computation, grouping the 13 tokens reversed the BF16 choice. The final projection resolved one tie in favor of the incremental choice. It preserved the opposite winners for the two runs that had received different grades. The earlier computation therefore contributed to that disagreement. The native GPU experiments must establish whether the same mechanism affects the serving engines.
+
+The [study instructions](../../../training/reuse/README.md#test-whether-a-common-prefix-leads-to-the-same-answer) describe the source checks, CPU interventions and paired GPU diagnostics.
+
+### Which choice changed the question Qwen answered
+
+The [eight controlled continuations](qwen-cpu-choices-14455926.csv) from job 14455926 separate the word choice from the saved internal states. Qwen received the same early input through token 14 under both schedules. It then reproduced every token through position 46 without intervention.
+
+| Position | Supplied word | Incremental | Split | Next difference with the word fixed |
+| --- | --- | --- | --- | --- |
+| 47 | Jeremy | Correct | Wrong | 64 |
+| 47 | he | Correct | Wrong | 71 |
+| 71 | has | Correct | Correct | None |
+| 71 | had | Wrong | Wrong | None |
+
+Forcing the same word at position 47 left the grade difference intact. For the last two rows, both schedules received the same 70 prior tokens, including “he” at 47. At position 71 the incremental schedule tied “has” with “had” and chose “has.” The split schedule preferred “had” by 0.25 in log probability. For each forced choice the two schedules generated identical continuations.
+
+With “has,” Qwen calculated the remaining amount of 2,700. With “had,” Qwen answered a question about the starting amount of 6,000. The position-71 intervention changed the grade under both schedules on this particular history. Agreement on the first differing word alone would leave the later numerical sensitivity unresolved. The experiment covers one selected arithmetic question on a CPU.
+
 ## Branching with our drafter and the released drafters
 
 We train a drafter called Compact from scratch. We initialize its 68.3 million parameters randomly and freeze Qwen3-8B. [Job 14372475](a6000-14372475.csv) compares our original drafter at update 2,304 with its first branching variants on one RTX A6000. All five versions returned the same 2,146 tokens as serial Qwen, including the 128-token cutoffs. Each method matched ordinary Transformers on 10 of the 20 requests.
@@ -861,6 +1119,31 @@ We ran the calibration and bound calculations locally with PyTorch 2.9.1 on the 
 | --- | --- | --- |
 | Fitted ranking | `e2b0b74` | `5d0f6830f2b31d317bd6a3533bcea1573f41b4b2182cb4543c759f3107efdf6c` |
 | Search bounds | `2e61301` | `52c46d66885de86fff0bd1b23c43589a936a2e48cf1dd447f460fc4efb800bde` |
+
+### How much future work a single branch edit saves
+
+The 30 mixed development answers give little support for training a drafter to predict future verification work. On DSpine, the predictor saves 20 calls from the original 479. Dividing each transition score by two before normalization saves 32 calls with the same candidate slots. We therefore repeated the edit experiment under each starting ranking.
+
+The [paired replay](leaf-policies-14455545.csv) covers 3,117 possible starting positions per model and depth. Each answer has a limit of 128 tokens. The table counts verification calls after prompt processing. Each row starts from the half-score tree, which used the fewest calls among the four fixed rankings on these prompts.
+
+| Drafter and maximum depth | Starting tree | Predict acceptance | Predict future savings | Longest available step with hindsight | Fewest calls with hindsight |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DSpine, 15 | 447 | 447 | 446 | 427 | 419 |
+| DSpark, 7 | 561 | 560 | 560 | 542 | 540 |
+| DSpark, 11 | 506 | 499 | 501 | 480 | 473 |
+| DSpark, 15 | 497 | 490 | 490 | 472 | 466 |
+
+The predictors learn from 27 prompts and act on the three prompts from the remaining source. Each calculation repeats for all ten sources. The two predictors share an estimate of the probability that Qwen reaches each branch. The future predictor also estimates how many later calls a match saves. Both hindsight calculations use the recorded answer and the same set of permitted edits.
+
+On DSpine, the future predictor made 439 edits. Only 23 changed the distance Qwen advanced at the edited position. Compared with the starting tree, two prompts needed fewer calls, one needed more and 27 tied. The estimated reduction was 0.22%. The descriptive 95% interval runs from a 0.43% increase to a 0.88% reduction. Even if all calls initially took equal time, an average cost increase of 0.224% per call would erase the gain.
+
+The interval uses 10,000 paired draws of whole prompts within each source and keeps fitted predictions fixed. The comparison reuses development prompts and leaves uncertainty about fitting and source selection. The 15-position DSpine result gives no direct estimate for the 31-position GPU implementation. Measure elapsed time with the full search before claiming a speedup.
+
+CPU job `14455545` used revision `6611e81`. The [reproduction commands](../../../training/reuse/README.md#separate-future-work-from-the-choice-of-starting-tree) rebuild the raw table. From the repository root, run the following command to verify both CSV files and regenerate the 80 summaries.
+
+```bash
+python3 -B -m training.reuse.leaf_report measurements/results/qwen3-draft-reuse
+```
 
 ### How the same ranking rules behave on arithmetic
 
