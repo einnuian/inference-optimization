@@ -1503,7 +1503,16 @@ export HPML_WASI_ZIP="${HPML_WASI_ZIP:?Set the path to the verified CPython WASI
 PYTHONPATH=.:tests python3 -B -m unittest test_heldout test_math_panel test_heldout_keys test_code_sandbox
 ```
 
-3. After timing, use `heldout_keys.selected` and `read_keys` to verify the prompts and references. Pass each decoded response and its stop flag to `mark`. For code, supply the runner from `code_sandbox.isolated`. The scorer appends the exact text to the original Python prompt and calls the released check in a fresh WebAssembly instance. It preserves indentation, Markdown fences and extra prose.
+3. Before grading the first model response, check all 48 official HumanEval solutions in the same guest. Use the [original compressed archive](https://github.com/openai/human-eval/blob/b9453e8f1865df0a0057a1383767caa400acfbcf/data/HumanEval.jsonl.gz) on the scoring host. Set `benchmarks` to the local benchmark library and `receipt` to the private `panel.json` file. Set `human` to the compressed archive.
+
+```bash
+python3 -B -m training.reuse.qualify_keys --benchmarks "$benchmarks" --receipt "$receipt" \
+    --source "$human" --wasm "$HPML_WASI_ZIP"
+```
+
+The check matched all 48 prompts, entry points and test suites to their official records. All 48 reference solutions passed. The same tests rejected 48 deliberately failing assertions and 48 runtime errors. The math grader accepted all 96 reference numbers in the required format. These controls verify the grading procedure. Score model responses separately.
+
+4. After timing, use `heldout_keys.selected` and `read_keys` to verify the prompts and references. Pass each decoded response and its stop flag to `mark`. For code, supply the runner from `code_sandbox.isolated`. The scorer appends the exact text to the original Python prompt and calls the released check in a fresh WebAssembly instance. It preserves indentation, Markdown fences and extra prose.
 
 The guest can read its standard library. Each response has a 256 MiB memory limit, 12 billion Wasmtime fuel units, a 12-second process deadline and a 256 KiB output limit. Record syntax failures, assertion failures, runtime errors and resource limits separately. A guest runtime can differ from a conventional Python installation. Inspect environmental failures before interpreting pass rates.
 
