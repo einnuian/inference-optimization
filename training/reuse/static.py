@@ -188,7 +188,7 @@ class StaticQwen:
         worker.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(worker):
             for n in sorted(set(widths)):
-                if not 1 <= n <= 16 or n in self.graphs:
+                if not self.supports_width(n) or n in self.graphs:
                     raise ValueError("Invalid capture width")
                 ids = self.all_pos.new_zeros((1, n))
                 pos = self.all_pos[:n].clone()
@@ -201,6 +201,9 @@ class StaticQwen:
                 self.graphs[n] = (graph, ids, pos, output)
         torch.cuda.current_stream().wait_stream(worker)
 
+    def supports_width(self, n):
+        return 1 <= n <= 16 or (self.ordered and n in (24, 32))
+
     def __call__(self, input_ids, position_ids, past_key_values, use_cache,
                  output_hidden_states, logits_to_keep=None):
         cache = past_key_values
@@ -211,7 +214,7 @@ class StaticQwen:
                 raise ValueError("Prefill must request one output row")
             return self._prefill(input_ids, position_ids, cache, output_hidden_states)
         n = input_ids.size(1)
-        if not 1 <= n <= 16 or n+cache.size > self.capacity:
+        if not self.supports_width(n) or n+cache.size > self.capacity:
             raise ValueError("Static bank capacity exceeded")
         # The absolute positions always come from the committed cursor, exactly
         # as they do in generate(). Cropping is logical, and the next call

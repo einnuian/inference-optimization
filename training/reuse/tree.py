@@ -183,7 +183,10 @@ class TreeQwen(StaticQwen):
 
 
 class Proposal:
-    def __init__(self, bridge, mode, *, depth=None, nodes=None):
+    def __init__(self, bridge, mode, *, depth=None, nodes=None, four=False):
+        if four and (mode != "tree-best31-flex" or depth is not None or nodes is not None):
+            raise ValueError("Use four-parent search with the full score grid and 31 nodes")
+        self.four = four
         if nodes is not None and (mode != "tree-best31-flex" or depth is not None or nodes not in (47, 63)):
             raise ValueError("Wider trees use the full DSpine pass and a dedicated verifier graph")
         if depth is not None and (mode != "tree-best31-flex" or depth not in (15, 23, 31)):
@@ -214,6 +217,17 @@ class Proposal:
         raw = transition_scores(stash, b.norm, cand, ids, b.head, b.tg, b.tsv, b.bias)
         scores = (raw-raw.amax(-1, keepdim=True))/stash[1][1:, None, None].clamp_min(1e-6)
         mode = self.mode.removesuffix("-flex")
+        if mode == "grid-chain":
+            # A single path from exactly the same FP32 conditional scores as
+            # both search methods. The optimized chain uses Tencent's fused table.
+            from .wide import prefix_maps
+            self.last_grid = cand[None], scores[None]
+            idx = scores.argmax(-1)
+            if cand.is_cuda:
+                out = ids.new_empty((1, len(cand)))
+                b.kernels.serial_chain(idx, cand, out, len(cand)+1)
+                return out
+            return cand[None].gather(-1, prefix_maps(idx[None])).squeeze(-1)
         rows = 31 if mode in ("tree-best31", "tree-branch31-segments") else 15
         if mode in ("tree-best", "tree-best31"):
             from .best import search_tree
@@ -223,7 +237,7 @@ class Proposal:
                     raise ValueError("Depth controls need the entire 31-position proposal")
                 scores = scores[:self.depth]
             ranking = scores if self.divisor == 1. else scores.float()/self.divisor
-            self.tree = search_tree(ranking[None], self.nodes or rows)
+            self.tree = search_tree(ranking[None], self.nodes or rows, four=self.four)
         else:
             self.tree = pack(scores[None], rows=rows, **MODES[self.mode])
         if self.mode == "tree-repair":

@@ -17,6 +17,10 @@ from .tree import MODES, Proposal, TreeDraft
 
 WINDOW = 16
 DEEP = {"dspark", "dflash-deepspec"}
+HORIZONS = (15, 23, 31)
+LINEAR = {f"graph-{d}": d for d in HORIZONS}
+GRID_CHAIN = {f"graph-grid-{d}": d for d in HORIZONS}
+FRONTIER = {f"graph-tree-four-d{d}-flex-shared": d for d in HORIZONS}
 
 # All six treatments compute the entire 31-position grid. Only the tree
 # search sees a truncation. Preserve the original temperature study's arms.
@@ -54,6 +58,9 @@ def layout(pos, cursor, count, capacity, pattern):
 
 
 def pattern_for(key, policy, device):
+    if key == "dspine" and policy in (LINEAR | GRID_CHAIN | FRONTIER):
+        size = (LINEAR | GRID_CHAIN | FRONTIER)[policy]+1
+        return torch.ones((size, size), dtype=torch.bool, device=device).tril()
     if key == "dspine" and policy in WIDE_SPINE:
         size = WIDE_SPINE[policy].depth + 1
         return torch.ones((size, size), dtype=torch.bool, device=device).tril()
@@ -90,7 +97,11 @@ class GraphDraft(ParallelDraft):
         control = scale.control if scale is not None else policy
         if key in {"xpress", "dspine"}:
             model, self.refiner = weights
-            if control.startswith("graph-tree-"):
+            if key == "dspine" and policy in FRONTIER:
+                self.refiner = Proposal(self.refiner, "tree-best31-flex", four=True)
+            elif key == "dspine" and policy in GRID_CHAIN:
+                self.refiner = Proposal(self.refiner, "grid-chain")
+            elif control.startswith("graph-tree-"):
                 mode = control.removeprefix("graph-").removesuffix("-shared")
                 self.refiner = Proposal(self.refiner, mode, depth=long.depth if long else None,
                                         nodes=wide.nodes if wide else None)
