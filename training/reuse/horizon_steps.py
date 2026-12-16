@@ -84,12 +84,14 @@ def update(models, optimizers, teacher, examples, exposure, step, chunk=CHUNK):
         by_slot = torch.stack(mass)
         # Each reply contributes equal total weight to its own update.
         fractions = (by_slot/by_slot.sum(1, keepdim=True)).mean(0)
+        position_norms = m.positions.grad.detach().float().norm(dim=1).tolist()
         norm = torch.nn.utils.clip_grad_norm_(m.parameters(), 1., error_if_nonfinite=True)
         if (not torch.isfinite(v).all() or not torch.isfinite(fractions).all() or
                 summary["supervised"] != exposure[f"valid{n}"] or
                 summary["first"][1] != exposure["anchors"] or not math.isfinite(float(norm))):
             raise ValueError("Invalid gradient or supervision counts")
-        metrics[str(n)] = dict(**summary, norm=float(norm), fractions=fractions.tolist(),
+        metrics[str(n)] = dict(**summary, norm=float(norm), position_norms=position_norms,
+                               fractions=fractions.tolist(),
                                new_weight=float(fractions[models[0].c.slots:].sum()))
     if any(p.grad is not None for p in teacher.parameters()):
         raise ValueError("The teacher received a gradient")

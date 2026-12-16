@@ -55,6 +55,9 @@ class Steps(unittest.TestCase):
             self.assertTrue(torch.equal(base.positions, saved))
             for m in models:
                 self.assertFalse(torch.equal(m.positions[:n], saved))
+                norms = report["metrics"][str(m.c.slots)]["position_norms"]
+                self.assertEqual(len(norms), m.c.slots)
+                self.assertGreater(norms[0], 0.)
                 self.assertAlmostEqual(sum(report["metrics"][str(m.c.slots)]["fractions"]), 1., places=6)
             self.assertTrue(all(p.grad is None for p in target.parameters()))
         with self.assertRaises(ValueError):
