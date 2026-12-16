@@ -1,0 +1,8 @@
+prompt_width,appended,history,incremental_choice,ordinary_margin,fp32_head_margin,rerounded_margin
+89,other,one,1,0.125,0.0713062286,0.125
+76,plain,block,0,0,0.00153923035,0
+76,plain,one,1,0.125,0.0799026489,0.125
+89,real,block,0,-0.125,-0.0117416382,-0.125
+89,real,joint,0,-0.125,-0.0726242065,-0.125
+89,real,one,1,0.125,0.0713062286,0.125
+89,zero,one,1,0.125,0.0713062286,0.125

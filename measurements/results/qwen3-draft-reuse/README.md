@@ -16,6 +16,49 @@ Each A6000 file contains timing and verification counts for one GPU allocation. 
 | [a6000-14372475.csv](a6000-14372475.csv) | Our drafter and released drafters on the same card | `c4b5483` | 400 | `2979a04d643124cecd2397745e7305a3570797adc165ccd43f574af86598e927` |
 | [a6000-14373871.csv](a6000-14373871.csv) | Branching with DSpark and DSpine on 30 prompts | `347a837` | 1740 | `1986ab81f18e39a47c941691317a6da641898ec9541df2ee698c812cee57a8a5` |
 
+## What changed Qwen’s answer on the CPU
+
+We replayed the first disagreements among serial Qwen in our implementation, ordinary SGLang and native DSpine in SGLang. The 24 development questions yielded 28 distinct prefixes on 19 questions. We also checked the preceding positions and one midpoint for each of the five questions with identical answers. The [61 observations](qwen-cpu-positions-14455359.csv) use the same BF16 Qwen3-8B weights throughout.
+
+| Position type | Positions | Histories reproduced by incremental Qwen | BF16 ties in either schedule | Winners changed by grouping | Winners changed on reproduced histories |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First disagreement | 28 | 19 | 20 | 6 | 2 |
+| Preceding agreement | 28 | 19 | 0 | 0 | 0 |
+| Midpoint of an identical answer | 5 | 4 | 0 | 0 | 0 |
+
+Processing the full prefix at once changed six choices compared with adding answer tokens individually. Each change involved a tied score in at least one schedule. Recomputing the full model with the BF16 weights converted to FP32 changed 15 choices compared with the full BF16 pass. The FP32 gap between the two leading log probabilities ranged from 0.0076 to 0.2657 at the disputed positions. The smallest control gap was 0.3597. Selection on an observed disagreement favors small margins. These observations describe the selected positions on a CPU.
+
+### A later disagreement can change the grade
+
+On question 4187 the correct answer is 2,700. Job 14455737 repeated the eight original forced continuations from job 14455359 exactly. The [three schedules](qwen-cpu-schedules-14455737.csv) hold the input tokens fixed through the forced position. The incremental schedule processes the prompt, then adds one answer token at a time. The combined schedule reads the whole supplied sequence in one pass. The split schedule reads everything through the preceding token in one pass and then adds the forced token alone.
+
+| Forced choice | Incremental | Combined | Split |
+| --- | --- | --- | --- |
+| Position 14, our serial Qwen | Wrong | Wrong | Wrong |
+| Position 14, ordinary SGLang and native DSpine | Correct | Wrong | Wrong |
+| Position 71, ordinary SGLang | Correct | Correct | Correct |
+| Position 71, native DSpine | Wrong | Wrong | Wrong |
+
+For the second row, Qwen produced the same tokens through position 46. At position 47 the incremental and split runs chose different tokens. Each score gap was 0.125. Both runs processed the last supplied token individually. A check triggered only by a tied score at the disagreement would miss this pair.
+
+### Where the score difference arose
+
+Job 14455870 varied the prompt computation and the grouping of the first 13 answer tokens. For the 89-position prompt control, we appended 13 tokens to the 76-token prompt and discarded the appended cache rows before continuing. Substituting two other suffixes of the same length preserved the stored prompt keys and values exactly. The test found no dependence on the identities of the discarded tokens. Changing the computation width from 76 to 89 positions changed the stored states.
+
+The [final projection comparison](qwen-cpu-readout-14455870.csv) recomputes the output scores from the same saved BF16 hidden vector in each row. A positive margin favors the incremental run’s choice at token 47. A negative margin favors the split run’s choice.
+
+| Prompt computation | First 13 answer tokens | BF16 margin | Margin with FP32 output projection |
+| --- | --- | ---: | ---: |
+| 76 positions | Individually | 0.125 | 0.07990 |
+| 76 positions | As a block | 0.000 | 0.00154 |
+| 89 positions, then crop | Individually | 0.125 | 0.07131 |
+| 89 positions, then crop | As a block | −0.125 | −0.01174 |
+| 89 positions together | Included in the same pass | −0.125 | −0.07262 |
+
+With either prompt computation, grouping the 13 tokens reversed the BF16 choice. The final projection resolved one tie in favor of the incremental choice. It preserved the opposite winners for the two runs that had received different grades. The earlier computation therefore contributed to that disagreement. The native GPU experiments must establish whether the same mechanism affects the serving engines.
+
+The [study instructions](../../../training/reuse/README.md#test-whether-a-common-prefix-leads-to-the-same-answer) describe the source checks, CPU interventions and paired GPU diagnostics.
+
 ## Branching with our drafter and the released drafters
 
 We train a drafter called Compact from scratch. We initialize its 68.3 million parameters randomly and freeze Qwen3-8B. [Job 14372475](a6000-14372475.csv) compares our original drafter at update 2,304 with its first branching variants on one RTX A6000. All five versions returned the same 2,146 tokens as serial Qwen, including the 128-token cutoffs. Each method matched ordinary Transformers on 10 of the 20 requests.
