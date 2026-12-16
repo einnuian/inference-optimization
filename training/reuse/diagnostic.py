@@ -139,6 +139,9 @@ def compact_score(model, target, frame, teacher, *, trace_ranks=False):
 def read_compact(path, *, receipt=None):
     payload = torch.load(path, map_location="cpu", weights_only=True)
     spec = payload["signature"]
+    if "control" in spec or "batches" in spec:
+        from .update_records import read_control
+        return read_control(path, payload, receipt)
     if "arms" in spec or "arm" in payload:
         from .shortlist_replay import read_student
         return read_student(path, payload, receipt)
