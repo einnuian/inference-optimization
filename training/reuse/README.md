@@ -1699,3 +1699,63 @@ sbatch --output="$COMPACT_OUT/compact-%j.log" training/reuse/matched_round1.sbat
 3. After training, compare `fixed-4608.pt` with both second-pass reference exports for the matched exposure analysis. The file `fixed-2304.pt` preserves the first pass. The trainer also records the best validation checkpoint as `selected.pt`. Check `trained.json` for its step and both epoch checksums.
 
 4. Measure the Compact chain and branching decoder on the same GPU and prompts as ordinary Qwen and both reference exports. Report output agreement, completed answers, throughput and GPU time per correct answer. Report training time separately.
+
+## Train Compact to reduce the remaining Qwen calls
+
+A correct extra token changes the point at which the next proposal starts. That change can skip a long, easy continuation. The experiment tests whether the expected cost of the remaining reply helps a drafter choose which errors to correct during training. The deployed model keeps the same architecture, seven prediction positions, recursive shortlist of 16 tokens and 31-node tree.
+
+### Training signal
+
+Let $i$ index the current token in a frozen Qwen reply. Compact and the verifier advance by $a_i$ tokens, including Qwen's correction. Let $j=i+a_i$. When a proposed path misses the next token, one additional correct edge can move the next start from $j$ to $j+1$. A miss can occur when the shortlist omits a token or when the tree omits an available branch. Exclude the last correction and any position that already reaches the model's full depth.
+
+Consider a controlled change that recovers one extra token with independent probability $p_i$. Set $p_i=0.25$ at every eligible miss and zero elsewhere. The value 0.25 specifies a sensitivity experiment. The actual trained model can make larger changes, introduce errors and alter many predictions at once.
+
+Count one unit of work per Qwen call. The expected number of remaining calls follows the recurrence below, with zero work at the end of the reply.
+
+$$V(i)=1+(1-p_i)V(j)+p_i V(j+1).$$
+
+Use only the first successor at ineligible positions. Start at the first generated token with reach probability $q_0=1$. Each position sends $q_i(1-p_i)$ to the original successor and $q_i p_i$ to the following position when eligible. The negative derivative below gives the expected saving per unit increase in the recovery probability at one eligible position.
+
+$$-\frac{\partial V(0)}{\partial p_i}=q_i [V(j)-V(j+1)].$$
+
+The expression can be negative. The training rule uses the positive part so the optimizer always learns to predict a correct token. A zero weight removes only the extra emphasis on a missed edge. The ordinary token loss still trains that position.
+
+### Comparison fixed before training
+
+Start four copies of the FP32 Compact weights from update 4,608. Each copy has its own fresh AdamW optimizer. Set the learning rate to 0.00004, weight decay to 0.01 and moment coefficients to 0.9 and 0.95. Clip the gradient norm at one. Each model receives the same 512 replies in seed 42 order, eight at a time. Keep the weights after exactly 64 updates. All 63,309 eligible starts receive supervision. Qwen supplies the first generated token and its stored answer supplies the hard labels. The training loss assigns a coefficient of 0.75 to the Kullback-Leibler divergence from Qwen to Compact. The negative log probability of the stored token and the cosine distance from Qwen's hidden state each receive a coefficient of 0.25.
+
+| Method | How the training loss distributes weight within each reply |
+| --- | --- |
+| Prefix | The original early-position rule assigns all weight. |
+| Immediate | The prefix rule assigns half. The first missed positions share the other half in proportion to their reach probabilities. |
+| Future | The prefix rule assigns half. The first missed positions share the other half in proportion to their positive expected savings. |
+| Rotated | The future weights rotate by half a group within each reply, prediction position and type of miss among reachable positions. |
+
+If a reply has no positive saving, all four methods use the prefix rule. The prefix component stays fixed. The rotation preserves the distribution of the extra weights within each group. It changes which start receives each weight, including the correspondence with its reach probability. The immediate rule controls for reach. Each reply contributes one unit of total weight.
+
+**Primary comparison.** On the 128 separate development replies, compare the total number of Qwen calls for future and immediate weighting with a 31-node tree. Replay the original and trained models on the same device. Follow each model's own sequence of starts. Estimate uncertainty by resampling whole replies in pairs. The 128 replies have informed earlier experiments, so an independent test is necessary for a publication claim.
+
+**Interpretation.** Report the unchanged checkpoint, the prefix continuation and the rotated control alongside the primary comparison. Check a 15-node tree and the seven-position chain separately. A reduction in calls supports further timing work. A speed or cost claim requires identical inputs, matched GPU measurements, output checks and a separate account of the additional training work. The sensitivity calculation uses the recorded answers only during training and offline analysis.
+
+### Verify the sources and run a CPU pilot
+
+1. In the private verification directory, stage each registered revision under `source` with its full commit hash as the directory name. Include `training`, `tests` and `tools` in the archive. Generate `release.sha256` over the extracted contents. Set `private` to the verification directory and `match` to the original Compact run containing `trained.json` and `fixed-4608.pt`.
+
+2. In the first source directory, reconstruct the training labels. The program checks the eight capture receipts, eight grid receipts and all 512 training replies. It checks the split metadata and skips the validation tensors. The private schedule contains only training records.
+
+```bash
+states="$private/greedy/cca46cebe54b5748b71cad52b0ba65ab2b4d0ae9"
+grids="$private/grids/3c24f5edb87e320ceff642f80f758a6807a2d427/matched-4608"
+log="$private/logs/%x-%j.log"
+cd "$private/source/e9358096cd8c25c4ad8deade892ebb0851d24d41"
+sbatch --parsable --output="$log" training/reuse/recovery_source.sbatch \
+    "$states" "$grids" "$private/recovery-source"
+```
+
+3. Run the independent one-update pilot. The pilot uses the first training reply from each shard. It verifies that all four optimizers receive gradients and produce distinct finite weights. The pilot discards those weights.
+
+```bash
+cd "$private/source/0924fab9a5598f845f8757f3ea31941b8ea0978e"
+sbatch --parsable --output="$log" training/reuse/recovery_pilot.sbatch \
+    "$states" "$grids" "$match"
+```
