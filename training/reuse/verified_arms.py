@@ -39,7 +39,9 @@ MATCH = {**dict.fromkeys(LOCAL, ("graph-7",)), "matched-2304": ("graph-7",),
          "read-64": ("graph-7", TREE), "plain-512": ("graph-7", TREE)}
 FACTORIAL = {f"{variant}-{n}": ("graph-7", TREE)
              for n in (64, 512) for variant in ("plain", "read", "adapter")}
-COHORTS = {"p1": MATCH, "p2": {"dspine": DSPINE}, "p3": FACTORIAL}
+UPDATES = {key: ("graph-7", TREE) for key in
+           ("matched-2304", "control-36", "matched-4608", "control-72")}
+COHORTS = {"p1": MATCH, "p2": {"dspine": DSPINE}, "p3": FACTORIAL, "updates": UPDATES}
 
 
 def names(design):
@@ -52,6 +54,15 @@ def location(args, key):
     if key in LOCAL:
         path, sha = resolve(args.root, key)
         return path, LOCAL[key], sha
+    if key.startswith("control-"):
+        from .update_records import history as check_updates
+        if key not in UPDATES or not args.control:
+            raise ValueError("Supply the complete 72-update run")
+        step = int(key.split("-")[1])
+        receipt = read(args.control/"trained.json")
+        check_updates(args.control, receipt)
+        path = args.control/f"fixed-{step:04d}.pt"
+        return path, f"prefix-control512-{step}", receipt["epoch_files"][str(step)]
     if key.startswith("matched-"):
         step = int(key.split("-")[1])
         receipt = read(args.match/"trained.json")

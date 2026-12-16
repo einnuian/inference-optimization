@@ -33,6 +33,11 @@ def plan(args, design, count):
         raise ValueError("Request exceeds native engine capacity")
     data.update(design=design, cap=CAP, capacity=capacity, arms=names(design),
                 students=students(args, design)[0])
+    if design == "updates":
+        data["training"] = {
+            key: dict(gpu=read(folder/"trained.json")["signature"]["gpu"],
+                      receipt=sha_file(folder/"trained.json"))
+            for key, folder in (("matched", args.match), ("control", args.control))}
     return data
 
 
@@ -178,6 +183,7 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--study", type=Path, required=True)
     parser.add_argument("--match", type=Path)
+    parser.add_argument("--control", type=Path)
     parser.add_argument("--dense", type=Path)
     parser.add_argument("--design", choices=COHORTS)
     parser.add_argument("--profile", choices=("depth", "dspine-depth"))

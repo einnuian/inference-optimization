@@ -23,7 +23,7 @@ if [[ ${1:-} == --quality ]]; then
     shift
 elif [[ ${1:-} == --verification ]]; then
     program=verified_panel
-    design=${2:?Pass p1, p2 or p3}
+    design=${2:?Pass p1, p2, p3 or updates}
     shift 2
 elif [[ ${1:-} == --isolated ]]; then
     program=score_isolated
@@ -95,7 +95,7 @@ export TRITON_CACHE_DIR="$work/triton" REUSE_COMMIT=$(basename "$PWD")
 out="$study/native-runs/$REUSE_COMMIT/$gpu-$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
 if [[ $program == verified_panel || $program == quality_panel ]]; then
     case "$design:$profile:${#mode[@]}" in
-        p1:depth:0|p2:dspine-depth:1|p3:depth:0) ;;
+        p1:depth:0|p2:dspine-depth:1|p3:depth:0|updates:depth:0) ;;
         quality:dspine-depth:0) test "$count" = 24 ;;
         *) exit 2 ;;
     esac
@@ -147,6 +147,9 @@ if [[ $program == verified_panel ]]; then
     case "$design" in
         p1) args+=(--match "${HPML_MATCH:?Select the directory with the matched training receipt}") ;;
         p3) args+=(--dense "${HPML_DENSE:?Select the directory with the two dense runs}") ;;
+        updates)
+            PYTHONPATH=.:tests "$dev" -B -m unittest test_update_records test_update_panel
+            args+=(--match "${HPML_MATCH:?Supply the two-pass run}" --control "${HPML_UPDATE_RUN:?Supply the 72-update run}") ;;
     esac
 fi
 if [[ $program == score_isolated ]]; then
