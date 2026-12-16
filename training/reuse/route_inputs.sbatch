@@ -29,13 +29,13 @@ case "${HPML_QUARTETS:-0}" in
     0) program=route_inputs ;;
     1) program=quartet_report ;;
     2) program=hardware_width ;;
-    3) program=admission; test "$cohort" = math ;;
+    3) program=arrival_screen; test "$cohort" = math ;;
     *) echo "Unknown group study" >&2; exit 2 ;;
 esac
 sha256sum --check --quiet release.sha256
 OMP_NUM_THREADS=1 "$python" -B -m unittest test_route_inputs test_route_study test_leaf_prediction test_leaf_actions
 if [[ $program != route_inputs ]]; then
-    OMP_NUM_THREADS=1 "$python" -B -m unittest test_quartet_width test_hardware_width test_admission
+    OMP_NUM_THREADS=1 "$python" -B -m unittest test_quartet_width test_hardware_width test_arrival_screen test_admission test_admission_order test_concurrency test_stream_decode
 fi
 exec "$python" -B -m "training.reuse.$program" "$cohort" --root "$root" --grids "$grids" \
     --out "$out/$REUSE_COMMIT/$cohort-$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}" "${args[@]}"
