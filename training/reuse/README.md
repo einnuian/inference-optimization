@@ -1746,6 +1746,25 @@ done
 3. In `totals.csv`, start with the 31-node tree and the longest available horizon. The four exit counts must sum to `base`. For each kind of miss, the isolated savings, ties and increases must sum to that kind's count.
 4. In `effects.csv`, compare `absent_25`, `pruned_25` and `both_25`. Each case allows an independent 25% chance of advancing one additional token at the specified misses. The recurrence follows the actual successor after every decision. The `minimum` row uses the known answer to choose the best of the two available advances.
 
+### Compare parallel estimates of the preceding token
+
+Compact uses seven prediction positions. Its recursive implementation chooses a preceding token, applies a learned correction across 151,936 tokens and repeats the calculation for the next position. A different implementation can form a small provisional grid at all seven positions and project seven predecessor estimates through the correction matrix in one operation.
+
+The provisional grid uses the 16 highest base scores at each position. The first parent is the confirmed token. At every later position Compact uses the code for the previous token. The four estimates below use the same final scoring operations.
+
+| Rule | Predecessor estimate |
+| --- | --- |
+| `independent_top` | Use the previous position's top base score. |
+| `independent_mean` | Average the codes using the previous position's normalized base scores. |
+| `path` | Follow the strongest transition from each successive parent on the provisional grid. |
+| `distribution` | Propagate the probabilities of all paths through the provisional grid. Average each position's codes using the resulting probabilities. |
+
+The correction is linear in the code. Projecting an average code gives the average of the corrections before rounding. Applying a softmax after averaging the scores gives a different distribution from averaging probabilities. The averaged scores select 16 tokens from the full vocabulary. The final tree scores those tokens under each of their actual parents. Each search uses 31 nodes. The recursive implementation and the original parallel implementation retain their existing rounding rules.
+
+**Primary comparison.** On training shards 1 through 7, compare `distribution` with `path` using the total number of Qwen calls on the same 448 replies. For each reply, follow the starts that each method actually visits. Use paired resampling within each prompt source and report the comparison with the original recursive and parallel implementations. The two independent rules separate the effects of averaging and conditioning on earlier positions. Shard 0 supports the preliminary 64-token pool experiment. Earlier training analyses used all 512 replies.
+
+**Decision.** Hold prompt processing time fixed. Divide the control's call count by the candidate's call count. Multiplying this ratio by the control's mean time per round gives the candidate's break-even time per round. The GPU experiment must include the time needed to form the provisional grid and use the final tree. The CPU comparison can establish only the required change in round time.
+
 ### Test whether a common prefix leads to the same answer
 
 1. Use the development panel, baseline run and private directories from the [matched comparison](#verify-speed-cost-and-answer-quality-on-matched-requests). Submit the two CPU checks once. For each GPU class, use the corresponding `card` array to run the last command.

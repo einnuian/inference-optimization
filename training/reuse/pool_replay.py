@@ -65,10 +65,10 @@ def oracle_rank(head,base,answer,i,j):
     return bool((shortlist(scores,KEEP)==answer[i+j+1]).any())
 
 
-def compare(grids,answer,expected,nodes=31):
+def compare(grids,answer,expected,nodes=31,policies=POLICIES):
     """Check coverage on baseline starts and calls on each policy's own path."""
     n = len(answer)-1
-    if not n or len(expected)!=n or list(grids)!=list(POLICIES):
+    if not n or len(expected)!=n or list(grids)!=list(policies):
         raise ValueError("Missing variants or anchors")
     left = torch.arange(n,0,-1)
     common = visits(expected)
@@ -90,7 +90,7 @@ def compare(grids,answer,expected,nodes=31):
 
 
 @torch.inference_mode()
-def study(draft,base,x,answer,direct,calls,k=POOL):
+def study(draft,base,x,answer,direct,calls,k=POOL,*,policies=POLICIES,generate=alternatives):
     n = len(answer)-1
     if (n<1 or x.size(1)!=base+n or x.size(0)!=len(draft.model.c.taps)+1
             or not torch.equal(direct["target"],labels(direct["candidates"],answer))):
@@ -98,12 +98,12 @@ def study(draft,base,x,answer,direct,calls,k=POOL):
     events = boundaries(SimpleNamespace(table=direct,limits={"original":calls}))
     expected = [e.step for e in events]
     missing = missed(events,direct)
-    tables = {key:([],[]) for key in POLICIES}
+    tables = {key:([],[]) for key in policies}
     counter = Counter()
     for i,token in enumerate(answer[:-1]):
         anchor = torch.tensor([token])
         scores = prediction(draft,x[:-1,:base+i],anchor)
-        for key,ids,logp in alternatives(draft.markov_head,scores,anchor,k):
+        for key,ids,logp in generate(draft.markov_head,scores,anchor,k):
             tables[key][0].append(ids)
             tables[key][1].append(logp)
         if i in missing:
@@ -118,7 +118,7 @@ def study(draft,base,x,answer,direct,calls,k=POOL):
     if (not torch.equal(orig_ids,direct["candidates"]) or
             not torch.equal(orig_scores,direct["scores"].log_softmax(-1))):
         raise ArithmeticError("Recomputed dense reference changed")
-    results = compare(full,answer,expected)
+    results = compare(full,answer,expected,policies=policies)
     for key,(ids,_) in full.items():
         for i,(j,why,how) in missing.items():
             if why=="absent" and how=="different":
