@@ -15,6 +15,7 @@ from ..native_export_contract import TARGET
 from .artifacts import read
 from .committed_grid import FrozenReadout
 from .compact import Compact, Config
+from .recovery_diagnostics import after, before
 from .recovery_loss import ARMS, assign, backward, prepare
 from .recovery_source import MATCH, SLOTS
 from .recovery_value import Event
@@ -89,7 +90,7 @@ def packet(teacher,model,source,record):
     return prepare(teacher,model,base,x,answer,plan)
 
 
-def update(arms,optim,teacher,frames):
+def update(arms,optim,teacher,frames,*,measure=False):
     """Each network has separate parameters, gradients and optimizer state."""
     if tuple(arms)!=ARMS or tuple(optim)!=ARMS:
         raise ValueError("Incomplete study")
@@ -115,9 +116,14 @@ def update(arms,optim,teacher,frames):
         if any(p.grad is None for p in net.parameters()):
             raise RuntimeError("A parameter received no gradient")
         norms[key] = float(torch.nn.utils.clip_grad_norm_(net.parameters(),1.,error_if_nonfinite=True))
+    extra = dict(clip={k:min(1.,1./(norm+1e-6)) for k,norm in norms.items()})
+    if measure:
+        extra["gradient"],saved = before(arms)
     for opt in optim.values():
         opt.step()
+    if measure:
+        extra["change"] = after(arms,saved)
     if teacher.head.weight.is_cuda:
         torch.cuda.synchronize()
     return dict(losses=means,norms=norms,anchors=anchors,teacher_changes=changed,
-                wall_seconds=time.monotonic()-start)
+                wall_seconds=time.monotonic()-start,**extra)
