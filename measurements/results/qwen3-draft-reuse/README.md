@@ -41,6 +41,33 @@ Job 14454610 ran on one NVIDIA L40 with release `81b3732`. Slurm stopped the all
 
 The [pilot scorer](../../../training/reuse/pilot_partial.py) checks Slurm's recorded command, the frozen model loader and the selected checkpoint against the 4,608-update digest. The loader checks the weights before use. The time limit prevented the normal final receipt. Job 14456525 reproduced each first-pass table from job 14456478. The SHA-256 of the timing records is `ab01b78ed441d1a07245bfa658867eec67b2de2768c461fae1b04f49f22ececf`.
 
+## What the locally trained models learned
+
+The second training pass reduced Compact's Qwen checks from 2,838 to 2,499 on 24 complete math answers. All 24 questions improved. The reduction was 11.95%, with a paired 95% interval of 10.21% to 13.68%. Training with up to 512 starts per reply in a single pass produced a similar result. Compared with the two-pass checkpoint, the denser model saved 30 checks, or 1.20%. The interval spans a 0.08% increase to a 2.63% reduction. The two models still need a paired GPU comparison.
+
+| Seven-position chain | Qwen checks | Checks with two or more matches | Checks with seven matches |
+| --- | ---: | ---: | ---: |
+| Local DSpark | 7,347 | 0 | 0 |
+| Local DFlash | 7,131 | 1 | 0 |
+| Compact after 2,304 updates | 2,838 | 1,158 | 108 |
+| Compact after 4,608 updates | 2,499 | 1,199 | 150 |
+| Compact with 512 starts | 2,469 | 1,219 | 157 |
+| Compact with retrieval and 64 starts | 2,541 | 1,240 | 123 |
+
+Each model starts at the first generated token. At each check it proposes up to seven further tokens from the confirmed history. The replay advances by the number of consecutive matches and one correction or bonus token, stopping at the end of the answer. Models therefore visit different positions. The [per-question records](chains-14455953.csv) retain both these paths and a common grid sampled every 16 positions. The [totals](chain-totals-14455953.csv) count 7,581 answer tokens. Qwen on the CPU preferred a different next token at 26 positions. We preserved the answers from A6000 job 14404329 throughout. The [comparisons](chain-pairs-14455953.csv) use 10,000 paired resamples of whole questions within the four length groups. These counts estimate verification work on a fixed answer.
+
+### How much the preceding context contributes
+
+Local DSpark generated one distinct seven-token block across 484 shared positions. Local DFlash generated 21, including one block on 379 occasions. Compact at 4,608 updates generated 468 distinct blocks. A diverse block can still be wrong, so we also measured how well a proposed block fits its original context.
+
+For 370 positions with seven available labels, another question contained the same last confirmed token. We [substituted drafts](chain-context-14456127.csv) from those questions, giving each donor question equal weight. Compact at 4,608 updates averaged 3.10 consecutive matches with its own proposal and 0.67 with the substitute. Local DFlash averaged 0.078 and 0.072. Local DSpark averaged 0.016 in both cases. These positions share questions and histories. They measure sensitivity to context within the 24 answers.
+
+### What the authors' implementation reproduces
+
+We checked the first four answers with both our implementation and the authors' DeepSpec model code. Across [98 shared positions](chain-control-14456128.csv), local DSpark matched two tokens in both implementations. Released DSpark matched 591 in each. Local DFlash matched ten in each, while released DFlash matched 560 and 561. The [independent routes](chain-native-14455987.csv) took 1,493 checks with local DSpark and 221 with released DSpark in both implementations. Local DFlash took 1,434 and 1,435. The [second reconstruction](chain-replication-14456128.csv) checks the shared inputs.
+
+The local checkpoint problem persists with the authors' implementation. This finding limits the architecture claim. Matching 36,864 reply presentations leaves a large difference in training dynamics. Compact received 4,608 updates and each local reference received 72. The controlled training experiment changes update frequency within Compact while preserving the sampled starts.
+
 ## What changed Qwen’s answer on the CPU
 
 We replayed the first disagreements among serial Qwen in our implementation, ordinary SGLang and native DSpine in SGLang. The 24 development questions yielded 28 distinct prefixes on 19 questions. We also checked the preceding positions and one midpoint for each of the five questions with identical answers. The [61 observations](qwen-cpu-positions-14455359.csv) use the same BF16 Qwen3-8B weights throughout.
