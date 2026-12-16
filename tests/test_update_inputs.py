@@ -5,6 +5,20 @@ from training.reuse import update_inputs as src
 
 
 class Updates(TestCase):
+    def test_control(self):
+        from unittest.mock import patch
+        audit = dict(turns=36_864)
+        data = dict(groups=[[10, 9, 7, 30]]*72, audit=audit, tokens=[720, 648, 504, 2160])
+        sig = src.digest(data)
+        ref = dict(data=data, release=src.PREPARATION)
+        with patch.object(src, "read", return_value=ref), patch.object(src, "EXPOSURE", sig):
+            self.assertEqual(src.control("test", audit), (sig, data["groups"]))
+            with self.assertRaises(ValueError):
+                src.control("test", {})
+            ref["data"]["groups"][0] = [11, 9, 7, 30]
+            with self.assertRaises(ValueError):
+                src.control("test", audit)
+
     def test_positions(self):
         self.assertEqual(src.supported(3, [0, 1, 2]), (3, 2, 6))
         self.assertEqual(src.supported(12, [0, 3, 6]), (3, 3, 20))

@@ -22,7 +22,20 @@ from .train import ANCHORS, BATCH, DATA_SHA, SEED, check_data, learning_rate
 from .verified_arms import FIXED
 
 BASE = "197f8c864a4aa7274ff3f1162ebf1b3e77e3091f"
+PREPARATION = "2b42a7acb501e8eaca7d81a518340d924deaff6f"
+EXPOSURE = "59588f3abc2f7852f0bf5f5310aa95c98a5eceac0e5191eeff4ad744be31acb8"
 ORDER = "4fb6b47cf9cf239441d9f8239e93ba3e0e59efe55881dfdb2aab00561e725d73"
+
+
+def control(path, audit):
+    receipt = read(path)
+    data = receipt["data"]
+    groups = data["groups"]
+    if (receipt["release"] != PREPARATION or digest(data) != EXPOSURE
+            or data["audit"] != audit or len(groups) != REFERENCE_STEPS or
+            list(map(sum, zip(*groups, strict=True))) != data["tokens"]):
+        raise ValueError("Wrong schedule, gradient accumulation or reference training run")
+    return EXPOSURE, groups
 
 
 def supported(length, cuts, slots=7):
