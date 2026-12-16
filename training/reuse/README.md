@@ -1575,6 +1575,51 @@ Every native engine starts twice. The second pass reverses the order around the 
 
 The confidence intervals resample full groups at concurrency four and individual prompts within length quartiles at concurrency one. Both repeats stay together in each draw. The experiment has six independent group units at concurrency four. We report internal engine latency separately from host return times. A blank field indicates that the engine supplied no comparable reading.
 
+### Choose the DSpine tree width for each number of active requests
+
+A wider proposal can save a Qwen call when the correct continuation appears on an extra branch. The wider call also costs more work. The experiment tests whether matching the width to the number of active requests reduces GPU seconds per correct answer on one physical card.
+
+1. Use the verified checkout and the directory variables from the previous comparison. Submit both CPU checks. The compiler checks projection, attention and tree search kernels for the A6000, L40 family and H100. The second job checks the frozen development questions and model files.
+
+```bash
+export HPML_VERIFIED_ROOT="$private" HPML_TRAIN_ROOT="$root"
+run=training/reuse/queue_width.sbatch
+log="$private/logs/%x-%j.log"
+sbatch --parsable --time=00:50:00 --output="$log" training/reuse/compile_groups.sbatch --switching
+sbatch --parsable --output="$log" --cpus-per-task=4 --mem=20G "$run" prepare "$panel"
+```
+
+2. After both checks succeed, submit the two GPU runs. Each run selects its own widths. The job records the device and model identities in its output directory under `$private/runs/$REUSE_COMMIT`.
+
+```bash
+sbatch --parsable --job-name=hpml-width-dev --constraint='A6000|l40|l40s' --gres=gpu:1 \
+    --output="$log" "$run" measure "$panel"
+sbatch --parsable --job-name=hpml-width-h --constraint=h100 --gres=gpu:h100:1 \
+    --output="$log" "$run" measure "$panel"
+```
+
+3. For a completed run, set `gpu` to the recorded device label and `result` to the run directory. In the original checkout, run the following CPU check. The code verifies the persistent model files and rebuilds the selection, answers and cost estimates.
+
+```bash
+sbatch --parsable --output="$log" --cpus-per-task=4 --mem=20G "$run" verify "$panel" "$gpu" "$result"
+```
+
+#### How the device selects a width
+
+DSpine scores 31 positions for every tree. The width counts the current token and all candidate nodes. With one or two requests, each request can use 8, 16, 32, 48 or 64 rows. With three or four, the available widths are 8, 16 and 32. Qwen handles at most 128 rows in a verification round. Each request keeps its own attention cache and draft history when the width changes.
+
+The first eight development prompts provide the calibration data. At each load, every width sees each prompt equally often. Each probe ends after six rounds or the first completed response. The program checks each prefix against serial Qwen. It divides the sum of decode times by the number of tokens emitted after the first token. The minimum determines the width for each load, with ties going to the smaller width. The program writes `selection.json` before evaluating prompts 8 through 31.
+
+#### What the comparison measures
+
+All 24 evaluation requests run in two settings. In the first, six groups of four finish separately. In the second, all 24 arrive together and each free slot admits the next request immediately. The second pass reverses group and method order. The prompt order within each group stays fixed. The controls include serial Qwen, the 31-position chain and three fixed tree widths. The `last48` and `last64` controls change from 32 rows to 48 or 64 when one request remains. The `total128` control gives 64 rows to each of the final two requests and keeps that width for the final request.
+
+The acceptance check reconstructs each path from the candidate tokens, parent links and target predictions. Each timed response must match the full audit and the tokens from running Qwen individually. The wall clock covers all prompt processing, scheduling and generation through the final synchronization. The per-round host intervals include work carried over from prior calls. Use the full elapsed time for cost estimates.
+
+The cost calculation charges every attempt and counts each group clock once. It reports time to admission, first token and completion from the common arrival time. It also estimates the number of requests needed to recover the calibration time at the observed traffic mix. Calibration includes the serial checks, probes and selection. Shared graph setup and the separate correctness audit appear outside the service clock.
+
+The paired interval enumerates all 46,656 ways to draw six groups with replacement. Each draw keeps both timing passes together and selects the fastest fixed tree again. The single queue of 24 supplies a descriptive result. Both settings use previously studied development data.
+
 ## Prepare one Qwen3-8B dataset for all three drafters
 
 The shared dataset lets Compact, DSpark and DSpine learn from the same replies. Each training example contains one complete answer and the full prompt that led to it. For a follow-up, the prompt includes the earlier public Qwen answers. The loss mask selects only the current answer.
