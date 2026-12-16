@@ -27,8 +27,8 @@ def main():
                                   (48, True, False), (48, True, True),
                                   (64, True, False), (64, True, True)]:
             check(arch, _partial, sig, dict(rows=n, capacity=1536, routed=routed, shared=shared), 4, 2)
-        for steps, rows in [(7, 7), (7, 15), (15, 15), (15, 31),
-                            (23, 47), (23, 63), (31, 47), (31, 63)]:
+        for steps, rows in [(7, 7), (7, 15), (7, 31), (15, 15), (15, 31),
+                            (23, 31), (23, 47), (23, 63), (31, 31), (31, 47), (31, 63)]:
             check(arch, _search, dict(logp="*fp32", lanes="*i64", depth="*i64",
                                      mask="*i1", parents="*i64"),
                   dict(steps=steps, rows=rows, cap=triton.next_power_of_2(rows*16), four=False), 1, 1)
@@ -36,10 +36,14 @@ def main():
             check(arch, _search, dict(logp="*fp32", lanes="*i64", depth="*i64",
                                      mask="*i1", parents="*i64"),
                   dict(steps=steps, rows=31, cap=512, four=True), 1, 1)
-        for n in (48, 64):
-            for route, share in ((False, False), (True, True)):
-                check(arch, _partial, sig, dict(rows=n, capacity=2304, routed=route, shared=share), 4, 2)
-        for splits in (24, 36):
+        # The scored panel and the long mixed prompts have different KV capacities.
+        for cap in (2304, 3328):
+            for n in (1, 8, 16, 24, 32, 48, 64):
+                check(arch, _partial, sig, dict(rows=n, capacity=cap, routed=False, shared=False), 4, 2)
+                if n in (8, 16, 32, 48, 64):
+                    for share in (False, True):
+                        check(arch, _partial, sig, dict(rows=n, capacity=cap, routed=True, shared=share), 4, 2)
+        for splits in (24, 36, 52):
             check(arch, _combine, dict(position="*i64", partial="*fp32", maximum="*fp32",
                                         mass="*fp32", out="*bf16"),
                   dict(splits=splits, padded=triton.next_power_of_2(splits)), 2, 3)

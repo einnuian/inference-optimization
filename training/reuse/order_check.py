@@ -24,11 +24,13 @@ def sample_paths(start, width, device):
 
 
 @torch.inference_mode()
-def test_attention(device="cuda", *, shared=False, rows=16):
+def test_attention(device="cuda", *, shared=False, rows=16, capacity=1536):
     from .ordered import chronological
     if rows not in (8, 16, 32, 48, 64):
         raise ValueError("Invalid attention test width")
-    cap = 1536
+    if capacity < 1088 or capacity % 64:
+        raise ValueError("Expected space for long-history probes and complete attention tiles")
+    cap = capacity
     rng = torch.Generator(device).manual_seed(42)
     reports = []
     for start in ([1, 48, 58, 63, 64, 65, 128, 253, 999, cap-rows] if shared else [1, 58, 253, 999, cap-rows]):
