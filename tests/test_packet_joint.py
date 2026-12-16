@@ -1,0 +1,40 @@
+"""Verify common device identity, execution order and frozen prompts."""
+from copy import deepcopy
+from types import SimpleNamespace
+from unittest import TestCase, mock
+
+from training.reuse import packet_joint as j
+
+
+class Joint(TestCase):
+    def test_ownership(self):
+        devices = []
+        for i, (name, phase) in enumerate(j.schedule()):
+            devices.append(dict(method=name if phase is not None else "development-groups",
+                                phase=phase, begin_ns=10*i+1, end_ns=10*i+8, gpu=j.GPUS["L40S"],
+                                slurm="123", uuid="abc", host="server", driver="5", release="x", target="q"))
+        self.assertEqual(j.check_owner(devices, "L40S")["uuid"], "abc")
+        for key, bad in (("gpu", j.GPUS["H100"]), ("uuid","def"), ("driver", "4"), ("phase", 1),
+                         ("begin_ns", 2), ("target", "b")):
+            wrong = deepcopy(devices)
+            wrong[1][key] = bad
+            with self.assertRaises(ValueError):
+                j.check_owner(wrong, "L40S")
+        with self.assertRaises(ValueError):
+            j.check_owner(devices[::-1], "L40S")
+
+    def test_design(self):
+        req = dict(paths={"target": "qwen"}, labels=list("abcd"), inputs=[[1],[2],[3],[4]],
+                   warm=[[5],[6]], cap=2048, eos=[99], count=4, overlap="abc")
+        args = SimpleNamespace(root=None, study=None, count=4, profile="joint", mirrored=True)
+        expected = deepcopy(req)
+        with mock.patch.object(j, "requests", return_value=expected), \
+                mock.patch.object(j, "register", return_value=(req, None)):
+            plan = j.design(args)
+            self.assertEqual(plan["native"], list(j.NATIVE))
+            req["inputs"].reverse()
+            with self.assertRaises(ValueError):
+                j.design(args)
+        self.assertEqual(len(j.METHODS_ALL), 11)
+        self.assertEqual(j.sequence_file().splitlines()[4], "controlled\t-")
+        self.assertTrue(all(x in j.METHODS_ALL and y in j.METHODS_ALL for x, y in j.PAIRS))

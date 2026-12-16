@@ -31,12 +31,15 @@ USED = tuple(s for s in LAYOUTS if s in METHODS.values())
 
 
 def register(args):
-    """Use the first development group, one question per length quartile."""
-    data = requests(args.root, args.study, 4, "dspine-depth", mirrored=True)
+    """Keep one question per length quartile in each development group."""
+    count = getattr(args, "count", 4)
+    if count not in (4, 24):
+        raise ValueError("Use the first quartet or six separate development quartets")
+    data = requests(args.root, args.study, count, "dspine-depth", mirrored=True)
     path, name, expected = location(args, COMPACT)
     actual, compact, sha = read_compact(path)
     if ((name, expected) != (actual, sha) or sha != FIXED[4608] or compact.c.slots != 7
-            or data["labels"] != ["0", "1", "2", "3"] or data["cap"] != CAP
+            or data["labels"] != list(map(str, range(4) if count == 4 else range(8, 32))) or data["cap"] != CAP
             or max(map(len, data["warm"] + data["inputs"])) + CAP + 63 > CAPACITY):
         raise ValueError("Changed development conditions")
     xpress, _, revision = resolve_peer(args.root, "xpress")

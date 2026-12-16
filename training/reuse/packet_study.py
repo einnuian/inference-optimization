@@ -4,13 +4,14 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import time
 
 import torch
 
 from ..candidate_retention import sha_file, write_json
 from .artifacts import GPUS, device_info, digest, source, target_model
 from .math_panel import grade, verified
-from .native_panel import finish
+from .native_panel import finish, question_block
 from .packet_checks import challenges, products
 from .packet_decode import generate, measure
 from .packet_records import paths, record, sequence, summarize, verify
@@ -52,16 +53,17 @@ def readings(engine, data, prompts, drafts, dest, eos):
 def audit(engine, data, prompts, drafts, dest, eos):
     with (dest/"paths.jsonl").open("x") as stream:
         for name, layout in METHODS.items():
-            batch, _ = generate(engine, prompts, drafts[name], layout, data["cap"], eos, audit=True)
-            for i, (ids, events) in enumerate(batch):
-                append(stream, dict(method=name, index=i, ids=ids, events=events))
+            for start in range(0, len(prompts), 4):
+                batch, _ = generate(engine, prompts[start:start+4], drafts[name], layout, data["cap"], eos, audit=True)
+                for i, (ids, events) in enumerate(batch, start):
+                    append(stream, dict(method=name, index=i, ids=ids, events=events))
 
 
 def score(args, data, dest):
     from transformers import AutoTokenizer
     tokenizer = AutoTokenizer.from_pretrained(data["paths"]["target"], local_files_only=True,
                                               trust_remote_code=False)
-    items = verified(args.root, tokenizer, args.study)[:4]
+    items = question_block(verified(args.root, tokenizer, args.study), data["count"])
     if data["inputs"] != [x.ids for x in items]:
         raise ValueError("Changed grading keys")
     def load(name):
@@ -85,7 +87,7 @@ def run(args):
     dest = args.out
     dest.mkdir(parents=True, exist_ok=False)
     write_json(dest/"requests.json", data)
-    info.update(method="development-groups", requests=digest(data))
+    info.update(method="development-groups", requests=digest(data), begin_ns=time.monotonic_ns())
     write_json(dest/"device.json", info)
     def tensors(rows):
         return [torch.tensor([ids], device="cuda", dtype=torch.long) for ids in rows]

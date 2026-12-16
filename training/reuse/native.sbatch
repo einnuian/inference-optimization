@@ -17,7 +17,11 @@ base=$(dirname "$root")
 study="$root/research-reuse-dec12"
 program=native_panel
 extra_bind=()
-if [[ ${1:-} == --quality ]]; then
+if [[ ${1:-} == --packets ]]; then
+    program=packet_joint
+    design=packets
+    shift
+elif [[ ${1:-} == --quality ]]; then
     program=quality_panel
     design=quality
     shift
@@ -93,10 +97,11 @@ export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1 PYTHONNOUSERSITE=1 PYTHONPATH="$PWD"
 export VLLM_CACHE_ROOT="$work/vllm" TORCHINDUCTOR_CACHE_DIR="$work/inductor"
 export TRITON_CACHE_DIR="$work/triton" REUSE_COMMIT=$(basename "$PWD")
 out="$study/native-runs/$REUSE_COMMIT/$gpu-$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
-if [[ $program == verified_panel || $program == quality_panel ]]; then
+if [[ $program == verified_panel || $program == quality_panel || $program == packet_joint ]]; then
     case "$design:$profile:${#mode[@]}" in
         p1:depth:0|p2:dspine-depth:1|p3:depth:0) ;;
         quality:dspine-depth:0) test "$count" = 24 ;;
+        packets:joint:1) [[ $count == 4 || $count == 24 ]] ;;
         *) exit 2 ;;
     esac
     private=${HPML_VERIFIED_ROOT:?Select a private directory containing source and runs}
@@ -137,6 +142,11 @@ if [[ $profile == compact || $profile == retrieval-* ]]; then
     PYTHONPATH=.:tests "$dev" -B -c 'from test_history_graph import parity; print("GPU COPY CHECKS", parity("cuda"))'
 fi
 args=(--gpu "$gpu" --root "$root" --study "$panel" --out "$out")
+if [[ $program == packet_joint ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_packet_checks test_packet_decode test_packet_records \
+        test_full_groups test_group_native test_packet_joint test_packet_cost
+    args+=(--match "${HPML_MATCH:?Select the matched Compact run}")
+fi
 if [[ $program == quality_panel ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_quality_panel
     args+=(--reference "${HPML_REFERENCE:?Select the original 24-question run}")
