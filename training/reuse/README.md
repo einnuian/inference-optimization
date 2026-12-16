@@ -1516,6 +1516,36 @@ The check matched all 48 prompts, entry points and test suites to their official
 
 The guest can read its standard library. Each response has a 256 MiB memory limit, 12 billion Wasmtime fuel units, a 12-second process deadline and a 256 KiB output limit. Record syntax failures, assertion failures, runtime errors and resource limits separately. A guest runtime can differ from a conventional Python installation. Inspect environmental failures before interpreting pass rates.
 
+### Qualify simultaneous requests on development questions
+
+Before timing the independent panel, compare the same four development questions at concurrency one and four. Use the first question in each prompt length quartile. Ordinary Qwen serves as the reference. DSpine proposes chains at 15 and 31 positions and a 31-node tree with depth up to 31. In the same implementation, released xPress uses a shortlist of 512 tokens per position. The local Compact checkpoint at 4,608 updates proposes up to seven consecutive tokens in a chain or a 31-node tree.
+
+1. Prepare a clean checkout of the measured commit in `$private/source/$REUSE_COMMIT` with the release manifest. Set `root` to the training directory, `panel` to the screened GSM8K development directory and `match` to the matched Compact training run. Keep the development and independent inputs separate.
+2. Compile the verifier kernels on a CPU worker. The compiler checks the product and attention shapes for Ampere, Ada and Hopper. The GPU program checks the actual arithmetic on the assigned device.
+
+```bash
+cd "$private/source/$REUSE_COMMIT"
+mkdir -p "$private/logs" "$private/groups"
+export HPML_TRAIN_ROOT="$root"
+sbatch --parsable --output="$private/logs/%x-%j.log" training/reuse/compile_groups.sbatch
+```
+
+3. After the CPU tests pass, launch both hardware comparisons from the same checkout.
+
+```bash
+run=training/reuse/packet_study.sbatch
+sbatch --parsable --job-name=hpml-group-dev --constraint='A6000|l40|l40s' --gres=gpu:1 \
+  --output="$private/logs/%x-%j.log" "$run" "$panel" "$match" "$private/groups"
+sbatch --parsable --job-name=hpml-group-h100 --constraint=h100 --gres=gpu:h100:1 \
+  --output="$private/logs/%x-%j.log" "$run" "$panel" "$match" "$private/groups"
+```
+
+4. In the job directory under `$private/groups/$REUSE_COMMIT`, verify the hashes of `timing.jsonl` and `checks.json` against `complete.json`. Check the digest of `paths.jsonl` against `checks.json`. An interrupted run supplies diagnostic information only.
+
+Each request owns its own attention cache. The implementation joins live requests for the matrix products in Qwen and removes completed requests after each round. The verifier checks 65, 96 and 128 rows against 16-row chunks for five projections. Across five layouts it also checks all 140 combinations of active group and participating request against separate graph executions. Each comparison includes the Qwen hidden states, logits, greedy choices and newly written cache rows.
+
+Each group shares one arrival time. Prompt processing proceeds in order, so later requests include the wait for earlier prompts. The clock records the first and final token returned to the host for each request. The cost calculation counts a group's elapsed time once. Two repeats reverse the entire measurement order. An independent replay checks the path and committed length of every round. Every method must reproduce the serial token IDs for every request. The four questions form one concurrent group, so the exercise checks correctness and timing procedures. The independent evaluation supplies the sample for uncertainty estimates.
+
 ## Prepare one Qwen3-8B dataset for all three drafters
 
 The shared dataset lets Compact, DSpark and DSpine learn from the same replies. Each training example contains one complete answer and the full prompt that led to it. For a follow-up, the prompt includes the earlier public Qwen answers. The loss mask selects only the current answer.
