@@ -862,6 +862,31 @@ We ran the calibration and bound calculations locally with PyTorch 2.9.1 on the 
 | Fitted ranking | `e2b0b74` | `5d0f6830f2b31d317bd6a3533bcea1573f41b4b2182cb4543c759f3107efdf6c` |
 | Search bounds | `2e61301` | `52c46d66885de86fff0bd1b23c43589a936a2e48cf1dd447f460fc4efb800bde` |
 
+### How much future work a single branch edit saves
+
+The 30 mixed development answers give little support for training a drafter to predict future verification work. On DSpine, the predictor saves 20 calls from the original 479. Dividing each transition score by two before normalization saves 32 calls with the same candidate slots. We therefore repeated the edit experiment under each starting ranking.
+
+The [paired replay](leaf-policies-14455545.csv) covers 3,117 possible starting positions per model and depth. Each answer has a limit of 128 tokens. The table counts verification calls after prompt processing. Each row starts from the half-score tree, which used the fewest calls among the four fixed rankings on these prompts.
+
+| Drafter and maximum depth | Starting tree | Predict acceptance | Predict future savings | Longest available step with hindsight | Fewest calls with hindsight |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DSpine, 15 | 447 | 447 | 446 | 427 | 419 |
+| DSpark, 7 | 561 | 560 | 560 | 542 | 540 |
+| DSpark, 11 | 506 | 499 | 501 | 480 | 473 |
+| DSpark, 15 | 497 | 490 | 490 | 472 | 466 |
+
+The predictors learn from 27 prompts and act on the three prompts from the remaining source. Each calculation repeats for all ten sources. The two predictors share an estimate of the probability that Qwen reaches each branch. The future predictor also estimates how many later calls a match saves. Both hindsight calculations use the recorded answer and the same set of permitted edits.
+
+On DSpine, the future predictor made 439 edits. Only 23 changed the distance Qwen advanced at the edited position. Compared with the starting tree, two prompts needed fewer calls, one needed more and 27 tied. The estimated reduction was 0.22%. The descriptive 95% interval runs from a 0.43% increase to a 0.88% reduction. Even if all calls initially took equal time, an average cost increase of 0.224% per call would erase the gain.
+
+The interval uses 10,000 paired draws of whole prompts within each source and keeps fitted predictions fixed. The comparison reuses development prompts and leaves uncertainty about fitting and source selection. The 15-position DSpine result gives no direct estimate for the 31-position GPU implementation. Measure elapsed time with the full search before claiming a speedup.
+
+CPU job `14455545` used revision `6611e81`. The [reproduction commands](../../../training/reuse/README.md#separate-future-work-from-the-choice-of-starting-tree) rebuild the raw table. From the repository root, run the following command to verify both CSV files and regenerate the 80 summaries.
+
+```bash
+python3 -B -m training.reuse.leaf_report measurements/results/qwen3-draft-reuse
+```
+
 ### How the same ranking rules behave on arithmetic
 
 CPU job 14393323 on ins021 replayed the eight complete answers from the L40S development run 14391272. The [counts per answer](math-ranking-14393323.csv) cover 1,911 output tokens. Each column measures calls to Qwen after the prompt. A chain proposes one path. Each tree uses 31 nodes from the same set of 16 candidate tokens at each position. We compare four ways to score the paths.
