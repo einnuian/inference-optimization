@@ -57,7 +57,7 @@ def contrast(candidate, reference, weights):
     low = high = acc_low = acc_high = ""
     valid = 0
     if len(weights):
-        draws = weights @ np.column_stack([x, y, good, other])
+        draws = np.einsum("qi,im->qm", weights, np.column_stack([x, y, good, other]))
         t, u, h, r = draws.T
         acc_low, acc_high = np.quantile(100*(h-r)/hits.size, [.025,.975])
         valid = int(((h > 0) & (r > 0)).sum())
