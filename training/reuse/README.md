@@ -1795,3 +1795,23 @@ sbatch --parsable --output="$log" --time=01:40:00 --constraint=h100 \
 5. After training, check `development.json` against the completed training receipt. The evaluator reopens the four fixed checkpoints. It compares each model with the frozen parent on all 128 development replies. GPU runs compare every 31-node tree with the reference and check the first and last proposals on each reply against direct execution. These outputs measure verification calls along recorded Qwen replies. The physical training time includes shared operations and diagnostics across the four models. Report that time separately from generation.
 
 The original CPU, development GPU and H100 jobs are `14457411`, `14457412` and `14457413`. The original CPU pilot, cache and training runs use node `ins042`. The archive and training checks preserve the original byte contents even when the cluster assigns a different node.
+
+### Check how each training objective changes the work
+
+1. After a training run finishes, set `run` to its output directory. The example uses the first CPU job. Use the matching device and job directory for each subsequent run. Stage the analysis release under the private source directory.
+
+```bash
+run="$project/fit/2e70921ee02b6e47c1801e340945f39fb645c00e/cpu-14457411-0"
+paths="$private/recovery-value/f563b797514a99954c2429aeea669297e5a85742/compact-14457260-0/trajectories.csv"
+cd "$private/source/64377ba7dd22ab0e4d4faa545cb7996913ab5421"
+sbatch --parsable --output="$log" training/reuse/recovery_export.sbatch \
+    "$run" "$states" "$schedule" "$paths" "$private/recovery-results"
+```
+
+2. Check `reference.csv` for agreement with the independent CPU replay of the original checkpoint at 15,495 starts. The 15-node and 31-node trees originally required 5,820 and 5,471 calls respectively. The exporter rejects a changed advance on the CPU. For each GPU run it reports any differences. Compare all five models on the same device.
+
+3. Read the row labeled `primary=1` in `comparisons.csv` first. A positive saving means that future weighting takes fewer Qwen calls than immediate weighting. The interval uses 10,000 paired samples of whole replies with replacement within each source. The two `omit` columns give the range when dropping one reply at a time. The remaining comparisons show how the result changes with the control or the search method.
+
+4. Use `changes.csv` to trace the difference. At each start reached by the new model, measure the remaining calls under the control after each model's advance. Subtract the count after the new advance from the count after the control advance. The sum over the new model's path equals the total calls saved. The exporter checks this identity. A longer advance can increase the remaining calls when it skips a position where the control would have made more progress.
+
+5. Check `levels.csv` for the number of capped replies and `concentration.csv` and `directions.csv` for optimizer behavior. The training comparison measures verification work on fixed replies. A separate generation experiment must measure speed and answer quality.
