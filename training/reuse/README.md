@@ -1647,6 +1647,47 @@ sbatch --parsable --array=0-7%4 --dependency="afterok:$split" --kill-on-invalid-
     training/reuse/greedy_states.sbatch "$states"
 ```
 
+### Separate future work from the choice of starting tree
+
+A learned policy can beat the original search by correcting an overly confident ranking. To measure the additional effect of predicting future work, compare each learned policy with the same starting tree. Use all four rankings from [the earlier comparison](#bound-the-benefit-of-choosing-a-path-differently). Each rule builds its own 31-node tree before a predictor considers an edit.
+
+1. On an allocated CPU node, set the four score directories as described above. Run the following command from the pinned source directory.
+
+```bash
+python -B -m training.reuse.leaf_prediction --all-rankings \
+    "$dspine10" "$dspine20" "$dspark10" "$dspark20" > "$private/policies.csv"
+```
+
+2. Check the 2,400 rows against four model and depth combinations, four rankings, 30 prompts and five policies. Each fit holds out all three prompts from one source. Group the two policies in each comparison by the same prompt. The predictor can exchange one of the eight lowest ranked leaves for one of 32 possible new children. Each child must retain its parent.
+3. Compare `future` with `length` to isolate the value of a longer match. Both estimate the probability of reaching a branch. The length policy gives each extra match equal value. The future policy estimates how many subsequent calls a match saves. The `depth` control uses an average for each position. The `shuffled` control permutes savings within positions before fitting.
+4. For a time estimate, include the cost of the changed first call. If an edit changes the next prefix from $a$ to $b$, the saving is $c_{original}-c_{edit}+C(a)-C(b)$. Here $C$ is the time to finish under the original policy. An identical committed prefix and persistent state imply equal future cost. The CPU study uses one unit per verification call. Timing needs an independent GPU trial.
+
+### Rebuild Compact predictions on committed prefixes
+
+1. After the greedy capture, use the private `states` folder from revision `cca46cebe54b5748b71cad52b0ba65ab2b4d0ae9`. Set `match` to the completed Compact run. Set `capture` to the array job ID. Each replay starts after its corresponding capture finishes successfully.
+
+```bash
+out="$private/grids/$REUSE_COMMIT/matched-4608"
+mkdir -p "$private/grids/$REUSE_COMMIT"
+sbatch --array=0-7%3 --dependency="aftercorr:$capture" --kill-on-invalid-dep=yes \
+    --output="$private/logs/%x-%A-%a.log" \
+    training/reuse/committed_grid.sbatch "$states" "$out" "$match" matched-4608
+```
+
+2. In each shard, verify the capture and grid receipts before using the scores. Each prediction sees the previous hidden states and the current token. The committed answer supplies the labels after prediction. The primary replay evaluates one prefix at a time using the serving window. Separate counters record how batching changes scores, candidates, tree paths, verified progress and total calls.
+
+### Test whether a common prefix leads to the same answer
+
+1. Use the development panel, baseline run and private directories from the [matched comparison](#verify-speed-cost-and-answer-quality-on-matched-requests). Submit the CPU check once. For each GPU class, use the corresponding `card` array to run the second command.
+
+```bash
+sbatch --output="$log" training/reuse/cpu_quality.sbatch "$HPML_REFERENCE" "$panel" "$private/cpu-quality"
+sbatch "${card[@]}" --output="$log" training/reuse/fork_gpu.sbatch "$HPML_REFERENCE" "$panel" "$private/fork"
+```
+
+2. In the CPU check, compare the first different decisions with preceding agreements and controls from identical answers. On question 4187, force each observed token at positions 14 and 71. Build the cache incrementally or process the entire supplied prefix together. Hold the supplied token IDs fixed when comparing these schedules.
+3. On each GPU, ordinary Qwen repeats the four interventions with both schedules at two arithmetic precisions. The second repeat reverses the order. Check the 32 continuations, first differing positions and recorded score gaps. The FP32 control uses the same BF16 weights converted to FP32. The experiment measures arithmetic sensitivity within Transformers. Attribution to an individual serving engine also requires its native replay.
+
 ## Train the dense retrieval pair for a full pass
 
 For a matched test of retrieval, vary the number of training starts and the information available to the drafter. The dense run samples up to 512 starts per reply. Both models use the same trainable parameters. The `same-row` variant reads earlier Qwen states and the `adapter` variant applies the extra parameters to the current query. Compare both with the plain 512-start model and the three corresponding 64-start runs.
