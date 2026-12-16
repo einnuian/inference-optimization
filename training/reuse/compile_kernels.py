@@ -17,7 +17,7 @@ def compile_for(arch, kernel, signature, constants):
 
 
 def main():
-    for arch in (86, 89):
+    for arch in (86, 89, 90):
         for n, k in [(4096, 4096), (1024, 4096), (12288, 4096), (4096, 12288), (151936, 4096)]:
             parts = 1 if n >= 8192 else 4
             for bm in (16, 32, 64):
