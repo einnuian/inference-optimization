@@ -119,6 +119,36 @@ The [first fit](successor-effects-14456435.csv) uses 512 training replies. The [
 
 Using the candidate’s own successor reduces average log loss by 0.00161 nats relative to the first row. The paired 95% interval spans 0.00097 to 0.00224 nats. We resample whole replies within the seven prompt sources. The corresponding reduction in Qwen calls is 0.018%, with an interval from a 0.198% increase to a 0.234% reduction. Better probabilities can leave the selected tree unchanged. Even when a tree changes, the difference must occur on a verified path and reduce future work to help latency.
 
+## How admitting the next request changes the work
+
+Keeping four slots busy saves more group calls in this replay than widening the last tree. With 24 math questions available at the start, immediate refill reduces group checks by 37.37% for DSpine and 32.90% for Compact. At a fixed width of 32 the schedules process the same Qwen rows and follow the same path for each request. Fuller groups can take longer per call. The GPU experiment measures the difference in elapsed time.
+
+Each round combines all active requests into one Qwen call. One request uses 32 rows to check the current token and 31 candidate nodes. A group waits at a barrier until all four requests finish. The next group then starts. With immediate refill, each free slot takes the next question in the original order.
+
+| Policy on the 24 full answers | DSpine group calls | Compact group calls |
+| --- | ---: | ---: |
+| Six groups with a barrier, 32 rows | 198 | 772 |
+| Six groups with a barrier, 48 rows for the final request | 193 | 764 |
+| Immediate refill, 32 rows | 124 | 518 |
+| Immediate refill, 48 rows for the final request | 124 | 517 |
+| Immediate refill, 64 rows for the final two requests | 123 | 513 |
+
+At width 32, DSpine reduces the sum of completion times across the 24 requests from 2,882 to 1,634 rounds. Compact reduces the sum from 11,211 to 6,750 rounds. Both schedules measure each wait from a common arrival at round zero. These counts give equal weight to each round and exclude prompt processing. The result holds in direction across 12 rotations and reversals of the same questions. The rotations test sensitivity to order.
+
+### When wider trees pay for their cost
+
+In the six separate groups, DSpine runs 93 rounds with one request. Increasing the width for that request from 32 to 48 reduces these rounds to 88. The GPU can spend up to 5.68% longer per solo round before losing the gain, assuming the other work takes the same time. With immediate refill only eight solo rounds remain. Both widths take eight rounds and the wider policy adds 128 rows. The [arrival replay](arrivals-math-14457199.csv) covers 13 policies. The 1,248 records reproduce the output of job 14457172 byte for byte.
+
+On 128 short development replies, Compact uses 1,806 group calls at width 32. Widening to 64 for the final two requests saves 33 calls, or 1.83%, with a paired 95% interval of 1.08% to 2.66%. The total number of verification rows increases from 175,072 to 197,248. Average time per group call can increase by 1.86% before the change loses its advantage. Width 16 processes 46.81% fewer rows than width 32 and needs 1,904 calls. It saves decode time if each call costs over 5.15% less on average. These comparisons support measuring several fixed widths on the same card.
+
+The uniform-width results cover [complete and truncated math answers](quartets-math-14457102.csv) and [short development replies](quartets-short-14457103.csv). The separate simulations for [math](quartets-flex-math-14456941.csv) and [short replies](quartets-flex-short-14456942.csv) allow different widths within a group in increments of eight. Directing more rows to requests with slower past progress changes 1,806 group calls to 1,796 on the short replies. The same rule changes DSpine's 198 calls to 202 on complete math answers. The GPU implementation uses uniform widths within each round.
+
+The [replay procedure](../../../training/reuse/README.md#compare-tree-widths-with-four-concurrent-requests) describes the input checks. Revisions `054c64a`, `7402ac0` and `0864420` produced the flexible, uniform and arrival tables respectively. The intervals use 10,000 paired draws of four-request groups with seed 20261213. The CPU tables hold the recorded answers fixed. The following command checks the five files and independently reconstructs all 288 fixed-width schedules with one common arrival time.
+
+```bash
+python3 -B -m training.reuse.refill_effect measurements/results/qwen3-draft-reuse
+```
+
 ## What changed Qwen’s answer on the CPU
 
 We replayed the first disagreements among serial Qwen in our implementation, ordinary SGLang and native DSpine in SGLang. The 24 development questions yielded 28 distinct prefixes on 19 questions. We also checked the preceding positions and one midpoint for each of the five questions with identical answers. The [61 observations](qwen-cpu-positions-14455359.csv) use the same BF16 Qwen3-8B weights throughout.
