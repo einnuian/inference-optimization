@@ -1856,6 +1856,18 @@ sbatch --parsable --constraint=mem1024 --array=0-5%3 --output="$private/logs/%x-
 3. At the union of starts visited by the methods, check the original candidate IDs and conditional log probabilities against the archived tables. The DSpine runner updates its cache between these starts. The new lists use the same hidden states and the same feature correction as the original model. The `base` control extracts the original 16 tokens from the wider pool. The `widened_rounding` count records changes in the resulting normalized log probabilities.
 4. Keep timing and quality conclusions separate. The replay fixes the answer and measures call counts. Generating new answers on a GPU measures the full cost and checks accuracy.
 
+5. While the array runs, queue the analysis. After all six tasks finish, the analysis verifies their checksums and reconstructs both original paths. The comparison uses the saved trajectories from job 14457259. The replay must reproduce the 454 DSpine calls and 1,895 Compact calls, including each starting position and reason for stopping. Set `array_id` to the number returned by the array submission.
+
+```bash
+cd "$private/source/ff81d0cb44dbc3e11269e4da0c5978aa63f4831c"
+runs="$private/pool-math/6cb35ac15474d477c75844a62fa31c0c4bbfc18a/$array_id"
+paths="$private/recovery-value/f563b797514a99954c2429aeea669297e5a85742/math-14457259-0/trajectories.csv"
+sbatch --parsable --output="$log" --dependency="afterok:$array_id" --kill-on-invalid-dep=yes \
+    training/reuse/pool_math_effects.sbatch "$math" "$runs" "$paths" "$array_id" "$private/pool-math-effects"
+```
+
+6. Read the two primary rows of `comparisons.csv` first. Each row compares the shared selection rule against one drafter's original method. The paired intervals resample questions within length quartiles. The columns `omit_low` and `omit_high` report the range of effects after removing each question in turn. Check `totals.csv` to see whether changes in call count coincide with fewer missing tokens or fewer omitted branches. Each method visits its own set of starting positions.
+
 ### Test whether a common prefix leads to the same answer
 
 1. Use the development panel, baseline run and private directories from the [matched comparison](#verify-speed-cost-and-answer-quality-on-matched-requests). Submit the two CPU checks once. For each GPU class, use the corresponding `card` array to run the last command.
@@ -1901,6 +1913,35 @@ sbatch --array=0-5%3 --output="$private/logs/%x-%A-%a.log" \
 ```bash
 sbatch --output="$log" training/reuse/matched_pairs.sbatch "$HPML_REFERENCE" "$panel" "$match" "$chains" "$private/local-pairs"
 sbatch --output="$log" training/reuse/local_reference.sbatch "$HPML_REFERENCE" "$panel" "$private/local-native"
+```
+
+### Separate DSpine proposal length from the ranking of paths
+
+1. Stage the source releases using the [matched comparison setup](#verify-speed-cost-and-answer-quality-on-matched-requests). Set `mixed` to the directory `offline/9ff888c55b8e7cc5ace44ad09d8cd0fd141329c1/14371660-0` under the original study. Keep the 30 mixed replies and the first 128 tokens of every GSM8K reply fixed across methods. Twenty mixed replies and all 24 math replies reach that limit. Each task computes the 15-position and 31-position proposals separately from the same prefix.
+
+```bash
+grid_rev=00b2fd1ee42d53f1fe26fcfbc34b5bc5f6a2c31c
+cd "$private/source/$grid_rev"
+grid_job=$(sbatch --parsable --array=0-5%3 --output="$private/logs/%x-%A-%a.log" \
+    training/reuse/scale_grid.sbatch "$HPML_REFERENCE" "$mixed" "$private/scale-grid")
+cd "$private/source/c170c177dcd1d2ef0246fac9187126215aed0f5f"
+sbatch --parsable --output="$log" --dependency="afterok:$grid_job" --kill-on-invalid-dep=yes \
+    training/reuse/scale_effects.sbatch "$HPML_REFERENCE" "$mixed" \
+    "$private/scale-grid/$grid_rev/$grid_job" "$private/scale-summary"
+```
+
+2. In `pairs.csv`, the first number gives the number of positions DSpine computes. The second gives the maximum depth that tree search can use. Compare `15-15-original` with `31-15-original` to measure how the longer computation changes the first 15 predictions. Compare `31-15-original` with `31-31-original` to measure how often deeper paths save calls. All trees have 31 candidate nodes. Each chain follows a single path.
+3. At a fixed depth, compare `original` with `half`. The second rule divides the draft logits by two before normalizing each parent's probabilities over its 16 candidates. The change gives competing tokens more weight. The paired intervals resample whole prompts within source or length quartile. The extra mixed intervals resample sources with all three of their prompts together.
+4. On each GPU type, run the following comparison on all 24 complete math questions. The timing experiment uses the same 31-position proposal for the search comparisons. It halves the logits over positions 1 to 15, positions 16 to 31, or both. The direct chains provide separate timing references at lengths 15 and 31.
+
+```bash
+cd "$private/source/a01724e9b9925bf3cb25957a1df64b2b2d389631"
+common=(--parsable --mem=48G --output="$log" --requeue --open-mode=append)
+run=(training/reuse/native.sbatch --verification rank31 depth 24 "$panel")
+sbatch "${common[@]}" --job-name=hpml-rank31-dev --partition=burst --qos=burst \
+    --constraint='A6000|l40|l40s' --time=01:18:00 "${run[@]}"
+sbatch "${common[@]}" --job-name=hpml-rank31-h --partition=short --qos=free \
+    --constraint=h100 --gres=gpu:h100:1 --time=01:08:00 "${run[@]}"
 ```
 
 ## Train the dense retrieval pair for a full pass
