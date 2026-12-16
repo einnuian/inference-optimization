@@ -58,9 +58,14 @@ def streams(data):
 
 def teacher(net, spine, compact, prompt, answer):
     """Hold labels fixed and count departures of the CPU argmax from the GPU output."""
+    return committed(net, {"spine": spine}, compact.model.c.taps, prompt, answer)
+
+
+def committed(net, drafts, taps, prompt, answer):
+    """Keep the union of target layers needed by all drafters in a comparison."""
     from transformers import DynamicCache
     cache = DynamicCache()
-    capture = Capture(net, {"spine": spine}, extra_layers=compact.model.c.taps)
+    capture = Capture(net, drafts, extra_layers=taps)
     choices = []
     for j in range(len(answer)):
         x = torch.tensor([prompt if not j else [answer[j-1]]])
