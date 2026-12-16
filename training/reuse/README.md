@@ -1722,6 +1722,30 @@ sbatch "${card[@]}" --output="$log" training/reuse/fork_gpu.sbatch "$HPML_REFERE
 4. Compare the stored keys and values at earlier positions across schedules. The incremental and split schedules both process the last token alone. Differences between these schedules reveal whether the history changes when the last query has the same width. Record the first divergent prediction, score gaps and final grade separately.
 5. On each GPU, ordinary Qwen repeats all 12 interventions at two arithmetic precisions. The second repeat reverses the order. Check all 48 continuations for reproducibility. The FP32 control converts the same BF16 weights to FP32. The experiment measures arithmetic sensitivity within Transformers. Attribution to an individual serving engine also requires its native replay.
 
+6. To isolate prompt width, set `schedules` to the CPU output of job 14455737. Run the seven controls on the same CPU type with 16 threads. After verifying the receipt, set `width` to that output directory. For the recorded data, use the output of job 14455870.
+7. To test whether a single token changes the grade, preserve each incoming state and force both alternatives at position 47. Repeat at position 71 on the same supplied history for all runs. The check reproduces the free decisions through position 46 and both original continuations.
+8. Set `pilot` to the original CPU output from job 14455359. Export the three [numerical comparisons](../../measurements/results/qwen3-draft-reuse/README.md#what-changed-qwens-answer-on-the-cpu) to a fresh directory.
+
+```bash
+sbatch --output="$log" training/reuse/prompt_width.sbatch "$HPML_REFERENCE" "$panel" "$schedules" "$private/prompt-width"
+sbatch --output="$log" training/reuse/forced_choice.sbatch "$HPML_REFERENCE" "$panel" "$schedules" "$width" "$private/forced-choice"
+mkdir "$private/quality-export"
+python -B -m training.reuse.quality_export "$pilot" "$schedules" "$width" "$private/quality-export"
+```
+
+### Separate depth and search on recorded answers
+
+1. To reproduce the two CPU studies of verification depth, follow the [branch comparison](#measure-the-call-savings-of-branch-edits). Use the same arguments with `training/reuse/depth_pairs.sbatch` and a separate output directory. The math study uses the first 7, 15, 23 or 31 rows of each DSpine computation. It measures the effect of restricting search to those rows. Computing each shorter proposal separately requires the P2 timing experiment.
+2. Read `changes-summary.csv` for the effects of alternative branches and longer proposals. The ratio `break_even_ratio` divides reference calls by proposed calls. With equal prompt preparation time, a method that reduces calls by 20% can take up to 1.25 times as long per call before the two methods tie. Use actual mean call times for the entire trajectory, including drafting and verification.
+3. Read `ceilings-summary.csv` for Compact. At any prefix where all seven predictions match, the calculation permits zero through eight additional matches with knowledge of the answer. All shorter matches stay fixed. The `full_tail` row always takes the largest step. The `ideal` row minimizes calls to the end. Both ignore extra computation and competition for tree slots. Changes to the first seven predictions fall outside this bound.
+4. To check all six local chains on the 24 original answers, submit the following CPU array. Each method follows its own verification steps, then makes proposals every 16 positions for a comparison at identical starts. The logged departures count decisions where the CPU version of Qwen prefers another token. Each replay retains the original A6000 answer.
+
+```bash
+mkdir -p "$private/matched-calls"
+sbatch --array=0-5%3 --output="$private/logs/%x-%A-%a.log" \
+    training/reuse/matched_calls.sbatch "$HPML_REFERENCE" "$panel" "$match" "$private/matched-calls"
+```
+
 ## Train the dense retrieval pair for a full pass
 
 For a matched test of retrieval, vary the number of training starts and the information available to the drafter. The dense run samples up to 512 starts per reply. Both models use the same trainable parameters. The `same-row` variant reads earlier Qwen states and the `adapter` variant applies the extra parameters to the current query. Compare both with the plain 512-start model and the three corresponding 64-start runs.
