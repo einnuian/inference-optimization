@@ -161,7 +161,7 @@ def select(proposal, scores):
     return torch.where(best > 1e-9, which, -1), predicted
 
 
-def evaluate(e, trained):
+def evaluate(e, trained, *, attribution=False):
     if e.key in trained.training or not e.labels.unit_cost:
         raise ValueError("Evaluation trajectory is in training or uses different cost units")
     y, z = e.labels, e.candidates
@@ -190,13 +190,24 @@ def evaluate(e, trained):
         route = visits(new.tolist())
         if not oracle <= len(route) or not torch.isfinite(delta).all():
             raise ValueError("Infeasible edit")
+        # Each realized saving is V_base(i) - 1 - V_base(next). On the edited
+        # route adjacent terms cancel and V_base(terminal) is zero.
+        realized = delta[route]
+        if realized.sum() != len(original)-len(route):
+            raise ValueError("Edited-route savings do not reproduce the total call change")
+        attribution_fields = {}
+        if attribution:
+            attribution_fields = dict(beneficial=int((realized > 0).sum()),
+                                      harmful=int((realized < 0).sum()),
+                                      saved_calls=int(realized.clamp_min(0).sum()),
+                                      extra_calls=int((-realized).clamp_min(0).sum()))
         # Mean square error gives each original prefix the same weight.
         mse = (pred-actual).square().masked_fill(~valid, 0.).sum((1, 2))/valid.sum((1, 2))
         yield dict(prompt=e.key, policy=name, starts=len(base), baseline=len(original),
                    longest=longest, oracle=oracle, calls=len(route), edits=int(use[route].sum()),
                    altered=int((new[route] != base[route]).sum()), saved=int((delta[original] > 0).sum()),
                    harmed=int((delta[original] < 0).sum()), mse=float(mse[original].mean()),
-                   fit_hits=trained.count, training=len(trained.training))
+                   fit_hits=trained.count, training=len(trained.training), **attribution_fields)
 
 
 def crossfit(tables):

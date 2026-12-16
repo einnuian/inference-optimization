@@ -73,3 +73,16 @@ class ValuePrediction(unittest.TestCase):
         del rows[30]
         with self.assertRaises(ValueError):
             list(crossfit(rows))
+
+    def test_edited_route_attributes_the_observed_saving(self):
+        group = [item(i) for i in range(30)]
+        model = fit(group[:15])
+        rows = [r for e in group[15:] for r in evaluate(e, model, attribution=True)]
+        self.assertTrue(any(r["calls"] != r["baseline"] for r in rows))
+        for r in rows:
+            self.assertEqual(r["saved_calls"]-r["extra_calls"], r["baseline"]-r["calls"])
+            self.assertLessEqual(r["beneficial"]+r["harmful"], r["altered"])
+        e = group[-1]
+        bad = replace(e.labels, value=e.labels.value+e.labels.hit*5.)
+        with self.assertRaisesRegex(ValueError, "Edited-route"):
+            list(evaluate(replace(e, labels=bad), model))
