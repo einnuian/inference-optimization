@@ -1690,6 +1690,23 @@ sbatch --parsable --array=0-5%4 --output="$private/logs/%x-%A-%a.log" \
 3. For DSpine, compare the precomputed calls with a fresh replay that updates the draft cache after each verification. Each ranking follows its own sequence of accepted tokens. Compare changes in scores, candidate lists, selected trees and the number of tokens confirmed. A change in the visited prefixes limits what the fixed table can establish about the live policy.
 4. For each answer, compare the first 128 tokens with the entire response. Use a declared cap of 2,048 tokens for the complete response. The algorithm learns the stopping position only when Qwen produces the stop token.
 
+### Measure the call savings of branch edits
+
+1. Use the full math tables from revision `ce64e27fbc` and the matched Compact tables from `3c24f5edb8`. Set `math_array` and `compact_array` to their respective job IDs. Set `math_tables` to the directory containing the six math shards. Set `compact_tables` to the directory containing the eight Compact shards.
+
+```bash
+sbatch --output="$log" --dependency="afterok:$math_array" --kill-on-invalid-dep=yes \
+    training/reuse/route_inputs.sbatch math "$math_tables" "$private/results-routes" "$HPML_REFERENCE" "$panel"
+sbatch --output="$log" --dependency="afterok:$compact_array" --kill-on-invalid-dep=yes \
+    training/reuse/route_inputs.sbatch compact "$compact_tables" "$private/results-routes" "$states"
+```
+
+2. Read the receipts in `complete.json`. Each program verifies the capture hashes and reconstructs the correct candidate at every position. Compare DSpine’s live and stored advances before interpreting the branch results.
+3. For the math study, hold out one question-length quartile at a time. Train each rule on the other 18 questions. Repeat the experiment with the first 128 tokens and with the entire answer. For the separate Compact study, fit the predictors on 512 replies and evaluate the same rules on 128 validation replies. Each reply that stops at the first token contributes zero verification calls.
+4. For each training split, choose the ranking with the fewest aggregate calls. Use the registered order to resolve ties. In `comparisons.csv`, read the `selected` rows first. Compare the future policy with the length policy and the fixed tree. A positive percentage means fewer calls. The intervals use 10,000 paired draws within each question-length quartile or prompt source. The intervals condition on the fitted rules.
+5. Check `policies.csv` for gains and losses at individual prompts. Follow the prefixes visited after each change. For an edited round at position $i$ that reaches $j$, the saving is $V(i)-1-V(j)$, where $V$ counts calls under the fixed ranking. Adjacent terms cancel along the edited route. The sum must equal the change in total calls. The fields `saved_calls` and `extra_calls` give this decomposition. The older fields `saved` and `harmed` count single interventions along the original route.
+6. Use `limits.csv` for the ordinary chain and bounds that depend on knowing the answer. A policy that reduces verification calls also needs a GPU experiment measuring the cost of its decisions.
+
 ### Test whether a common prefix leads to the same answer
 
 1. Use the development panel, baseline run and private directories from the [matched comparison](#verify-speed-cost-and-answer-quality-on-matched-requests). Submit the two CPU checks once. For each GPU class, use the corresponding `card` array to run the last command.
