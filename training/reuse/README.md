@@ -1746,6 +1746,37 @@ done
 3. In `totals.csv`, start with the 31-node tree and the longest available horizon. The four exit counts must sum to `base`. For each kind of miss, the isolated savings, ties and increases must sum to that kind's count.
 4. In `effects.csv`, compare `absent_25`, `pruned_25` and `both_25`. Each case allows an independent 25% chance of advancing one additional token at the specified misses. The recurrence follows the actual successor after every decision. The `minimum` row uses the known answer to choose the best of the two available advances.
 
+### Form the 16-token shortlist from a larger pool
+
+1. In the staged CPU release, set `states`, `grids`, `match`, `private` and `log` as in the previous Compact replay. The original run uses the following private inputs. The first command selects shard 0, which contains 64 training replies.
+
+```bash
+states="$private/greedy/cca46cebe54b5748b71cad52b0ba65ab2b4d0ae9"
+grids="$private/grids/3c24f5edb87e320ceff642f80f758a6807a2d427/matched-4608"
+cd "$private/source/9b8f7ace7b64cb04ce0bb4bb550b6e37184ad596"
+sbatch --parsable --output="$log" --nodelist=ins042 training/reuse/pool_run.sbatch \
+    "$states" "$grids" "$match" 0 "$private/pool"
+```
+
+2. Compare the recursive control with the original parallel rule. Both use the same prediction scores. The recursive rule updates each position using the corrected winner of the preceding position. The parallel rule uses the preceding position's winner before correction. Both score the final branches using their own parents.
+3. For the remaining methods, start with 64 candidates per position using the uncorrected scores. Score all transitions between adjacent lists. At the first position the confirmed token supplies the parent. The `wide` rule allows all 64 candidates to enter the 31-node search. The other rules keep 16 candidates per position.
+4. Compare the three ways to keep 16 tokens. The `base` rule uses uncorrected scores. The `greedy` rule uses the scores conditional on the best path found by taking one local step at a time. The `marginal` rule adds each token's probability over all possible preceding paths in the pool. If the probability of reaching parent `u` is `p(u)`, token `v` receives the sum of `p(u) p(v | u)` over parents.
+5. For each reduced list, compare two ways to score the final edges. Each name ending in `_mass` keeps each edge's probability among all 64 successors of that parent. The other rule normalizes the 16 surviving probabilities to sum to one. A parent whose list discarded several strong successors can look more promising after this normalization.
+6. In `totals.csv`, compare total calls along each method's own path. The columns `returns` and `gains` track a narrower question. Consider a different recorded predecessor followed by a token that the recursive list omits. Count how often the new list recovers that token and how often verification advances farther. The diagnostic supplies the recorded predecessor only to measure the original rule's sensitivity. The candidate rules use the confirmed prefix alone.
+7. In the directory that contains `paths.jsonl`, run the following check with release `13654dc` on the Python path. The two additional comparisons hold the probability convention or the shortlist fixed. The study resamples whole replies within each source.
+
+```python
+from pathlib import Path
+import json
+from training.reuse.pool_run import statistics
+
+rows = [json.loads(s) for s in Path("paths.jsonl").read_text().splitlines()]
+_, pairs, _ = statistics(rows, controls=("greedy_mass", "marginal"))
+for pair in pairs:
+    if pair["policy"] == "marginal_mass":
+        print(pair)
+```
+
 ### Compare parallel estimates of the preceding token
 
 Compact uses seven prediction positions. Its recursive implementation chooses a preceding token, applies a learned correction across 151,936 tokens and repeats the calculation for the next position. A different implementation can form a small provisional grid at all seven positions and project seven predecessor estimates through the correction matrix in one operation.
@@ -1764,6 +1795,49 @@ The correction is linear in the code. Projecting an average code gives the avera
 **Primary comparison.** On training shards 1 through 7, compare `distribution` with `path` using the total number of Qwen calls on the same 448 replies. For each reply, follow the starts that each method actually visits. Use paired resampling within each prompt source and report the comparison with the original recursive and parallel implementations. The two independent rules separate the effects of averaging and conditioning on earlier positions. Shard 0 supports the preliminary 64-token pool experiment. Earlier training analyses used all 512 replies.
 
 **Decision.** Hold prompt processing time fixed. Divide the control's call count by the candidate's call count. Multiplying this ratio by the control's mean time per round gives the candidate's break-even time per round. The GPU experiment must include the time needed to form the provisional grid and use the final tree. The CPU comparison can establish only the required change in round time.
+
+1. For the 448-reply comparison, retain the same inputs and set `original` to the verified trajectories from CPU job 14457260. The array covers the seven other shards. Each task checks the original model scores and the original advance at every start.
+
+```bash
+original="$private/recovery-value/f563b797514a99954c2429aeea669297e5a85742/compact-14457260-0/trajectories.csv"
+cd "$private/source/13654dcd8fba11344ec2e83c11c87f11a7bce2a3"
+array=$(sbatch --parsable --nodelist=ins042 --array=1-7%2 --job-name=hpml-codes \
+    --output="$log" training/reuse/pool_run.sbatch \
+    "$states" "$grids" "$match" array "$private/codes" codes16-v1)
+```
+
+2. After the array succeeds, verify every trajectory against the prior CPU analysis. The original jobs are array `14457566` and analysis `14457578`. The script requires exactly 55,642 starts. A positive value in `saved_pct` means the proposed method needs fewer calls.
+
+```bash
+cd "$private/source/1c9ac66666f0d6d36a9689bd53bf5bc0f8b7c5ce"
+sbatch --parsable --nodelist=ins042 --output="$log" training/reuse/pool_effects.sbatch \
+    "$states" "$grids" "$original" "$private/codes" "$array" "$private/code-effects"
+```
+
+### Time the Compact shortlist methods on complete answers
+
+The primary comparison measures GPU seconds per correct answer for `marginal_mass` against the original recursive tree. Both use the same Compact checkpoint at update 4,608, seven positions, 31 proposed nodes and the same Qwen verifier. The experiment also measures the parallel control, `greedy`, `greedy_mass`, `marginal`, `path`, `distribution` and serial Qwen. The comparisons within the 64-token pool measure how choosing and normalizing a list interact. The `path` and `distribution` rules estimate a predecessor code before a second projection into the vocabulary.
+
+1. Use the original panel of 32 GSM8K questions and the training directory containing `fixed-4608.pt`. The experiment uses the 24 development questions after the first eight. Verify the inputs and local model on a CPU node.
+
+```bash
+cd "$private/source/bc9b6e6b005d6ea3b9c2e0f25c60fd60ce50ebc8"
+sbatch --parsable --output="$log" training/reuse/pool_gpu_check.sbatch "$panel" "$match"
+```
+
+2. After the CPU check succeeds, submit both timing runs. Each job uses a single card. The scripts record the actual GPU model and device identifier.
+
+```bash
+args=(training/reuse/verified.sbatch pool31 "$panel" "$private" "$match" 24)
+sbatch --parsable --output="$log" --job-name=hpml-pool-dev --time=02:00:00 \
+    --constraint='A6000|l40|l40s' --gres=gpu:1 "${args[@]}"
+sbatch --parsable --output="$log" --job-name=hpml-pool-h --time=01:35:00 \
+    --constraint=h100 --gres=gpu:h100:1 "${args[@]}"
+```
+
+3. In `score.json`, check `controlled_pass` and the two repeats against serial Qwen before interpreting a speedup. The second repeat reverses question and method order. The scorer replays each complete tree path after timing and checks the token IDs, number of rounds and accepted tokens.
+4. Report time per correct answer, number correct, tokens per second and GPU seconds per 1,000 tokens from `totals.csv`. Read the paired results in `comparisons.csv`. Keep the hardware results separate and include the proposed method's accuracy and deviations even if the timing comparison fails.
+5. Use `graphs.csv` to explain timing differences. For each of two warmup prefixes, CUDA events measure 16 blocks per method with 24 draft graph replays per block. Every method occupies each position twice. The check compares graph outputs with direct execution and independently traverses each tree on the CPU. The graph timings exclude Qwen verification, copying inputs into the graph and committing accepted tokens. The complete request measurements include this work.
 
 ### Test whether a common prefix leads to the same answer
 
