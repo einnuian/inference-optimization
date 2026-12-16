@@ -1676,17 +1676,34 @@ sbatch --array=0-7%3 --dependency="aftercorr:$capture" --kill-on-invalid-dep=yes
 
 2. In each shard, verify the capture and grid receipts before using the scores. Each prediction sees the previous hidden states and the current token. The committed answer supplies the labels after prediction. The primary replay evaluates one prefix at a time using the serving window. Separate counters record how batching changes scores, candidates, tree paths, verified progress and total calls.
 
+### Replay complete answers and compare them with short prefixes
+
+1. Set `match` to the directory containing `fixed-4608.pt` from the matched Compact training run. Set the remaining paths as in the [matched comparison](#verify-speed-cost-and-answer-quality-on-matched-requests). Submit the six CPU shards.
+
+```bash
+mkdir -p "$private/math-grid"
+sbatch --parsable --array=0-5%4 --output="$private/logs/%x-%A-%a.log" \
+    training/reuse/full_grid.sbatch "$HPML_REFERENCE" "$panel" "$match" "$private/math-grid"
+```
+
+2. Verify that all 24 answers end with a stop token and contain 7,581 tokens in total. Count the positions where the CPU would choose a different token from the recorded A6000 output. The original tokens determine every subsequent prefix.
+3. For DSpine, compare the precomputed calls with a fresh replay that updates the draft cache after each verification. Each ranking follows its own sequence of accepted tokens. Compare changes in scores, candidate lists, selected trees and the number of tokens confirmed. A change in the visited prefixes limits what the fixed table can establish about the live policy.
+4. For each answer, compare the first 128 tokens with the entire response. Use a declared cap of 2,048 tokens for the complete response. The algorithm learns the stopping position only when Qwen produces the stop token.
+
 ### Test whether a common prefix leads to the same answer
 
-1. Use the development panel, baseline run and private directories from the [matched comparison](#verify-speed-cost-and-answer-quality-on-matched-requests). Submit the CPU check once. For each GPU class, use the corresponding `card` array to run the second command.
+1. Use the development panel, baseline run and private directories from the [matched comparison](#verify-speed-cost-and-answer-quality-on-matched-requests). Submit the two CPU checks once. For each GPU class, use the corresponding `card` array to run the last command.
 
 ```bash
 sbatch --output="$log" training/reuse/cpu_quality.sbatch "$HPML_REFERENCE" "$panel" "$private/cpu-quality"
+sbatch --output="$log" training/reuse/fork_cpu.sbatch "$HPML_REFERENCE" "$panel" "$private/fork-cpu"
 sbatch "${card[@]}" --output="$log" training/reuse/fork_gpu.sbatch "$HPML_REFERENCE" "$panel" "$private/fork"
 ```
 
-2. In the CPU check, compare the first different decisions with preceding agreements and controls from identical answers. On question 4187, force each observed token at positions 14 and 71. Build the cache incrementally or process the entire supplied prefix together. Hold the supplied token IDs fixed when comparing these schedules.
-3. On each GPU, ordinary Qwen repeats the four interventions with both schedules at two arithmetic precisions. The second repeat reverses the order. Check the 32 continuations, first differing positions and recorded score gaps. The FP32 control uses the same BF16 weights converted to FP32. The experiment measures arithmetic sensitivity within Transformers. Attribution to an individual serving engine also requires its native replay.
+2. In the first CPU check, compare the first different decisions with preceding agreements and controls from identical answers. On question 4187, force each observed token at positions 14 and 71. Hold all supplied token IDs fixed when comparing cache schedules.
+3. In the second CPU check, run 12 BF16 continuations. The incremental schedule adds the supplied answer one token at a time after the prompt. The combined schedule processes the prompt and supplied answer together. The split schedule processes all except the final supplied token together, then adds that token alone.
+4. Compare the stored keys and values at earlier positions across schedules. The incremental and split schedules both process the last token alone. Differences between these schedules reveal whether the history changes when the last query has the same width. Record the first divergent prediction, score gaps and final grade separately.
+5. On each GPU, ordinary Qwen repeats all 12 interventions at two arithmetic precisions. The second repeat reverses the order. Check all 48 continuations for reproducibility. The FP32 control converts the same BF16 weights to FP32. The experiment measures arithmetic sensitivity within Transformers. Attribution to an individual serving engine also requires its native replay.
 
 ## Train the dense retrieval pair for a full pass
 
