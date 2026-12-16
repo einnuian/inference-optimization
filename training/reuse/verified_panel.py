@@ -141,7 +141,7 @@ def controlled(args):
     warm = list(enumerate(tensors(data["warm"])))
     cases = tensors(data["inputs"])
     eos = set(data["eos"])
-    attention = test_attention(shared=True, rows=32)
+    attention = test_attention(shared=True, rows=32, capacity=data["capacity"])
     print("ATTENTION CHECKED", len(attention), flush=True)
     net = target_model(data["paths"]["target"], disable_mmap=True)
     target = runtime(net, data["capacity"], data["design"])

@@ -24,7 +24,10 @@ def controlled_checks(data, info, checks):
     if (info["method"] != "controlled" or info["requests"] != digest(data) or info["target"] != target
             or data["arms"] != names(data["design"]) or not 0 < info["timing_peak_bytes"] <= info["memory"]):
         raise ValueError("Unexpected Qwen path, controls or memory")
-    if len(checks["attention"]) != 20 or any(x["exact"] != 32 for x in checks["attention"]):
+    starts = [1, 48, 58, 63, 64, 65, 128, 253, 999, data["capacity"]-32]
+    if ([(x["start"], x["tree"]) for x in checks["attention"]]
+            != [(start, tree) for start in starts for tree in (False, True)]
+            or any(x["exact"] != 32 or not 0 <= x["loss"] <= .007 for x in checks["attention"])):
         raise ValueError("Incomplete shared attention qualification")
     if set(checks["warm"]) != {"0", "1"}:
         raise ValueError("Both warmups are mandatory")
