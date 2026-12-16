@@ -4,7 +4,9 @@ import unittest
 import torch
 from torch import nn
 
-from training.reuse.committed_grid import FrozenReadout, labels, proposal, table
+from training.reuse.committed_grid import FrozenReadout, labels, one_prefix, proposal, table
+from training.reuse.compact_graph import CapturedCompact
+from training.reuse.mtp_tree import MarkovTree
 from training.reuse.compact import Compact, CompactDraft, Config
 from training.reuse.leaf_value import measure, table_moves
 
@@ -26,7 +28,7 @@ class CommittedGrid(unittest.TestCase):
             states = torch.randn(4, base+len(answer)-1, 16)
             data, checks = table(net, base, states, answer, batch=4)
             self.assertEqual(checks["anchors"], len(answer)-1)
-            self.assertEqual(checks["single_probes"], 3)
+            self.assertEqual(checks["single_probes"], len(answer)-1)
             for i in range(len(answer)-1):
                 start = base+i
                 left = max(0, start-4)
@@ -34,6 +36,26 @@ class CommittedGrid(unittest.TestCase):
                 self.assertTrue(torch.equal(data["candidates"][i], expected.candidates[0]))
                 torch.testing.assert_close(data["scores"][i], expected.scores[0], rtol=1e-4, atol=1e-5)
             self.assertEqual(measure(table_moves(data, (8,))[8])["starts"], len(answer)-1)
+
+    def test_single_prefix_uses_the_serving_runner_input_layout(self):
+        net = toy()
+        target = FrozenReadout.__new__(FrozenReadout)
+        target.embed, target.head = net.embed, net.head
+        runner = CapturedCompact(net.model, target, "graph-7")
+        runner.refiner = MarkovTree("best", 31)
+        token = torch.tensor([5])
+        for count in (8, 2, 4, 1):
+            x = torch.randn(3, count, 16)
+            runner.anchor.copy_(token)
+            length = min(count, 4)
+            runner.length.fill_(length)
+            for old, new in zip(runner.views, x, strict=True):
+                old[:length].copy_(new[-length:])
+            runner.forward()
+            expected = runner.refiner.grid
+            grid = one_prefix(net, x, token)
+            self.assertTrue(torch.equal(grid.candidates, expected.candidates))
+            self.assertTrue(torch.equal(grid.scores, expected.scores))
 
     def test_future_features_and_labels_never_enter_the_proposal(self):
         net = toy()

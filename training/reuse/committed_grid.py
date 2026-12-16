@@ -17,8 +17,11 @@ from torch import nn
 
 from ..candidate_retention import sha_file, write_json
 from .artifacts import digest, read, snapshot
+from .best import reference
 from .compact import CompactDraft, Config
 from .diagnostic import read_compact
+from .extension import visits
+from .fork import progress_on_reference
 from .greedy_states import CAP, TAPS, VERSION, offsets, validate
 from .grid import label
 from .leaf_value import measure, table_moves
@@ -28,7 +31,7 @@ from .pilot import append
 from .verified_arms import location
 
 CAPTURE = "cca46cebe54b5748b71cad52b0ba65ab2b4d0ae9"
-RULE = "compact-recursive-16-global-31-v1"
+RULE = "compact-recursive-16-global-31-single-v2"
 BATCH = 32
 
 
@@ -105,9 +108,38 @@ def labels(candidates, answer):
     return result
 
 
+def one_prefix(draft, history, token):
+    """Mirror CapturedCompact's fixed view, including short, left-aligned prefixes."""
+    c = draft.model.c
+    length = min(history.size(1), c.window)
+    if history.shape != (len(c.taps), history.size(1), c.target) or not length or token.shape != (1,):
+        raise ValueError("Expected the committed history and one current token")
+    view = history.new_zeros((len(c.taps), c.window, c.target))
+    view[:, :length].copy_(history[:, -length:])
+    return proposal(draft, view, token.new_tensor([length]), token)
+
+
+def compare(small, batch, answer):
+    n = len(answer)-1
+    if any(len(x["scores"]) != n for x in (small, batch)):
+        raise ValueError("Missing CPU proposal")
+    def routes(x):
+        tree = reference(x["scores"].float().log_softmax(-1), 31)
+        advance = progress_on_reference(tree, x["target"], torch.arange(n, 0, -1))
+        return tree.tokens(x["candidates"]), tree.parent, advance
+    a, ap, direct = routes(small)
+    b, bp, grouped = routes(batch)
+    return Counter(single_probes=n,
+                   shortlist_changes=int((small["candidates"] != batch["candidates"]).flatten(1).any(1).sum()),
+                   score_changes=int((small["scores"] != batch["scores"]).flatten(1).any(1).sum()),
+                   branch_changes=int(((a != b) | (ap != bp)).any(1).sum()),
+                   advance_changes=int((direct != grouped).sum()),
+                   direct_calls=len(visits(direct.tolist())), batch_calls=len(visits(grouped.tolist())))
+
+
 @torch.inference_mode()
 def table(draft, base, x, answer, batch=BATCH):
-    """Compare a batched CPU replay with independent single-prefix calls."""
+    """Use single-prefix calls for the primary replay and audit batched predictions."""
     c = draft.model.c
     n = len(answer)-1
     if n < 0 or batch < 1 or x.shape != (len(c.taps)+1, base+n, c.target) or not 1 <= base <= c.window:
@@ -142,14 +174,11 @@ def table(draft, base, x, answer, batch=BATCH):
         for j in changed.tolist():
             original = draft.head(x[-1, base+i+j].view(1, -1))
             summary["teacher_single_changes"] += int(original.argmax() != target[j])
-    for i in sorted({0, n//2, n-1}):
-        stop = base+i
-        begin = max(0, stop-c.window)
-        single = proposal(draft, x[:-1, begin:stop], anchors.new_tensor([stop-begin]), anchors[i:i+1])
-        summary["single_probes"] += 1
-        summary["shortlist_changes"] += int(not torch.equal(single.candidates[0], choices[i]))
-        summary["score_changes"] += int(not torch.equal(single.scores[0], scores[i]))
-    return dict(candidates=choices, scores=scores, target=truth), summary
+    single = [one_prefix(draft, x[:-1, :base+i], anchors[i:i+1]) for i in range(n)]
+    ids = torch.cat([s.candidates for s in single])
+    direct = dict(candidates=ids, scores=torch.cat([s.scores for s in single]), target=labels(ids, answer))
+    summary.update(compare(direct, dict(candidates=choices, scores=scores, target=truth), answer))
+    return direct, summary
 
 
 def run(args):
