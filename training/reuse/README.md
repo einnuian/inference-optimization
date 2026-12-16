@@ -1707,6 +1707,26 @@ sbatch --output="$log" --dependency="afterok:$compact_array" --kill-on-invalid-d
 5. Check `policies.csv` for gains and losses at individual prompts. Follow the prefixes visited after each change. For an edited round at position $i$ that reaches $j$, the saving is $V(i)-1-V(j)$, where $V$ counts calls under the fixed ranking. Adjacent terms cancel along the edited route. The sum must equal the change in total calls. The fields `saved_calls` and `extra_calls` give this decomposition. The older fields `saved` and `harmed` count single interventions along the original route.
 6. Use `limits.csv` for the ordinary chain and bounds that depend on knowing the answer. A policy that reduces verification calls also needs a GPU experiment measuring the cost of its decisions.
 
+### Compare tree widths with four concurrent requests
+
+1. Include `measurements/results/qwen3-draft-reuse` in the source archive. The regression tests reproduce the published two-slot comparison using the original math and mixed prompt files.
+2. With the same paths as in the branch study, submit the following CPU runs. The first experiment allocates rows in blocks of eight. The second restricts each round to the uniform widths that the GPU verifier supports. Each width includes one row for the current token.
+
+```bash
+for mode in 1 2; do
+    sbatch --export=ALL,HPML_QUARTETS="$mode" --output="$log" training/reuse/route_inputs.sbatch \
+        math "$math_tables" "$private/by-width-$mode" "$HPML_REFERENCE" "$panel"
+    sbatch --export=ALL,HPML_QUARTETS="$mode" --output="$log" training/reuse/route_inputs.sbatch \
+        compact "$compact_tables" "$private/by-width-$mode" "$states"
+done
+sbatch --export=ALL,HPML_QUARTETS=3 --output="$log" training/reuse/route_inputs.sbatch \
+    math "$math_tables" "$private/admission" "$HPML_REFERENCE" "$panel"
+```
+
+3. In `groups.csv`, compare the completion round for each request with the final round for the group. In `pairs.csv`, compare rounds, active requests summed over rounds and total verification rows. A policy can lower the round count while increasing the work in each round.
+4. In `admission.csv`, start with `reverse=0` and `first=0`. The 24 answers arrive in waves of four, eight, 12 or 24. Each free slot takes the next waiting request immediately. The simulation starts a new wave when the prior wave finishes. Compare the 12 rotations and reversals as a sensitivity check. Each order uses the same 24 answers.
+5. Interpret `wait` and `completion` as sums of round numbers relative to arrival. GPU measurements determine how changes in the work per round and time to process each prompt affect elapsed time.
+
 ### Test whether a common prefix leads to the same answer
 
 1. Use the development panel, baseline run and private directories from the [matched comparison](#verify-speed-cost-and-answer-quality-on-matched-requests). Submit the two CPU checks once. For each GPU class, use the corresponding `card` array to run the last command.
