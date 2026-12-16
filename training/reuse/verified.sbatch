@@ -30,6 +30,9 @@ for count in "${samples[@]}"; do
         p1) export HPML_MATCH="$input"; args+=(depth "$count" "$panel") ;;
         p2) args+=(--mirrored dspine-depth "$count" "$panel" "$input") ;;
         p3) export HPML_DENSE="$input"; args+=(depth "$count" "$panel") ;;
+        updates)
+            export HPML_MATCH="$input" HPML_UPDATE_RUN=${6:?Select the 72-update control directory}
+            args+=(depth "$count" "$panel") ;;
         *) exit 2 ;;
     esac
     bash training/reuse/native.sbatch "${args[@]}"

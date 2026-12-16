@@ -198,10 +198,13 @@ def train(args, target, train, valid, identity, *, intervention=None):
         order = visits.order
         milestones.update(p*TURNS//BATCH for p in range(1, PASSES+1))
     sig = dict(recipe(args.mode, args.gpu, order), limit=args.limit)
+    control_groups = None
     if match:
-        fixed_steps = matched_round1.EPOCH_ENDS
+        fixed_steps = matched_round1.register(args, sig, audit, scale)
         milestones = set(fixed_steps)
-        sig.update(steps=matched_round1.STEPS, matched_round1=audit)
+        if batch == matched_round1.REFERENCE_BATCH:
+            from .update_inputs import control, verify_record
+            sig["batches"], control_groups = control(args.update_inputs, audit)
     if init_seed is not None:
         sig.update(init_seed=init_seed, initial_sha256=initial)
     if gate:
@@ -358,6 +361,8 @@ def train(args, target, train, valid, identity, *, intervention=None):
             record = dict(step=step+1, train=metrics, lr=lr, norm=float(norm), tokens=tokens,
                           seconds=elapsed, max_bytes=None if pilot else torch.cuda.max_memory_allocated())
             record["turns"] = (step+1)*batch
+            if control_groups is not None:
+                verify_record(record, step+1, batch, control_groups[step])
             append(log, record)
             if transfer or step < 2 or ((step+1)*scale) % 32 == 0:
                 print("UPDATE", record, flush=True)
@@ -369,13 +374,13 @@ def train(args, target, train, valid, identity, *, intervention=None):
         verify_exposure(progress)
     if wide_prefix:
         check_prefix_counts(progress)
-    if batch != BATCH and not transfer:
+    if batch != BATCH and not transfer and not match:
         accumulation.check_counts(sig, progress)
     if depth is not None:
         from .capacity import check_progress
         check_progress(depth["parent"], progress)
-    if match and (progress["tokens"] != audit["tokens"] or progress["step"] != matched_round1.STEPS):
-        raise ValueError("Completed training differs from the reference token count")
+    if match:
+        matched_round1.check_counts(progress, sig)
     chosen = candidate(folder, progress["best"])
     best = torch.load(chosen, map_location="cpu", weights_only=True)
     if best["signature"] != sig or best["best"] != progress["best"]:
@@ -427,8 +432,12 @@ def check_prefix_counts(progress):
 
 
 def validate_recipe(args):
+    if bool(getattr(args, "update_inputs", None)) != bool(getattr(args, "matched_accumulation", False)):
+        raise ValueError("Use the frozen schedule only with the 512-reply control")
     if getattr(args, "match_round1", False):
         return matched_round1.validate(args)
+    if getattr(args, "matched_accumulation", False):
+        raise ValueError("Use --matched-accumulation with --match-round1")
     if args.gpu in ("H100", "H100-PCIe") and not getattr(args, "continuation", None):
         raise ValueError("Select the matched comparison or a dense architecture run on H100")
     if getattr(args, "init_seed", None) is not None:
@@ -492,6 +501,9 @@ def entry():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--gpu", choices=("A6000", "L40", "L40S", "H100", "H100-PCIe", "cpu"), required=True)
     parser.add_argument("--match-round1", action="store_true")
+    parser.add_argument("--update-inputs", type=Path)
+    parser.add_argument("--matched-accumulation", action="store_true",
+                        help="Accumulate 512 replies per update in the two-pass Compact control")
     parser.add_argument("--mode", choices=("prefix", "uniform", "overlap", "detached", "capacity"), required=True)
     parser.add_argument("--capacity-replay", type=Path)
     from .continuation import VARIANTS

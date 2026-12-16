@@ -2255,3 +2255,56 @@ sbatch --output="$COMPACT_OUT/compact-%j.log" training/reuse/matched_round1.sbat
 3. After training, compare `fixed-4608.pt` with both second-pass reference exports for the matched exposure analysis. The file `fixed-2304.pt` preserves the first pass. The trainer also records the best validation checkpoint as `selected.pt`. Check `trained.json` for its step and both epoch checksums.
 
 4. Measure the Compact chain and branching decoder on the same GPU and prompts as ordinary Qwen and both reference exports. Report output agreement, completed answers, throughput and GPU time per correct answer. Report training time separately.
+
+### Test the effect of update frequency within Compact
+
+The [matched comparison](#compare-compact-with-the-first-dspark-and-dflash-runs-on-h100) gives each model the same replies. Compact makes 64 updates during each group of 512 replies. The original local DSpark and DFlash runs make one. The new control trains the same Compact architecture from its initial seed and accumulates all 512 reply gradients before clipping and updating its weights.
+
+Both schedules use the same input order, 64 sampled starts per reply where available, seven prediction positions, prefix objective and AdamW settings. The learning rate for control update $j$ equals the original rate at update $64j$. The first control update therefore uses 0.0004, the peak rate. The last uses 0.00004. The comparison measures the combined effect of gradient averaging, clipping frequency, optimizer state updates and sampling the rate curve at these endpoints. A result within Compact leaves the causes of poor predictions in other architectures open.
+
+| Replies processed | Original update | Control update |
+| ---: | ---: | ---: |
+| 18,432 | 2,304 | 36 |
+| 36,864 | 4,608 | 72 |
+
+CPU job 14456254 reconstructed the input stream, the per-reply draws and the original update records. They cover 57,695,503 input tokens, 2,334,477 prediction starts and 16,211,186 valid labels. For each original update, the checker compared the input count, first and second position counts, total labels and learning rate. The draw positions come from replaying the seeded sampler. The original logs record counts for each update.
+
+1. Use the [source staging procedure](#run-and-verify) with the full commit IDs below. Set `work` to the private study directory and `match` to the completed two-pass run. Create the private log directory before submission.
+
+```bash
+umask 077
+mkdir -p "$work/logs"
+prepare=2b42a7acb501e8eaca7d81a518340d924deaff6f
+trainer=ef61021fbf927d7d42a912fd4ffdc08bcb6e0716
+cd "$work/source/$prepare"
+sbatch --output="$work/logs/%x-%j.log" training/reuse/update_inputs.sbatch "$match" "$work/update-schedule"
+```
+
+2. After the input check succeeds, set `check_job` to its Slurm ID. From the trainer directory, use the same input receipt for both cards. The commands reproduce the hardware requests from jobs 14456272 and 14456273. Node `ins048` provides the H100 PCIe used for the reference hardware comparison.
+
+```bash
+cd "$work/source/$trainer"
+plan="$work/update-schedule/$prepare/${check_job}-0/inputs.json"
+args=(training/reuse/update_control.sbatch "$plan" "$work/update-control")
+sbatch --constraint=A6000 --output="$work/logs/%x-%j.log" "${args[@]}"
+sbatch --constraint=h100 --gres=gpu:h100:1 --nodelist=ins048 --time=03:20:00 \
+    --output="$work/logs/%x-%j.log" "${args[@]}"
+```
+
+3. For each run, verify the checksums in `trained.json` for `fixed-0036.pt` and `fixed-0072.pt`. Compare the two fixed visits with their matching original checkpoints. Keep the second pass as the primary contrast even if the validation score peaked earlier. Report the physical training cards and elapsed training time separately from inference. Compare the checkpoints in the same inference process and retain the paired request times, complete answers and verification counts.
+
+The trainer checks the fingerprint of the reconstructed groups. Each update must match the expected label counts and learning rate. When Slurm sends a time warning, the trainer saves the last completed step and requests another allocation. It restarts the interrupted group from its first reply.
+
+4. To compare both training schedules, stage commit `0296a54e7d405bbeaddb52fc25bcb1f18e336a22` and set `job` to the training allocation ID. Use the same math panel as P1. The reader reconstructs each of the 72 groups and the progress at each restart. It checks the learning rates, validation records and hashes of both fixed checkpoints.
+
+```bash
+bench=0296a54e7d405bbeaddb52fc25bcb1f18e336a22
+cd "$work/source/$bench"
+control="$work/update-control/$trainer/$job"
+args=(training/reuse/verified.sbatch updates "$panel" "$work" "$match" both "$control")
+sbatch --output="$work/logs/%x-%j.log" --constraint=A6000 "${args[@]}"
+```
+
+For the H100 replication, use the H100 control directory and request `--constraint=h100 --gres=gpu:h100:1 --nodelist=ins048`. Each inference process compares serial Qwen with four checkpoint pairs of chain and tree runs. Each pair uses a seven-position chain and a 31-node tree with the same seven positions. The primary comparison uses the chain at updates 72 and 4,608. The first pass tests when any difference emerges. The tree comparison tests whether branching changes the effect.
+
+The development run compares an A6000-trained control with the original H100-trained Compact. Both checkpoints run on one physical GPU for timing. A difference can reflect training hardware as well as the update schedule. The H100 PCIe replication holds the training GPU model fixed. Each `requests.json` records the training GPU models and both training receipt hashes. The timing record identifies the physical inference GPU.
