@@ -1,4 +1,4 @@
-"""Static input buffers for the compact model's history and seven draft slots."""
+"""Static input buffers for the compact model's history and learned positions."""
 from __future__ import annotations
 
 import torch
@@ -9,13 +9,13 @@ from .mtp_tree import MarkovTree, MTP_TREES
 from .tree import TreeDraft
 
 
-class CapturedCompact(CompactDraft):
-    def __init__(self, model, target, policy):
+class StaticCompact(CompactDraft):
+    def __init__(self, model, target, policy, refiner):
         super().__init__(model, target, policy)
         c = model.c
-        if model.training or c.slots != 7 or policy not in ("graph-7", *MTP_TREES):
-            raise ValueError("Expected a seven-slot evaluation model")
-        self.refiner = MarkovTree(*MTP_TREES[policy]) if policy in MTP_TREES else None
+        if model.training:
+            raise ValueError("Expected an evaluation model")
+        self.refiner = refiner
         weight = model.features.weight
         self.views = [weight.new_zeros((c.window, c.target)) for _ in c.taps]
         self.anchor = torch.zeros(1, dtype=torch.long, device=weight.device)
@@ -68,6 +68,14 @@ class CapturedCompact(CompactDraft):
 
     def update(self, output, block, proposal, target_ids, n, committed):
         self.collect(output, n)
+
+
+class CapturedCompact(StaticCompact):
+    def __init__(self, model, target, policy):
+        if model.c.slots != 7 or policy not in ("graph-7", *MTP_TREES):
+            raise ValueError("Expected a seven-slot evaluation model")
+        refiner = MarkovTree(*MTP_TREES[policy]) if policy in MTP_TREES else None
+        super().__init__(model, target, policy, refiner)
 
 
 class CapturedTree(CapturedCompact):
