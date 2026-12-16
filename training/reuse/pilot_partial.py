@@ -7,9 +7,14 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
+import subprocess
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -29,6 +34,32 @@ FRESH = "compact/fresh"
 TREE = "compact/graph-tree-recursive-15-segments"
 CHAIN = "compact/graph-7"
 EOS = {151645, 151643}
+SOURCE = {"controlled.sbatch": "5a5c2d5ad8397e5a9b02b617d74949dff100a97aa193157a0ba8b81c877d3531",
+          "controlled.py": "2ae08414e72d8274f47d5e33e453782b35b67b442146d5018a941d3f13b564eb"}
+
+
+def launch(line, path, match):
+    """Link the interrupted pilot to the frozen launch command and weight files."""
+    job, cwd, command, start, end, state = line.strip().split("~")
+    argv = shlex.split(command)
+    script = "training/reuse/controlled.sbatch"
+    tail = [script, "auto", "--joint", "--mtp", "--include-local", "--compact",
+            str(match), "--count", "30", "--cap", "128", "--repeats", "2"]
+    directory = Path(cwd)
+    if (job != JOB or state != "TIMEOUT" or end == "Unknown" or argv[0] != "sbatch"
+            or argv[argv.index(script):] != tail or directory.name != RELEASE
+            or directory.parent.name != "source"
+            or path.resolve() != (directory.parent.parent/"runs"/RELEASE/f"L40-{JOB}-0").resolve()):
+        raise ValueError("Different job, interrupted run, release or Compact path")
+    launched = datetime.fromisoformat(start).replace(tzinfo=ZoneInfo("America/New_York")).timestamp()
+    for name, expected in SOURCE.items():
+        src = directory/"training"/"reuse"/name
+        if sha_file(src) != expected or src.stat().st_mtime > launched:
+            raise ValueError("Pilot loader or batch script changed")
+    if any((match/name).stat().st_mtime > launched for name in ("trained.json", "selected.pt")):
+        raise ValueError("Checkpoint files changed after launch")
+    return dict(start=start, end=end, state=state, submit_sha256=hashlib.sha256(command.encode()).hexdigest(),
+                checkpoint=FIXED[4608], source_files=SOURCE)
 
 
 def methods():
@@ -143,6 +174,10 @@ def main():
     a = p.parse_args()
     if (a.input/"receipt.json").exists():
         raise ValueError("Use the full paired scorer on a completed study")
+    account = subprocess.check_output(["sacct", "-nPX", "-j", JOB, "--delimiter=~",
+                                       "--format=JobID,WorkDir%400,SubmitLine%2300,Start,End,State"],
+                                      text=True, env={**os.environ, "TZ": "America/New_York"})
+    evidence = launch(account, a.input, a.match)
     if (read(a.match/"trained.json")["selected_sha256"] != FIXED[4608]
             or sha_file(a.match/"selected.pt") != FIXED[4608]):
         raise ValueError("Different Compact checkpoint at the specified training path")
@@ -161,7 +196,7 @@ def main():
         files[dest.name] = sha_file(dest)
     write_json(a.out/"screen.json", dict(first_pass=True, repeated=False, records=used, gpu=meta["gpu"],
                uuid=meta["uuid"], job=JOB, source=RELEASE, sha256=before, files=files,
-               analysis=os.environ["REUSE_COMMIT"]))
+               launch=evidence, analysis=os.environ["REUSE_COMMIT"]))
     print("FIRST PASS", used, effects, flush=True)
 
 

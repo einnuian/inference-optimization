@@ -1,6 +1,9 @@
 """Check balanced pilot extraction and the first-pass restriction."""
 import json
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from training.reuse import pilot_partial as s
 
@@ -24,6 +27,31 @@ def encoded(rows):
 
 
 class Screen(unittest.TestCase):
+    def test_bind_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cwd, ck = root/"source"/s.RELEASE, root/"compact"
+            run = root/"runs"/s.RELEASE/f"L40-{s.JOB}-0"
+            code = cwd/"training"/"reuse"
+            code.mkdir(parents=True)
+            ck.mkdir()
+            for name in s.SOURCE:
+                (code/name).write_text("test")
+            for name in ("trained.json", "selected.pt"):
+                (ck/name).touch()
+            line = (f"{s.JOB}~{cwd}~sbatch --constraint=A6000|l40|l40s training/reuse/controlled.sbatch "
+                    f"auto --joint --mtp --include-local --compact {ck} --count 30 --cap 128 --repeats 2"
+                    "~2098-12-16T08:14:14~2098-12-16T09:12:14~TIMEOUT")
+            with mock.patch.object(s, "SOURCE", {k: s.sha_file(code/k) for k in s.SOURCE}):
+                self.assertEqual(s.launch(line, run, ck)["state"], "TIMEOUT")
+                for bad in (line.replace("TIMEOUT", "RUNNING"), line.replace("2098", "2000"),
+                            line.replace(str(ck), str(ck)+"-other"), line.replace("128 ", "64 ")):
+                    with self.assertRaises(ValueError):
+                        s.launch(bad, run, ck)
+                (code/"controlled.py").write_text("different")
+                with self.assertRaises(ValueError):
+                    s.launch(line, run, ck)
+
     def test_complete_only(self):
         for count in (10, 12, 23, 30, 33):
             raw = encoded(generate(count))+b"{"
