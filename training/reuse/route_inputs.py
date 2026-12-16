@@ -66,7 +66,7 @@ def math_audit(row, totals, n):
     return dict(teacher_changes=len(changes), tokens=n, routes=routes)
 
 
-def math_inputs(args):
+def math_tables(args):
     data = study(args)
     pairs = streams(data)
     tables, audit, receipts = {}, {}, []
@@ -97,10 +97,15 @@ def math_inputs(args):
                     if k == "spine" and cap == COMPLETE:
                         audit[i] = math_audit(row, bound, len(y))
         print("MATH", shard, len(audit), sum(r["teacher_changes"] for r in audit.values()), flush=True)
+    return tables, dict(audit=audit, parts=receipts, protocol=PROTOCOL)
+
+
+def math_inputs(args):
+    tables, receipt = math_tables(args)
     results = []
     for (m, cap), items in tables.items():
         results.append(analyze(m, cap, sorted(items, key=lambda x: x.key)))
-    return results, dict(audit=audit, parts=receipts, protocol=PROTOCOL)
+    return results, receipt
 
 
 def single_part(folder, data, manifest, prompt_rows):
@@ -128,7 +133,7 @@ def verify_compact(row, table):
     return limits(table, CAP)
 
 
-def compact_inputs(args):
+def compact_tables(args):
     path = args.states/"inputs.json"
     if sha_file(path) != PLAN:
         raise ValueError("Unregistered 512/128 split")
@@ -153,13 +158,17 @@ def compact_inputs(args):
             audit.update(tokens=len(y), capped=int(ref["capped"]), immediate=int(len(y) == 1))
         print("COMPACT", shard, len(items), dict(audit), flush=True)
     order = [items[i] for i in range(TRAIN+VALID)]
-    train, valid = order[:TRAIN], order[TRAIN:]
-    results = analyze("compact", CAP, order, split=(train, valid))
-    return [results], dict(audit=dict(audit), parts=receipts, plan=PLAN,
-                          training={k: sum(v.limits[k] for v in train) for k in RULES})
+    return order, dict(audit=dict(audit), parts=receipts, plan=PLAN,
+                       training={k: sum(v.limits[k] for v in order[:TRAIN]) for k in RULES})
 
 
-def main():
+def compact_inputs(args):
+    order, receipt = compact_tables(args)
+    results = analyze("compact", CAP, order, split=(order[:TRAIN], order[TRAIN:]))
+    return [results], receipt
+
+
+def arguments():
     p = argparse.ArgumentParser()
     p.add_argument("cohort", choices=("math", "compact"))
     for name in ("root", "study", "reference", "states", "grids", "out"):
@@ -168,6 +177,11 @@ def main():
     if ((args.cohort == "math" and (not args.study or not args.reference))
             or (args.cohort == "compact" and not args.states)):
         p.error("Missing source trajectories")
+    return args
+
+
+def main():
+    args = arguments()
     args.out.mkdir(parents=True, exist_ok=False)
     results, receipt = (math_inputs if args.cohort == "math" else compact_inputs)(args)
     save(args.out, results, dict(**receipt, release=os.environ["REUSE_COMMIT"],
