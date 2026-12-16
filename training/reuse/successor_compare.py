@@ -39,7 +39,7 @@ def counts(log_scores, truth):
     return {k: len(visits(v)) for k, v in zip(names, steps.tolist(), strict=True)}
 
 
-def train(rows):
+def train(rows, modes=MODES):
     """Choose the fixed scale by training calls. Fit the other policies by likelihood."""
     totals = dict.fromkeys(SCALES, 0)
     sample = []
@@ -55,26 +55,27 @@ def train(rows):
         for k, v in observed.items():
             totals[k] += v
     chosen = min(totals, key=totals.get)
-    return fit(sample), chosen, totals
+    return fit(sample, modes), chosen, totals
 
 
 def score(model, scale, item):
     common = dict(prompt=item.key, source=item.stratum, **{k: item.limits[k] for k in
                   ("original", "half", "fixed", "confidence", "chain")})
-    extra = dict.fromkeys(("train_scale", *MODES), 0)
-    metrics = {name+"_"+metric: 0 for name in MODES for metric in ("nll", "correct")}
+    modes = tuple(model.coefficients)
+    extra = dict.fromkeys(("train_scale", *modes), 0)
+    metrics = {name+"_"+metric: 0 for name in modes for metric in ("nll", "correct")}
     if not item.table:
         return dict(**common, **extra, **metrics, labels=0, present=0)
     x, y = item.table["scores"], item.table["target"]
     features = inputs(x)
-    logp = {mode: model.apply(features, mode) for mode in MODES}
+    logp = {mode: model.apply(features, mode) for mode in modes}
     logp["train_scale"] = (x.float()*scale).log_softmax(-1)
     measured = counts(logp, y)
     if min(measured.values()) < item.limits["choose_shortlist"]:
         raise ValueError("Impossible path count")
     # Supervise only after building trees from the proposal.
     visible, labels = observations(features, y)
-    for mode in MODES:
+    for mode in modes:
         l = conditional(visible, mode, model.coefficients[mode])
         metrics[mode+"_nll"] = float(F.nll_loss(l, labels, ignore_index=-1, reduction="sum"))
         metrics[mode+"_correct"] = int((l.argmax(-1) == labels).sum())
@@ -99,20 +100,20 @@ def split(cases, n=TRAIN, m=VALID):
     return cases[:n], cases[n:]
 
 
-def run(args):
+def run(args, *, modes=MODES, contrast=compare):
     if args.cohort != "compact":
         raise ValueError("Use the registered 512/128 Compact split")
     validate(read(args.states/"inputs.json"))
     cases, source = compact_tables(args)
     training, validation = split(cases)
-    model, scale, totals = train(training)
+    model, scale, totals = train(training, modes)
     args.out.mkdir(parents=True, exist_ok=False)
     fit_record = dict(mass=model.mass.tolist(), coefficients={k: v.tolist() for k, v in model.coefficients.items()},
                       total=model.population, present=model.present, chosen=scale, calls=totals)
     write_json(args.out/"parameters.json", fit_record)
     print("TRAIN", fit_record, flush=True)
     rows = [score(model, scale, case) for case in validation]
-    contrasts = compare(rows)
+    contrasts = contrast(rows)
     files = {}
     for name, data in (("validation", rows), ("effects", contrasts)):
         dest = args.out/(name+".csv")

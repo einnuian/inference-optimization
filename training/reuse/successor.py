@@ -15,6 +15,8 @@ from .calibration import describe
 from .wide import prefix_maps
 
 MODES = ("current", "rotated", "aligned")
+SHIFTS = {"augmented": 0, "shift_1": 1, "shift_5": 5, "shift_8": 8, "shift_13": 13}
+SPECIFICITY = (*MODES, "shape", *SHIFTS)
 PENALTY = .001
 
 
@@ -67,18 +69,35 @@ def observations(data, labels):
                  data.chain[i, j], data.successor[i, j]), labels[i, j])
 
 
-def conditional(row, mode, weights):
+def shape_features(scores):
+    """Use the current candidate probability and log rank, giving tied lanes equal rank."""
+    better = (scores.unsqueeze(-2) > scores.unsqueeze(-1)).sum(-1)
+    rank = better.to(scores.dtype).log1p()/math.log(16)
+    return torch.stack((scores.softmax(-1), rank), -1)
+
+
+def width(mode):
+    if mode not in SPECIFICITY:
+        raise ValueError("Unknown successor treatment")
+    return 6 if mode == "current" else 10 if mode in SHIFTS else 8
+
+
+def conditional(row, mode, weights, *, shape=None):
     """Calibrate scale and greedy-chain preference with optional next-row terms."""
-    if mode not in MODES or weights.shape != (6 if mode == "current" else 8,):
+    if weights.shape != (width(mode),):
         raise ValueError("Wrong model or coefficient vector")
     scale = torch.exp((row.current @ weights[:5]).clamp(-2, 2))
     y = row.scores*scale.unsqueeze(-1)
     b = weights[5]*row.chain
-    if mode != "current":
-        extra = row.successor @ weights[6:]
-        b = b+(extra if mode == "aligned" else extra.roll(8, -1))
+    if mode in ("aligned", "rotated") or mode in SHIFTS:
+        extra = row.successor @ weights[-2:]
+        shift = SHIFTS.get(mode, 8 if mode == "rotated" else 0)
+        b = b+(extra.roll(shift, -1) if shift else extra)
     if y.ndim == 4:
         b = b.unsqueeze(-2)
+    if mode == "shape" or mode in SHIFTS:
+        local = shape_features(row.scores) if shape is None else shape
+        b = b+local @ weights[6:8]
     return (y+b).log_softmax(-1)
 
 
@@ -116,7 +135,7 @@ def optimize(k, loss):
     return w.detach().float()
 
 
-def fit(samples):
+def fit(samples, modes=MODES):
     if not samples:
         raise ValueError("Empty training split")
     rows, targets = zip(*samples)
@@ -127,9 +146,10 @@ def fit(samples):
     x = Rows(*(torch.cat([getattr(row, name) for row in rows]).double() for name in Rows.__annotations__))
     mass = optimize(5, lambda w: F.binary_cross_entropy_with_logits(x.current @ w, found.double()))
     coeff = {}
-    for name in MODES:
+    shape = shape_features(x.scores) if any(k not in MODES for k in modes) else None
+    for name in modes:
         def nll(w):
-            pred = conditional(x, name, w)
+            pred = conditional(x, name, w, shape=shape)
             return F.nll_loss(pred, labels, ignore_index=-1, reduction="sum")/len(labels)
-        coeff[name] = optimize(6 if name == "current" else 8, nll)
+        coeff[name] = optimize(width(name), nll)
     return Model(mass, coeff, len(labels), int(found.sum()))
