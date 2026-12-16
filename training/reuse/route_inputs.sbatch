@@ -25,16 +25,17 @@ export HF_HOME="$root/../cache/huggingface" HF_HUB_OFFLINE=1 TOKENIZERS_PARALLEL
 export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 export PYTHONNOUSERSITE=1 PYTHONPATH=".:tests" HF_HUB_DISABLE_PROGRESS_BARS=1
 export REUSE_COMMIT=$(basename "$PWD")
-program=route_inputs
-if [[ ${HPML_QUARTETS:-0} == 1 ]]; then
-    program=quartet_report
-elif [[ ${HPML_QUARTETS:-0} == 2 ]]; then
-    program=hardware_width
-fi
+case "${HPML_QUARTETS:-0}" in
+    0) program=route_inputs ;;
+    1) program=quartet_report ;;
+    2) program=hardware_width ;;
+    3) program=admission; test "$cohort" = math ;;
+    *) echo "Unknown group study" >&2; exit 2 ;;
+esac
 sha256sum --check --quiet release.sha256
 OMP_NUM_THREADS=1 "$python" -B -m unittest test_route_inputs test_route_study test_leaf_prediction test_leaf_actions
-if [[ $program == quartet_report || $program == hardware_width ]]; then
-    OMP_NUM_THREADS=1 "$python" -B -m unittest test_quartet_width test_hardware_width
+if [[ $program != route_inputs ]]; then
+    OMP_NUM_THREADS=1 "$python" -B -m unittest test_quartet_width test_hardware_width test_admission
 fi
 exec "$python" -B -m "training.reuse.$program" "$cohort" --root "$root" --grids "$grids" \
     --out "$out/$REUSE_COMMIT/$cohort-$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}" "${args[@]}"
