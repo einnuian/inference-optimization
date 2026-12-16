@@ -13,6 +13,7 @@ from .diagnostic import read_compact
 from .graphdraft import FRONTIER, GRID_CHAIN, HORIZONS, LINEAR, prepare
 from .pilot import load_model
 from . import rank31
+from . import pool_gpu
 from .retrieval_benchmark import FULL, checkpoint
 from .verify_latency import require_equal
 
@@ -44,6 +45,7 @@ COHORTS = {"p1": MATCH, "p2": {"dspine": DSPINE}, "p3": FACTORIAL}
 
 
 COHORTS["rank31"] = {"dspine": rank31.POLICIES}
+COHORTS["pool31"] = pool_gpu.STUDY
 
 
 def names(design):

@@ -7,6 +7,7 @@ import re
 from ..candidate_retention import sha_file, write_json
 from . import history_benchmark as history
 from . import rank31
+from . import pool_gpu
 from .artifacts import digest, read
 from .graphdraft import GRID_CHAIN
 from .math_panel import grade, verified
@@ -35,7 +36,9 @@ def controlled_checks(data, info, checks):
     for results in checks["warm"].values():
         if set(results) != set(data["arms"]) or len({x["ids"] for x in results.values()}) != 1:
             raise ValueError("Changed warmup output")
-    if data["design"] == "rank31":
+    if data["design"] == "pool31":
+        pool_gpu.validate(checks["graphs"])
+    elif data["design"] == "rank31":
         expected = [[j, p, 31, d] for j in (0, 1) for p, d in rank31.STUDY.items()]
         if checks["grids"] != expected:
             raise ValueError("Incomplete common-grid ranking check")
@@ -181,7 +184,15 @@ def score(args):
             row["replay_"+field] = paths[key][field] if key in paths else ""
     comparisons = pairs(metrics, draws(data["count"]), scored)
     files = {}
-    for fn, table in (("totals.csv", totals), ("comparisons.csv", comparisons)):
+    tables = [("totals.csv", totals), ("comparisons.csv", comparisons)]
+    if data["design"] == "pool31":
+        result = args.out/"controlled"
+        if sha_file(result/"checks.json") != read(result/"complete.json")["checks"]:
+            raise ValueError("The microtiming data changed")
+        graphs = read(result/"checks.json")["graphs"]
+        pool_gpu.validate(graphs)
+        tables.append(("graphs.csv", graphs))
+    for fn, table in tables:
         path = args.out/fn
         path.write_text(export(table))
         files[fn] = sha_file(path)

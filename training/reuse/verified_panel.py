@@ -9,6 +9,7 @@ import torch
 from ..candidate_retention import sha_file, write_json
 from . import history_benchmark as history
 from . import rank31
+from . import pool_gpu
 from .artifacts import GPUS, digest, read, source, target_model
 from .graphdraft import prepare
 from .grouped_qwen import CacheQwen
@@ -21,8 +22,8 @@ from .verified_arms import (COHORTS, LOCAL, SERIAL, grid_checks, names, spine_gr
 
 
 def plan(args, design, count):
-    if design == "rank31" and count != 24:
-        raise ValueError("Use the complete 24-question math panel for the ranking screen")
+    if design in ("rank31", "pool31") and count != 24:
+        raise ValueError("Use all 24 math questions for this comparison")
     if count not in (24, 30) or design not in COHORTS:
         raise ValueError("Use a registered development panel")
     native = design == "p2"
@@ -60,6 +61,9 @@ def components(args, data, target, warm):
             model = models[key].cuda()
             if key in LOCAL:
                 drafts = prepare(model, LOCAL[key], policies, target)
+            elif design == "pool31":
+                drafts = pool_gpu.drafts(model, target)
+                checks["graphs"] = pool_gpu.checks(drafts, target, warm)
             else:
                 group = history.methods_for(model, target, target.original, capture=True, policies=policies)
                 rules = {p: history.RULES[p] for p in policies if p in history.RULES}
@@ -203,7 +207,7 @@ def main():
     elif args.action == "preflight":
         source(args.root)
         weights, _ = students(args, args.design, load=True, device="cpu")
-        for count in ((24,) if args.design == "rank31" else (24, 30)):
+        for count in ((24,) if args.design in ("rank31", "pool31") else (24, 30)):
             data = plan(args, args.design, count)
             if data["students"] != weights:
                 raise ValueError("Student preflight mismatch")
