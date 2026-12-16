@@ -21,6 +21,51 @@ except ImportError:
 
 
 class ContinuationTests(unittest.TestCase):
+    def test_dense_gpu_training_and_replay_require_full_exposure(self):
+        from training.reuse.continuation import DENSE_GPUS, DENSE_POOL, restore
+        from training.reuse.revisit import ORIGINAL
+        from training.reuse.selection import FEATURES
+        progress = dict(step=2304, validated=2304, anchors=7639710, rows=53198004, tokens=28875903)
+        for rule in ("same-row", "adapter"):
+            args = dict(mode="prefix", continuation=rule, sampler="matched", chunk=64,
+                        limit=2304, anchors=512, features="selection")
+            for gpu in DENSE_GPUS:
+                validate_recipe(NS(**args, gpu=gpu))
+                for change in (dict(limit=256), dict(continuation="aligned"), dict(features=None),
+                               dict(sampler="spread"), dict(init_seed=43)):
+                    with self.assertRaises(ValueError):
+                        validate_recipe(NS(**(args | change), gpu=gpu))
+            spec = dict(args, gpu=DENSE_POOL, selection=FEATURES, seed=42, order=ORIGINAL,
+                        batch=8, steps=2304)
+            with patch("training.reuse.continuation.Continuation", side_effect=lambda r: Continuation(r, TOY)):
+                self.assertEqual(restore(spec, progress).rule, rule)
+                for key in progress:
+                    with self.assertRaises(ValueError):
+                        restore(spec, progress | {key: progress[key]-1})
+                for change in (dict(anchors=64), dict(gpu="cpu"), dict(limit=256)):
+                    with self.assertRaises(ValueError):
+                        restore(spec | change, progress)
+
+    def test_chunked_gradient_for_both_dense_architectures(self):
+        from copy import deepcopy
+        from training.reuse.supervision import backward_prefix
+        teacher = Frozen()
+        row = dict(ROW, completion_ids=ROW["completion_ids"] * 129)
+        for rule in ("same-row", "adapter"):
+            torch.manual_seed(42)
+            model = Continuation(rule, TOY)
+            with torch.no_grad():
+                model.gate.weight.fill_(.25)
+            other = deepcopy(model)
+            cuts = list(range(512))
+            loss, expected = distill(model, teacher, row, cuts, "prefix")
+            (loss/8).backward()
+            actual = backward_prefix(other, teacher, row, cuts, 8, 64)
+            torch.testing.assert_close(actual, expected, rtol=1e-5, atol=2e-6)
+            for name, p in model.named_parameters():
+                torch.testing.assert_close(other.get_parameter(name).grad, p.grad,
+                                           rtol=1e-5, atol=2e-7, msg=name)
+
     def test_alignment_by_hand(self):
         s = torch.tensor([[[8., 4., 2., 1.]]]).expand(2, 4, 4)
         mask = torch.tensor([[True]*4, [False, False, True, True]])

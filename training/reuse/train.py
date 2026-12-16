@@ -217,6 +217,9 @@ def train(args, target, train, valid, identity, *, intervention=None):
             raise ValueError("Use the original order for matched new runs")
         sig.update(anchors=args.anchors, sampler=args.sampler, selection=FEATURES,
                    gpu="cpu" if pilot else "A6000|l40|l40s", chunk=args.chunk)
+        if wide_prefix and continuation:
+            from .continuation import DENSE_POOL
+            sig["gpu"] = DENSE_POOL
         if transfer:
             fields = dspark_updates.signature()
             if sig["order"] != fields["order"] or batch != fields["batch"]:
@@ -271,7 +274,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
                         candidate(folder, previous).unlink(missing_ok=True)
             if STOP:
                 persist(folder / "last.pt", sig, progress, model, opt)
-                if match and TIME_WARNING and step > initial_step:
+                if (match or (wide_prefix and continuation)) and TIME_WARNING and step > initial_step:
                     print("Saved step", step, "before requesting another allocation", flush=True)
                     subprocess.run(["scontrol", "requeue", os.environ["SLURM_JOB_ID"]], check=True)
                 raise SystemExit(75)
@@ -358,7 +361,7 @@ def train(args, target, train, valid, identity, *, intervention=None):
             append(log, record)
             if transfer or step < 2 or ((step+1)*scale) % 32 == 0:
                 print("UPDATE", record, flush=True)
-    if init_seed is not None or (architecture and args.anchors == 512):
+    if init_seed is not None or (pilot and architecture and args.anchors == 512):
         from .initialization import check_counts
         check_counts(args.anchors, progress)
     if spaced or (architecture and args.anchors == 64):
@@ -426,8 +429,8 @@ def check_prefix_counts(progress):
 def validate_recipe(args):
     if getattr(args, "match_round1", False):
         return matched_round1.validate(args)
-    if args.gpu == "H100-PCIe":
-        raise ValueError("The H100 PCIe run requires --match-round1")
+    if args.gpu in ("H100", "H100-PCIe") and not getattr(args, "continuation", None):
+        raise ValueError("Select the matched comparison or a dense architecture run on H100")
     if getattr(args, "init_seed", None) is not None:
         from .initialization import check_options
         return check_options(args)
@@ -487,7 +490,7 @@ def entry():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--gpu", choices=("A6000", "L40", "L40S", "H100-PCIe", "cpu"), required=True)
+    parser.add_argument("--gpu", choices=("A6000", "L40", "L40S", "H100", "H100-PCIe", "cpu"), required=True)
     parser.add_argument("--match-round1", action="store_true")
     parser.add_argument("--mode", choices=("prefix", "uniform", "overlap", "detached", "capacity"), required=True)
     parser.add_argument("--capacity-replay", type=Path)

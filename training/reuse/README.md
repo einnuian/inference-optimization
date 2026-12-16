@@ -1566,6 +1566,24 @@ done
 
 5. Under `$P/runs/<model>/<stage>`, read `progress.jsonl` for the time per completed update and projected active hours for that stage. Queue delays and interruptions extend elapsed time. The trainer saves `latest.pt` after the first update, at epoch boundaries and about every 30 minutes. A scheduled time warning triggers a checkpoint and a requeue request when the allocation has completed an update. An error stops the run. After a failure, check the log and job state before resuming the same revision and inputs. The final `complete.json` records the checksum of `trained.pt`. Inference speed and answer quality require separate measurements.
 
+## Train the dense retrieval pair for a full pass
+
+For a matched test of retrieval, vary the number of training starts and the information available to the drafter. The dense run samples up to 512 starts per reply. Both models use the same trainable parameters. The `same-row` variant reads earlier Qwen states and the `adapter` variant applies the extra parameters to the current query. Compare both with the plain 512-start model and the three corresponding 64-start runs.
+
+1. From a pinned release, set `features` to the validation folder from job 14371435. Verify the training inputs and choose a private output directory with room for checkpoints.
+2. Submit the two variants independently. Record each allocation's physical device from its run receipt. A scheduled warning saves progress before the job requests another allocation.
+
+```bash
+for rule in same-row adapter; do
+    sbatch --parsable --requeue --open-mode=append --constraint='A6000|l40|l40s|h100' \
+        --output="$study/logs/%x-%j.log" --job-name="hpml-dense-$rule" \
+        training/reuse/overlap.sbatch --dense-continuation "$rule" "$features"
+done
+```
+
+3. Check the final receipt against 2,304 updates, 7,639,710 starts, 53,198,004 supervised positions and 28,875,903 input tokens. Use `fixed-2304.pt` for both models. The validation-selected weights answer a separate question.
+4. Use one device for all six inference comparisons. Measure retrieval against its parameter control at 512 starts and report how the difference changes at 64 starts. Keep changes in training hardware separate from the inference results.
+
 ## Compare Compact with the first DSpark and DFlash runs on H100
 
 This experiment trains the two-layer Compact model from scratch with the early-token objective. The [earlier RTX A6000 comparison](../../measurements/results/qwen3-draft-reuse/a6000-14372475.csv) tested branching with the same weights as the original chain. The new experiment keeps that architecture and objective while matching the two passes of data used for our local DSpark and DFlash exports.

@@ -9,6 +9,8 @@ from .compact import Compact, Config, linear, rms
 
 RULES = ("aligned", "same-row")
 VARIANTS = (*RULES, "adapter")
+DENSE_GPUS = ("A6000", "L40", "L40S", "H100", "H100-PCIe")
+DENSE_POOL = "A6000|l40|l40s|h100"
 
 
 def weights(scores, valid, rule):
@@ -72,8 +74,10 @@ class Continuation(Compact):
 
 
 def matched_starts(cap, history, device):
-    """Cross the same-row read and its parameter control with the denser pilot."""
-    return cap == 64 or (cap == 512 and history in ("same-row", "adapter") and device == "cpu")
+    """Use 512 starts only for the fixed retrieval and equal-parameter controls."""
+    if cap == 512:
+        return history in ("same-row", "adapter") and device in ("cpu", DENSE_POOL, *DENSE_GPUS)
+    return cap == 64 and device not in ("H100", "H100-PCIe", DENSE_POOL)
 
 
 def validate(args):
@@ -81,7 +85,7 @@ def validate(args):
     history = getattr(args, "continuation", None)
     gate = getattr(args, "gate", None)
     allowed = (history in VARIANTS and gate is None) or (gate in GATES and history is None)
-    limits = {"cpu": 256, "A6000": 2304, "L40": 2304, "L40S": 2304}
+    limits = {"cpu": 256, **dict.fromkeys(DENSE_GPUS, 2304)}
     if (not allowed or args.mode != "prefix" or args.sampler != "matched"
             or not matched_starts(args.anchors, history, args.gpu) or args.chunk != 64 or not args.features
             or args.gpu not in limits or args.limit != limits[args.gpu]
@@ -100,15 +104,20 @@ def restore(spec, progress):
             or not matched_starts(spec["anchors"], spec.get("continuation"), spec["gpu"])
             or spec["seed"] != 42 or spec["batch"] != 8 or spec["chunk"] != 64
             or spec["steps"] != 2304 or spec["selection"] != FEATURES or spec["sampler"] != "matched"
-            or (spec["gpu"], spec["limit"]) not in (("cpu", 256), ("A6000|l40|l40s", 2304))
+            or (spec["gpu"], spec["limit"]) not in (
+                ("cpu", 256), ("A6000|l40|l40s", 2304), (DENSE_POOL, 2304))
             or {"intervention", "capacity", "revisit", "update_by", "transfer"} & spec.keys()
             or len({"continuation", "gate"} & spec.keys()) != 1):
         raise ValueError("Changed the matched architecture experiment")
     if spec["anchors"] == 512:
-        from .initialization import check_counts
         if progress is None:
             raise ValueError("Provide the completed dense training record")
-        check_counts(512, progress)
+        if spec["gpu"] == "cpu":
+            from .initialization import check_counts
+            check_counts(512, progress)
+        else:
+            from .train import check_prefix_counts
+            check_prefix_counts(progress)
     elif progress is not None:
         verify_exposure(progress)
         if progress["step"] != spec["limit"]:
