@@ -1738,3 +1738,17 @@ sbatch --constraint=h100 --gres=gpu:h100:1 --nodelist=ins048 --time=03:20:00 \
 3. For each run, verify the checksums in `trained.json` for `fixed-0036.pt` and `fixed-0072.pt`. Compare the two fixed visits with their matching original checkpoints. Keep the second pass as the primary contrast even if the validation score peaked earlier. Report the physical training cards and elapsed training time separately from inference. Compare the checkpoints in the same inference process and retain the paired request times, complete answers and verification counts.
 
 The trainer checks the fingerprint of the reconstructed groups. Each update must match the expected label counts and learning rate. When Slurm sends a time warning, the trainer saves the last completed step and requests another allocation. It restarts the interrupted group from its first reply.
+
+4. To compare both training schedules, stage commit `0296a54e7d405bbeaddb52fc25bcb1f18e336a22` and set `job` to the training allocation ID. Use the same math panel as P1. The reader reconstructs each of the 72 groups and the progress at each restart. It checks the learning rates, validation records and hashes of both fixed checkpoints.
+
+```bash
+bench=0296a54e7d405bbeaddb52fc25bcb1f18e336a22
+cd "$work/source/$bench"
+control="$work/update-control/$trainer/$job"
+args=(training/reuse/verified.sbatch updates "$panel" "$work" "$match" both "$control")
+sbatch --output="$work/logs/%x-%j.log" --constraint=A6000 "${args[@]}"
+```
+
+For the H100 replication, use the H100 control directory and request `--constraint=h100 --gres=gpu:h100:1 --nodelist=ins048`. Each inference process compares serial Qwen with four checkpoint pairs of chain and tree runs. Each pair uses a seven-position chain and a 31-node tree with the same seven positions. The primary comparison uses the chain at updates 72 and 4,608. The first pass tests when any difference emerges. The tree comparison tests whether branching changes the effect.
+
+The development run compares an A6000-trained control with the original H100-trained Compact. Both checkpoints run on one physical GPU for timing. A difference can reflect training hardware as well as the update schedule. The H100 PCIe replication holds the training GPU model fixed. Each `requests.json` records the training GPU models and both training receipt hashes. The timing record identifies the physical inference GPU.
