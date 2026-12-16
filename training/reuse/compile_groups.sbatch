@@ -1,0 +1,20 @@
+#!/bin/bash
+#SBATCH --account=edu
+#SBATCH --partition=short
+#SBATCH --qos=free
+#SBATCH --job-name=hpml-compile-four
+#SBATCH --time=00:30:00
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=16G
+set -euo pipefail
+umask 077
+root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
+python="$root/envs/baselines-torch291-cu126/bin/python"
+export PYTHONPATH=".:tests" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
+sha256sum --check --quiet release.sha256
+export TRITON_CACHE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hpml-compile-groups.XXXXXXXX")"
+trap 'rm -rf -- "$TRITON_CACHE_DIR"' EXIT
+"$python" -B -m unittest test_full_groups test_four_caches test_paired_qwen test_paired_decode \
+    test_paired_benchmark test_ordered test_static_qwen
+"$python" -B -u -m training.reuse.compile_groups

@@ -10,6 +10,18 @@ from training.reuse.tree import TreeQwen
 
 
 class Groups(unittest.TestCase):
+    def test_every_deployed_shape_has_a_unique_key(self):
+        from training.reuse.packet_layout import LAYOUTS, shapes
+        engine = PairedQwen(TinyQwen().eval(), 192, fixed=False, owners=4, row_limit=128)
+        keys = [engine.key(blocks, 4, 128) for args in LAYOUTS for blocks in shapes(engine, *args)]
+        self.assertEqual(len(keys), 90)
+        self.assertEqual(len(set(keys)), len(keys))
+        for k in keys:
+            self.assertLessEqual(sum(n for _, n, tree in k), 128)
+            self.assertEqual(tuple(sorted(k)), k)
+        with self.assertRaises(ValueError):
+            list(shapes(engine, 64, True))
+
     @torch.inference_mode()
     def test_four_chains_and_trees_match_independent_banks(self):
         torch.manual_seed(241)
