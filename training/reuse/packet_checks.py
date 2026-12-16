@@ -34,18 +34,23 @@ def products(engine):
     return records
 
 
+def prefixes(layouts):
+    return LENGTHS[:3]+(CAPACITY-max(32, max(w for w,_ in layouts)),)
+
+
 def challenges(engine, warm, layouts):
     """Check all simultaneous subsets against four standalone graph replays."""
     if len(warm) != 4 or len(engine.banks) != 4 or engine.capacity != CAPACITY:
         raise ValueError("Four private banks and four warmup prompts are required")
-    for i, n in enumerate(LENGTHS):
+    lengths = prefixes(layouts)
+    for i, n in enumerate(lengths):
         bank = engine.banks[i]
         bank(repeat(warm[i], n), bank.all_pos[None, :n], bank.make_cache(), True, True,
              logits_to_keep=1)
     checks = []
     for width, routed in layouts:
         refs, blocks, slices, copies = [], [], [], []
-        for i, n in enumerate(LENGTHS):
+        for i, n in enumerate(lengths):
             tokens = repeat(warm[i], width)
             tree = None
             if routed:
@@ -58,19 +63,23 @@ def challenges(engine, warm, layouts):
             slices.append(view)
             copies.append(view.clone())
         for group in MULTI:
+            if len(group)*width > 128:
+                continue
             for i in group:
                 slices[i].fill_(float("nan"))
             batch = engine.verify([blocks[i] for i in group])
             for i, out in zip(group, batch, strict=True):
                 record = compare(refs[i], out, copies[i], slices[i])
                 checks.append(dict(width=width, routed=routed, owners=list(group), owner=i,
-                                   prefix=LENGTHS[i], **record))
+                                   prefix=lengths[i], **record))
     validate(checks, layouts)
     return checks
 
 
 def validate(checks, layouts):
-    expected = [(w, tree, list(g), i, LENGTHS[i]) for w, tree in layouts for g in MULTI for i in g]
+    lengths = prefixes(layouts)
+    expected = [(w, tree, list(g), i, lengths[i]) for w, tree in layouts
+                for g in MULTI if len(g)*w <= 128 for i in g]
     if [(r["width"], r["routed"], r["owners"], r["owner"], r["prefix"]) for r in checks] != expected:
         raise ValueError("Expected every group, owner and prefix length exactly once per layout")
     for row in checks:

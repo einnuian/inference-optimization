@@ -17,4 +17,7 @@ export TRITON_CACHE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hpml-compile-groups.XXXXXX
 trap 'rm -rf -- "$TRITON_CACHE_DIR"' EXIT
 "$python" -B -m unittest test_full_groups test_four_caches test_paired_qwen test_paired_decode \
     test_paired_benchmark test_ordered test_static_qwen
-"$python" -B -u -m training.reuse.compile_groups
+if [[ ${1:-} == --switching ]]; then
+    "$python" -B -m unittest test_width_switch test_switch_shapes test_packet_checks
+fi
+"$python" -B -u -m training.reuse.compile_groups "$@"
