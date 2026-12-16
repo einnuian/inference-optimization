@@ -167,6 +167,42 @@ def report(rows):
     return totals, contrasts
 
 
+def repeat_sensitivity(raw):
+    """Keep only whole reverse-order blocks. Evaluate each repeat on identical requests."""
+    lines = raw.split(b"\n")[:-1]
+    width = sum(len(rules) for _, rules in methods())
+    n = ((len(lines)//width-30)//10)*10
+    if n not in (10, 20, 30):
+        raise ValueError("No balanced subset with both measurements")
+    pairs = []
+    for j in range(n):
+        first, second = (29-j)*width, (30+j)*width
+        cell = []
+        for start in (first, second):
+            rows = [json.loads(line) for line in lines[start:start+width]]
+            cell.append({x["key"]+"/"+x["policy"]: x for x in rows})
+        a, b = cell
+        if len(a) != width or a.keys() != b.keys():
+            raise ValueError("Incomplete reverse set")
+        for name, x in a.items():
+            y = b[name]
+            if (x["prompt"] != y["prompt"] or x["prompt_tokens"] != y["prompt_tokens"]
+                    or x["repeat"] != 0 or y["repeat"] != 1 or x["order"]+y["order"] != width-1):
+                raise ValueError("Unpaired timing or order")
+            same = x["ids"] == y["ids"] == a[SERIAL]["ids"] == b[SERIAL]["ids"]
+            pairs.append(dict(index=29-j, method=name, same=same, first=x["seconds"], second=y["seconds"],
+                              stable=x["rounds"] == y["rounds"]))
+    def group(name):
+        return [x for x in pairs if x["method"] == name]
+    totals = []
+    for name in sorted({x["method"] for x in pairs}):
+        sample = group(name)
+        totals.append(dict(method=name, prompts=n, exact=sum(r["same"] for r in sample),
+                           same_calls=sum(r["stable"] for r in sample),
+                           first=sum(r["first"] for r in sample), second=sum(r["second"] for r in sample)))
+    return totals
+
+
 def main():
     p = argparse.ArgumentParser()
     for key in ("input", "match", "out"):
@@ -184,13 +220,17 @@ def main():
     meta = inspect(a.input)
     path = a.input/"results.jsonl"
     before = sha_file(path)
-    rows, used = parse(path.read_bytes(), panel_order())
+    raw = path.read_bytes()
+    rows, used = parse(raw, panel_order())
     totals, effects = report(rows)
     if before != sha_file(path) or not effects or (a.input/"receipt.json").exists():
         raise ValueError("Unstable evidence or no complete comparison")
     a.out.mkdir(parents=True, exist_ok=False)
     files = {}
-    for name, data in (("requests", rows), ("summary", totals), ("paired", effects)):
+    reports = [("requests", rows), ("summary", totals), ("paired", effects)]
+    if used["timed"] >= 40*22:
+        reports.append(("repeat", repeat_sensitivity(raw)))
+    for name, data in reports:
         dest = a.out/(name+".csv")
         dest.write_text(export(data))
         files[dest.name] = sha_file(dest)

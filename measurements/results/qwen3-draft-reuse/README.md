@@ -16,6 +16,31 @@ Each A6000 file contains timing and verification counts for one GPU allocation. 
 | [a6000-14372475.csv](a6000-14372475.csv) | Our drafter and released drafters on the same card | `c4b5483` | 400 | `2979a04d643124cecd2397745e7305a3570797adc165ccd43f574af86598e927` |
 | [a6000-14373871.csv](a6000-14373871.csv) | Branching with DSpark and DSpine on 30 prompts | `347a837` | 1740 | `1986ab81f18e39a47c941691317a6da641898ec9541df2ee698c812cee57a8a5` |
 
+## What Compact saved on an L40
+
+A seven-position Compact drafter generated 3,132 tokens in 42.05 GPU seconds with one chain and 36.10 seconds with a 15-node tree. The tree reduced elapsed time by 14.15% and improved 29 of 30 requests. A paired 95% interval ranges from 12.35% to 16.19%. We resampled prompts within each of ten sources 10,000 times. The interval describes variation across the development prompts. It excludes variation across devices and allocations.
+
+| Method | Qwen checks | Tokens per second | GPU seconds per 1,000 tokens |
+| --- | ---: | ---: | ---: |
+| Serial Qwen3-8B | 3,102 | 41.06 | 24.36 |
+| Local DSpark, fresh | 3,056 | 31.82 | 31.43 |
+| Local DFlash, fresh | 3,014 | 33.11 | 30.20 |
+| Compact, fresh | 1,488 | 73.10 | 13.68 |
+| Compact, seven-position chain | 1,488 | 74.49 | 13.43 |
+| Compact, 15-node recursive tree | 1,241 | 86.76 | 11.53 |
+| Released DSpark, 15-node recursive tree | 597 | 151.34 | 6.61 |
+| Released xPress, 512 candidates | 562 | 162.80 | 6.14 |
+| Released DSpine, 15-position chain | 568 | 161.89 | 6.18 |
+| DSpine, search over two alternative branches per position | 515 | 175.78 | 5.69 |
+
+The fresh implementations regenerate draft tokens from the confirmed prefix at each round. Each local model uses that same interface. The two timed Compact graph methods use the same trained weights and seven prediction positions. Searching alternatives removed 247 checks. The tree took 29.09 milliseconds per check including its share of prompt processing. The chain took 28.26. The additional work per check consumed part of the benefit. Our tree with released DSpine weights still generated just over twice as many tokens per second as the Compact tree.
+
+All listed methods matched the serial implementation on every output token. Across the [22 methods](l40-pilot-14454610.csv), the Transformers reference matched the serial implementation on 22 prompts. A separate Qwen graph matched on 19. The [paired timing comparisons](l40-contrasts-14454610.csv) require equal output tokens. Nineteen serial answers reached 128 tokens. These timings describe short generation on mixed prompts. Assessing answer quality requires complete answers and separate grading.
+
+Job 14454610 ran on one NVIDIA L40 with release `81b3732`. Slurm stopped the allocation after 900 measurements. We retained the complete first pass of 660 measurements. Ten prompts, one per source, also completed the [reverse order](l40-reverse-14454610.csv). The Compact tree saved 16.81% of chain time in both orders on those ten prompts. The remaining 20 measurements form an incomplete request.
+
+The [pilot scorer](../../../training/reuse/pilot_partial.py) checks Slurm's recorded command, the frozen model loader and the selected checkpoint against the 4,608-update digest. The loader checks the weights before use. The time limit prevented the normal final receipt. Job 14456525 reproduced each first-pass table from job 14456478. The SHA-256 of the timing records is `ab01b78ed441d1a07245bfa658867eec67b2de2768c461fae1b04f49f22ececf`.
+
 ## What changed Qwen’s answer on the CPU
 
 We replayed the first disagreements among serial Qwen in our implementation, ordinary SGLang and native DSpine in SGLang. The 24 development questions yielded 28 distinct prefixes on 19 questions. We also checked the preceding positions and one midpoint for each of the five questions with identical answers. The [61 observations](qwen-cpu-positions-14455359.csv) use the same BF16 Qwen3-8B weights throughout.

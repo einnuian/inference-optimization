@@ -27,6 +27,18 @@ def encoded(rows):
 
 
 class Screen(unittest.TestCase):
+    def test_reverse_only(self):
+        rows = list(generate(41))
+        report = s.repeat_sensitivity(encoded(rows[:-2]))
+        self.assertEqual(len(report), 22)
+        self.assertTrue(all(x["exact"] == x["prompts"] == 10 for x in report))
+        self.assertTrue(all(x["first"] == x["second"] for x in report))
+        with self.assertRaises(ValueError):
+            s.repeat_sensitivity(encoded(rows[:39*22]))
+        rows[30*22]["prompt"] = "wrong"
+        with self.assertRaises(ValueError):
+            s.repeat_sensitivity(encoded(rows))
+
     def test_bind_launch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

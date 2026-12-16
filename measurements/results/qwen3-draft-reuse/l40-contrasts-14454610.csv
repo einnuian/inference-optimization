@@ -1,0 +1,7 @@
+base,method,speedup,saved_pct,low,high,faster
+target/serial,compact/fresh,1.78024807,43.8280531,41.8986385,45.8081019,30
+target/serial,compact/graph-7,1.8141098,44.8765449,42.9799066,46.8203485,30
+target/serial,compact/graph-tree-recursive-15-segments,2.11300859,52.6741157,50.912541,54.4801169,30
+compact/graph-7,compact/graph-tree-recursive-15-segments,1.16476334,14.1456495,12.3536436,16.193456,29
+local-dflash/fresh,compact/fresh,2.20760664,54.7020749,53.1110841,56.3413208,30
+local-dspark/fresh,compact/fresh,2.29721933,56.4691109,54.9375253,58.0422667,30
