@@ -7,20 +7,21 @@ from __future__ import annotations
 
 import argparse
 from itertools import product
+import os
 from pathlib import Path
 
 import torch
 
 from ..candidate_retention import sha_file, write_json
 from .artifacts import GPUS, device_info, digest, target_model
-from .cpu_quality import FROZEN, complete
+from .cpu_quality import FROZEN
 from .math_panel import grade, verified
 from .native_panel import question_block
 from .pilot import append
 from .quality_cases import describe, first, intervention, study
 from .quality_path import transformers_prefix
+from .schedule_state import Boundary, PAIRS as CONTRASTS, SCHEDULES, continue_from, inspect
 
-SCHEDULES = ("incremental", "together")
 PRECISIONS = ("bf16", "upcast")
 PAIRS = ((13, (334, 369)), (70, (702, 1030)))
 
@@ -53,7 +54,7 @@ def contrast(a, b):
                 left=sa, right=sb)
 
 
-def generate(net, prompt, supplied, data, fresh):
+def generate(net, prompt, supplied, data, schedule, states=None):
     from transformers import DynamicCache
     cache = DynamicCache()
     scores = []
@@ -64,15 +65,20 @@ def generate(net, prompt, supplied, data, fresh):
         value = state.logits[0, -1]
         if cache.get_seq_length() < prefix:
             return int(value.argmax())
+        if not scores and states is not None:
+            if schedule in states:
+                raise ValueError("Duplicate cache snapshot")
+            states[schedule] = Boundary.capture(cache, prefix, len(tokens))
         scores.append(describe(value))
         return scores[-1]["chosen"]
-    out = complete(step, prompt, supplied, data["eos"], data["cap"], fresh)
+    out = continue_from(step, prompt, supplied, data["eos"], data["cap"], schedule)
     if cache.get_seq_length() != len(prompt)+len(out)-1 or len(scores) != len(out)-len(supplied):
         raise ValueError("Unexpected cache or generated score count")
     return out, scores
 
 
-def analyze(rows):
+def analyze(rows, *, cpu=False):
+    precisions, repeats = (("bf16",), 1) if cpu else (PRECISIONS, 2)
     groups = {}
     for row in rows:
         k = (row["prefix"], row["forced"], row["precision"], row["schedule"], row["repeat"])
@@ -81,22 +87,24 @@ def analyze(rows):
         if k in groups:
             raise ValueError("Duplicate intervention")
         groups[k] = row
-    required = {(p, t, d, s, r) for p, ts in PAIRS for t, d, s, r in product(ts, PRECISIONS, SCHEDULES, range(2))}
+    required = {(p, t, d, s, r) for p, ts in PAIRS for t, d, s, r in product(ts, precisions, SCHEDULES, range(repeats))}
     if set(groups) != required:
         raise ValueError("Missing intervention")
     evidence = {}
     for p, ts in PAIRS:
         for t in ts:
             arm = {}
-            for d, s in product(PRECISIONS, SCHEDULES):
-                a, b = (groups[p, t, d, s, r] for r in range(2))
+            for d, s in product(precisions, SCHEDULES):
+                a = groups[p, t, d, s, 0]
+                b = groups[p, t, d, s, repeats-1]
                 if not contrast(a, b)["equal"] or a["scores"] != b["scores"]:
                     raise ValueError("Repeat changed the token trace or scores")
                 arm[d, s] = a
             evidence[f"{p}/{t}"] = dict(
                 grades={f"{d}/{s}": row["status"] for (d, s), row in arm.items()},
-                schedule={d: contrast(*(arm[d, s] for s in SCHEDULES)) for d in PRECISIONS},
-                precision={s: contrast(*(arm[d, s] for d in PRECISIONS)) for s in SCHEDULES})
+                schedule={d: {a+"/"+b: contrast(arm[d, a], arm[d, b]) for a, b in CONTRASTS}
+                          for d in precisions},
+                precision={} if cpu else {s: contrast(*(arm[d, s] for d in PRECISIONS)) for s in SCHEDULES})
     return evidence
 
 
@@ -106,8 +114,13 @@ def run(args):
     torch.manual_seed(42)
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
-    gpu = next(k for k, v in GPUS.items() if v == torch.cuda.get_device_name(0))
-    info = device_info(gpu)
+    if args.cpu:
+        info = dict(cpu=torch.backends.cpu.get_cpu_capability(), torch=str(torch.__version__),
+                    threads=torch.get_num_threads(), slurm=os.environ["SLURM_JOB_ID"],
+                    release=os.environ["REUSE_COMMIT"])
+    else:
+        gpu = next(k for k, v in GPUS.items() if v == torch.cuda.get_device_name(0))
+        info = device_info(gpu)
     data = study(args)
     if digest(data) != FROZEN:
         raise ValueError("The original study changed")
@@ -120,11 +133,13 @@ def run(args):
     args.out.mkdir(parents=True, exist_ok=False)
     path = args.out/"evidence.jsonl"
     write_json(args.out/"environment.json", dict(identity=info, study=FROZEN, pairs=PAIRS))
-    print("GPU", info["gpu"], info["slurm"], flush=True)
-    net = target_model(target, disable_mmap=True)
-    rows, decisions = [], {}
+    print("DEVICE", info.get("gpu", "cpu"), info["slurm"], flush=True)
+    net = target_model(target, device="cpu" if args.cpu else "cuda", disable_mmap=True)
+    rows, decisions, boundary = [], {}, {}
+    precisions = ("bf16",) if args.cpu else PRECISIONS
+    orders = (jobs,) if args.cpu else (jobs, list(reversed(jobs)))
     with path.open("x") as log:
-        for d in PRECISIONS:
+        for d in precisions:
             if d == "upcast":
                 torch.cuda.empty_cache()
                 net.float()
@@ -134,11 +149,16 @@ def run(args):
             decisions[d] = {str(i): transformers_prefix(net, data["inputs"][c["index"]], c["history"])
                             for i, c, _ in cases(data["cases"])}
             write_json(args.out/f"decisions-{d}.json", decisions[d])
-            for r, order in enumerate((jobs, list(reversed(jobs)))):
+            for r, order in enumerate(orders):
+                states = {}
                 for i, c, t, s in order:
                     j = c["index"]
                     supplied = c["history"]+[t]
-                    out, scores = generate(net, data["inputs"][j], supplied, data, s == "together")
+                    out, scores = generate(net, data["inputs"][j], supplied, data, s, states)
+                    if len(states) == len(SCHEDULES):
+                        name = f"{i}/{t}/{d}/{r}"
+                        boundary[name] = inspect(states, len(data["inputs"][j])+len(supplied))
+                        states.clear()
                     status = grade(tok, out, data["eos"], items[j].gold)
                     row = dict(case=i, forced=t, prefix=len(supplied)-1, start=len(supplied),
                                schedule=s, precision=d, repeat=r, status=status,
@@ -146,14 +166,19 @@ def run(args):
                     append(log, row)
                     rows.append(row)
                     print("RESULT", i, t, s, d, r, len(out), status, flush=True)
-    evidence = analyze(rows)
+                if states:
+                    raise ValueError("Unpaired cache schedule")
+    evidence = analyze(rows, cpu=args.cpu)
+    if len(boundary)*len(SCHEDULES) != len(rows):
+        raise ValueError("Missing boundary diagnostics")
     write_json(args.out/"complete.json", dict(identity=info, sha256=sha_file(path), contrasts=evidence, decisions=decisions,
-               count=len(rows), peak=torch.cuda.max_memory_allocated()))
+               cache=boundary, count=len(rows), peak=None if args.cpu else torch.cuda.max_memory_allocated()))
     print("COMPLETE", len(rows), flush=True)
 
 
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument("--cpu", action="store_true")
     for name in ("root", "reference", "study", "out"):
         p.add_argument("--"+name, required=True, type=Path)
     run(p.parse_args())

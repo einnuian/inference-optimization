@@ -38,8 +38,8 @@ class GpuFork(unittest.TestCase):
             return SimpleNamespace(tokens=tokens, get_seq_length=lambda: len(tokens))
 
         with patch.dict(sys.modules, transformers=SimpleNamespace(DynamicCache=new_cache)):
-            for fresh in (True, False):
-                out, scores = generate(Model(), [1, 2], [3, 7], {"eos": [10], "cap": 6}, fresh)
+            for schedule in SCHEDULES:
+                out, scores = generate(Model(), [1, 2], [3, 7], {"eos": [10], "cap": 6}, schedule)
                 self.assertEqual(out, [3, 7, 8, 9, 10])
                 self.assertEqual([s["chosen"] for s in scores], out[2:])
 
@@ -56,12 +56,15 @@ class GpuFork(unittest.TestCase):
         data = analyze(rows)
         self.assertEqual(len(data), 4)
         a = data["13/369"]
-        self.assertEqual(a["schedule"]["bf16"]["position"], 16)
-        self.assertTrue(a["schedule"]["bf16"]["changed_grade"])
-        self.assertTrue(a["schedule"]["upcast"]["equal"])
+        self.assertEqual(a["schedule"]["bf16"]["incremental/together"]["position"], 16)
+        self.assertTrue(a["schedule"]["bf16"]["incremental/split"]["changed_grade"])
+        self.assertTrue(a["schedule"]["upcast"]["incremental/split"]["equal"])
         self.assertTrue(a["precision"]["together"]["equal"])
         self.assertEqual(a["precision"]["incremental"]["right"]["chosen"], 3)
-        self.assertEqual(data["70/702"]["schedule"]["bf16"]["position"], 73)
+        self.assertEqual(data["70/702"]["schedule"]["bf16"]["incremental/together"]["position"], 73)
+        cpu = analyze([x for x in rows if x["precision"] == "bf16" and not x["repeat"]], cpu=True)
+        self.assertEqual(cpu["13/369"]["schedule"]["bf16"], a["schedule"]["bf16"])
+        self.assertFalse(cpu["13/369"]["precision"])
 
     def test_integrity_checks(self):
         rows = synthetic()
