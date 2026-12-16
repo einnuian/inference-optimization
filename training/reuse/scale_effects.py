@@ -47,7 +47,7 @@ def inspect(meta, answer, row, tables):
     return out, dict(**meta, departures=len(row["teacher"]["departures"]), **delta)
 
 
-def collect(args):
+def collect(args, *, on_checked=None):
     samples = requests(args, snapshot(args.root))
     sig = dict(trial=TRIAL, plan=digest(samples), mixed=[TRACE_SHA, PASS_SHA], release=RELEASE,
                threads=16, weights=catalog()["models"]["dspine"]["revision"])
@@ -67,6 +67,8 @@ def collect(args):
                 raise ValueError("Wrong or duplicated prompt")
             t = load_payload(d/f"{cohort}-{i:02}.pt", row["sha256"], digest(p), digest(y))
             values, checks = inspect(meta, y, row, t)
+            if on_checked is not None:
+                on_checked(meta, y, t, values)
             results.extend(values)
             audit.append(checks)
     return results, audit, receipts
