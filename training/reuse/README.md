@@ -1566,16 +1566,97 @@ done
 
 5. Under `$P/runs/<model>/<stage>`, read `progress.jsonl` for the time per completed update and projected active hours for that stage. Queue delays and interruptions extend elapsed time. The trainer saves `latest.pt` after the first update, at epoch boundaries and about every 30 minutes. A scheduled time warning triggers a checkpoint and a requeue request when the allocation has completed an update. An error stops the run. After a failure, check the log and job state before resuming the same revision and inputs. The final `complete.json` records the checksum of `trained.pt`. Inference speed and answer quality require separate measurements.
 
+## Verify speed, cost and answer quality on matched requests
+
+The controlled runs use one frozen Qwen3-8B target and one physical GPU for every comparison within a panel. The math panel contains 24 development questions from positions 8 through 31 of the screened GSM8K panel. The mixed panel contains three prompts from each of ten sources. Both panels allow 2,048 output tokens. Each method runs twice with reversed order after warmup. Record the GPU model and UUID in each run. Keep measurements from different GPUs separate.
+
+1. Follow [Run and verify](#run-and-verify) with a private directory in place of `$study` for staging source and logs. Include `training tests tools` in the archive. Set `private` to the absolute parent of `source`, `runs` and `logs`. Keep the teacher, peers and environments under the original training root. Set `panel` to the folder from job 14372867 and `match` to the directory with the two fixed Compact checkpoints. Set `HPML_REFERENCE` to the original A6000 run from job 14404329. Keep generated tokens, hidden states and job logs private.
+
+```bash
+umask 077
+export HPML_VERIFIED_ROOT="$private"
+export HPML_REFERENCE
+mkdir -p "$private"/{logs,runs,build}
+cd "$private/source/$REUSE_COMMIT"
+sha256sum --check --quiet release.sha256
+log="$private/logs/%x-%j.log"
+```
+
+2. For native SGLang on H100, build the Hopper wheel on a CPU node. Check the embedded SM90 image and plugin registration before launching any native comparison. For a development GPU, use the matching SM86 or SM89 build from the earlier setup. The directory name alone cannot establish device compatibility.
+
+```bash
+build=$(sbatch --parsable --output="$log" --job-name=hpml-sgl-hopper \
+    training/reuse/build_native.sbatch --hopper "$private/build")
+hopper="$private/build/wheel-$build"
+sbatch --parsable --dependency="afterok:$build" --kill-on-invalid-dep=yes --output="$log" \
+    training/reuse/check_plugin.sbatch "$hopper" --hopper
+```
+
+3. For each hardware cohort, set `kernel` to the checked wheel directory and select the corresponding resource request below. Submit the three independent jobs from the release directory. Each run writes to a separate job directory. Use the actual start and finish times from Slurm for the allocation record.
+
+```bash
+case "$cohort" in
+  development) card=(--gres=gpu:1 --constraint='A6000|l40|l40s') ;;
+  h100) card=(--gres=gpu:h100:1 --constraint=h100) ;;
+  *) exit 2 ;;
+esac
+sbatch --parsable "${card[@]}" --output="$log" --job-name=hpml-q-drift \
+    training/reuse/native.sbatch --quality dspine-depth 24 "$panel" "$kernel"
+sbatch --parsable "${card[@]}" --output="$log" --job-name=hpml-p1-matched \
+    training/reuse/verified.sbatch p1 "$panel" "$private" "$match" both
+sbatch --parsable "${card[@]}" --output="$log" --job-name=hpml-p2-depth --time=03:30:00 \
+    training/reuse/verified.sbatch p2 "$panel" "$private" "$kernel" both
+```
+
+4. After the [dense retrieval runs](#train-the-dense-retrieval-pair-for-a-full-pass) pass the exposure checks, set `dense` to the parent of the training revision directory. Submit the six-model comparison on each GPU type using the same checkpoints. Keep any independent training replications in a separate root.
+
+```bash
+sbatch --parsable "${card[@]}" --output="$log" --job-name=hpml-p3-six \
+    training/reuse/verified.sbatch p3 "$panel" "$private" "$dense" both
+```
+
+### Interpret the comparisons
+
+- **Q** reconstructs 28 distinct divergence points, 28 preceding agreements and five controls from identical answers. The test checks the serial and tree logits, cached keys and values, sibling visibility and independent linear paths. For question 4187, forced continuations isolate the effect of each disputed token under fresh prefill. An FP32 replay of the BF16 weights measures sensitivity to arithmetic. A fresh prefix can have a different numerical history from the original generation. Check the native reproduction and logging flags before interpreting the scores.
+- **P1** compares the locally trained DSpark and DFlash models with fixed Compact checkpoints at 2,304 and 4,608 updates. A seven-token chain separates proposal quality from tree search. The second Compact checkpoint matches the reference runs in reply exposure. The optimizers and batch sizes differ. The additional tree and history treatments measure how much each change contributes to the same model.
+- **P2** uses released DSpine weights. It varies depth, verification width and selection. The chain, four-parent search and global search share transition scores for each depth. A separate optimized chain measures attainable speed. The two cuts of the 31-position prediction keep proposal width fixed. The four-parent control tests a selection rule from TreeSpark. Reproducing its model also requires its training method.
+- **P3** crosses 64 or 512 starts per reply with the base model, retrieval of earlier states and a parameter-matched transformation of the current query. Compare each retrieval arm against both controls with the same chain or tree. The interaction measures how the retrieval effect changes with training density.
+
+Read `score.json` before using `totals.csv` and `comparisons.csv`. A failed controlled check requires investigation. The scorer reserves exact speedup for matching outputs across both methods and their own reference systems. It pairs repetitions by prompt and draws 10,000 bootstrap samples within length quartile or mixed source. The intervals describe variation across these prompts. The scored cost divides the full elapsed GPU time, including failed answers, by the number of correct answers. The mixed panel measures speed and stopping behavior. Its answer quality requires separate evaluation.
+
+### Test the value of one additional match
+
+1. On a CPU node with the pinned environment, pass the four fixed score directories in order. The first two contain DSpine trajectories. The last two contain DSpark trajectories. Check their input hashes before interpreting the table.
+
+```bash
+python -B -m training.reuse.leaf_value "$dspine10" "$dspine20" "$dspark10" "$dspark20" \
+    > "$private/edits.csv"
+```
+
+2. For each prompt, compare the original call count with two policies that can see the answer. One always takes the longest attainable step. The other minimizes calls to the end by solving the suffix recurrence at every prefix. Both allow one leaf substitution per step in a 31-node tree. The columns beginning with `add_` and `drop_` change a single decision on the original path and then resume the baseline. These effects can overlap. Use the suffix recurrence to estimate the effect of changing every decision. The replay counts target calls through the 128-token limit. Timing a deployable policy requires a separate experiment.
+
+3. To fit a predictor on separate Qwen trajectories, freeze the 512 training prompts and 128 validation prompts before generation. Run the eight CPU shards from one revision. Each shard contains 64 training examples and 16 validation examples. The capture preserves committed states and the final hidden vector used to score the next token. Reserve future tokens for supervision and evaluation.
+
+```bash
+states="$private/greedy/$REUSE_COMMIT"
+mkdir -p "$private/greedy"
+split=$(sbatch --parsable --output="$log" --job-name=hpml-p5-split \
+    training/reuse/greedy_states.sbatch "$states")
+sbatch --parsable --array=0-7%4 --dependency="afterok:$split" --kill-on-invalid-dep=yes \
+    --output="$private/logs/%x-%A-%a.log" --job-name=hpml-p5-cpu \
+    training/reuse/greedy_states.sbatch "$states"
+```
+
 ## Train the dense retrieval pair for a full pass
 
 For a matched test of retrieval, vary the number of training starts and the information available to the drafter. The dense run samples up to 512 starts per reply. Both models use the same trainable parameters. The `same-row` variant reads earlier Qwen states and the `adapter` variant applies the extra parameters to the current query. Compare both with the plain 512-start model and the three corresponding 64-start runs.
 
-1. From a pinned release, set `features` to the validation folder from job 14371435. Verify the training inputs and choose a private output directory with room for checkpoints.
-2. Submit the two variants independently. Record each allocation's physical device from its run receipt. A scheduled warning saves progress before the job requests another allocation.
+1. For the registered comparison, stage training revision `00e370071a67a9b607a9a2fdb9e9bc922e4e5c37` with the [release instructions](#run-and-verify). Set `features` to the validation folder from job 14371435. Verify the training inputs and set `study` to the training root's `research-reuse-dec12` directory. Use a separate training root for an independent replication so that the runs have distinct checkpoints.
+2. Submit the two variants independently. Set `card` to the corresponding [resource request](#verify-speed-cost-and-answer-quality-on-matched-requests) for this run. Record each allocation's physical device from its run receipt. A scheduled warning saves progress before the job requests another allocation.
 
 ```bash
 for rule in same-row adapter; do
-    sbatch --parsable --requeue --open-mode=append --constraint='A6000|l40|l40s|h100' \
+    sbatch --parsable --requeue --open-mode=append --partition=short --qos=free "${card[@]}" \
         --output="$study/logs/%x-%j.log" --job-name="hpml-dense-$rule" \
         training/reuse/overlap.sbatch --dense-continuation "$rule" "$features"
 done
