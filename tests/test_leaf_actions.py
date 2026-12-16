@@ -5,6 +5,8 @@ import torch
 
 from training.reuse.leaf_actions import ADMIT, DROP, FEATURES, effects, offers, single_edit
 from training.reuse.leaf_value import paths
+from training.reuse.discount import rankings
+from training.reuse.best import reference
 
 
 def advance(tree, truth, room):
@@ -17,6 +19,21 @@ def advance(tree, truth, room):
 
 
 class LeafActions(unittest.TestCase):
+    def test_each_ranking_builds_its_own_candidates(self):
+        x = 3*torch.randn(20, 15, 16, 16, generator=torch.Generator().manual_seed(82))
+        default = offers(x)
+        for rule, logp in rankings(x).items():
+            sample = offers(x, rule=rule)
+            expected = reference(logp, 31)
+            self.assertTrue(torch.equal(sample.tree.lane, expected.lane))
+            self.assertTrue(torch.equal(sample.tree.parent, expected.parent))
+            if rule != "original":
+                self.assertFalse(torch.equal(sample.tree.parent, default.tree.parent))
+            # Check the entropy at the root against normalized probabilities.
+            root = sample.x[:, DROP, FEATURES.index("root_entropy")]
+            p = logp[:, 0, 0].log_softmax(-1)
+            torch.testing.assert_close(root, -(p.exp()*p).sum(-1))
+
     def test_all_exposed_replacements_agree_with_direct_tree_edit(self):
         torch.manual_seed(405)
         n, d = 24, 7

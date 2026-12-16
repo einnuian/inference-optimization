@@ -34,8 +34,8 @@ class Example:
         return self.candidates.valid & (self.candidates.depth < available[:, None])
 
 
-def example(key, table, cap=128):
-    proposed = offers(table["scores"])
+def example(key, table, cap=128, *, rule="original"):
+    proposed = offers(table["scores"], rule=rule)
     return Example(key, proposed, effects(proposed, table["target"]), cap)
 
 
@@ -216,22 +216,34 @@ def main():
     from collections import defaultdict
     from pathlib import Path
     from .adaptive import inputs
+    from .discount import RULES
     from .paired import export
+    from .ranking_bounds import count
 
     p = argparse.ArgumentParser()
     p.add_argument("folders", nargs=4, type=Path)
+    p.add_argument("--all-rankings", action="store_true")
     args = p.parse_args()
+    rules = RULES if args.all_rankings else ("original",)
     versions = defaultdict(dict)
     for model, depth, index, table in inputs(args.folders):
-        cohort = versions[model, depth]
-        if index in cohort:
-            raise ValueError("Repeated development prompt")
-        cohort[index] = example(str(index), table)
-    if len(versions) != 4:
+        baseline = count(table) if args.all_rankings else {}
+        for rule in rules:
+            cohort = versions[model, depth, rule]
+            if index in cohort:
+                raise ValueError("Repeated development prompt")
+            ex = example(str(index), table, rule=rule)
+            if baseline and ex.labels.tails[0] != baseline[rule]:
+                raise ValueError("The edit policy started from a different tree")
+            cohort[index] = ex
+    if len(versions) != 4*len(rules):
         raise ValueError("Incomplete development grids")
     rows = []
-    for (model, depth), examples in sorted(versions.items()):
-        rows.extend(dict(model=model, depth=depth, **r) for r in crossfit(examples))
+    for (model, depth, rule), examples in sorted(versions.items()):
+        meta = dict(model=model, depth=depth)
+        if args.all_rankings:
+            meta["ranking"] = rule
+        rows.extend(dict(**meta, **r) for r in crossfit(examples))
     print(export(rows), end="")
 
 

@@ -12,6 +12,7 @@ import math
 import torch
 
 from .best import reference
+from .discount import rankings
 from .fork import progress_on_reference
 from .leaf_value import Move, suffix
 
@@ -42,12 +43,12 @@ class Offers:
                 (self.removed[:, :, None] != self.parent[:, None, DROP:]))
 
 
-def offers(scores):
+def offers(scores, *, rule="original"):
     """Select alternatives using only the scores available before verification."""
     if scores.device.type != "cpu" or scores.ndim != 4:
         raise ValueError("Expected one CPU trajectory")
     n, depth, k, _ = scores.shape
-    logp = scores.float().log_softmax(-1)
+    logp = rankings(scores)[rule]
     tree = reference(logp, 31)
     b = torch.arange(n)
     r = b[:, None]
@@ -56,7 +57,10 @@ def offers(scores):
     level = torch.cat([pad, tree.depth], 1)
     parents = torch.cat([pad, tree.parent], 1)
     edge = logp[r, level.clamp_max(depth-1), lane]
-    entropy = -(edge.exp()*edge).sum(-1)
+    # The fixed and confidence rules discount a whole row. Compute entropy
+    # conditional on that row, while ranking paths with the discount intact.
+    conditional = edge if rule in ("original", "half") else edge.log_softmax(-1)
+    entropy = -(conditional.exp()*conditional).sum(-1)
     top = edge.topk(2, -1).values
     gap = top[..., 0]-top[..., 1]
     chosen = torch.zeros_like(edge, dtype=torch.bool)
