@@ -58,6 +58,19 @@ def probe(models, target, panel):
                        changed=int((fresh != ids).sum()), **status)
 
 
+def parity(rows):
+    """Qualify exact deployed predictions independently of the training score."""
+    if not rows:
+        raise ValueError("Missing predictions")
+    for r in rows:
+        width = ARMS[r["arm"]][1]
+        if type(r["changed"]) is not int or not 0 <= r["changed"] <= width:
+            raise ValueError("Invalid token difference count")
+    mismatches = sum(r["chain_hits"] != r["direct_hits"] for r in rows)
+    altered = sum(r["changed"] > 0 for r in rows)
+    return dict(exact=not (mismatches or altered), changed_windows=altered, different_hits=mismatches)
+
+
 def reconcile(rows, receipt, size=128):
     expected = [(i, arm) for i in range(size) for arm in ARMS]
     if [(r["window"], r["arm"]) for r in rows] != expected:
@@ -76,7 +89,7 @@ def reconcile(rows, receipt, size=128):
         ref = receipt["initial"]["seven"] if arm == "parent" else receipt["final"][key]
         if (ref["windows"], ref["possible"], ref["matched"]) != (size, totals["possible"], totals["direct_hits"]):
             raise ValueError("Training validation and reloaded model disagree")
-        report[arm] = dict(totals)
+        report[arm] = dict(**totals, **parity(chosen))
     return report
 
 
@@ -98,9 +111,13 @@ def main():
     args.out.mkdir(exist_ok=False, parents=True)
     path = args.out/"windows.csv"
     path.write_text(export(rows))
+    exact = all(t["exact"] for t in totals.values())
     write_json(args.out/"complete.json", dict(release=os.environ["REUSE_COMMIT"],
-               job=os.environ["SLURM_JOB_ID"], pair=evidence, totals=totals, sha256=sha_file(path)))
+               job=os.environ["SLURM_JOB_ID"], pair=evidence, totals=totals, sha256=sha_file(path),
+               chain_parity=exact))
     print("CHECKED", totals)
+    if not exact:
+        raise ValueError("The deployed chain and the direct model differ. Review windows.csv.")
 
 
 if __name__ == "__main__":
