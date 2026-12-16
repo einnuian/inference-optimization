@@ -1665,6 +1665,42 @@ done
 3. Check the final receipt against 2,304 updates, 7,639,710 starts, 53,198,004 supervised positions and 28,875,903 input tokens. Use `fixed-2304.pt` for both models. The validation-selected weights answer a separate question.
 4. Use one device for all six inference comparisons. Measure retrieval against its parameter control at 512 starts and report how the difference changes at 64 starts. Keep changes in training hardware separate from the inference results.
 
+## Expand Compact from seven to fifteen positions
+
+The seven learned position vectors share information through attention. Adding eight vectors changes that computation even before training starts. The nested mask lets the first seven queries attend to the same history and the same seven queries as before. Positions eight through fifteen can use all fifteen queries. Each mixer applies this rule. The later queries see the committed text and learned vectors. The answer labels enter only during scoring.
+
+### Test the first seven predictions
+
+1. Use the release procedure in [Run and verify](#run-and-verify) to stage revision `5ecbe5a8635c3bd53b53a03cb6f8e2823a205a43`. Set `match` to the completed Compact exposure comparison and `features` to the frozen validation features from job 14371435. Use a private directory for the results.
+
+```bash
+sbatch --output="$log" training/reuse/horizon_probe.sbatch "$match" "$features" "$private/horizon-check"
+```
+
+2. Compare the original seven positions with two 15-position copies. The two copies have identical parameters. One uses unrestricted attention and the other applies the nested mask. Multiply the new position vectors by $-7$ in a third copy to test whether the first seven predictions can depend on those vectors.
+3. From a checkout containing the export utility, reproduce the [paired comparison](../../measurements/results/qwen3-draft-reuse/compact-horizon-14455830.csv). Set `run` to the output directory for job 14455830. The utility verifies the source hashes. The CSV includes every window and omits token IDs and prompt text.
+
+```bash
+python -B -m training.reuse.horizon_export "$run" > "$private/horizon.csv"
+cmp "$private/horizon.csv" measurements/results/qwen3-draft-reuse/compact-horizon-14455830.csv
+python -B -m training.reuse.horizon_export "$private/horizon.csv"
+```
+
+### What the initial comparison establishes
+
+The CPU study uses BF16 and 128 shared validation windows per checkpoint. Each window begins at a fixed location in a reply. A match counts only if every previous token from the same proposal also matches Qwen. Three windows end before the seventh token.
+
+| Checkpoint | Consecutive matches, total | All seven correct out of 125 | Predictions changed by unrestricted expansion | Windows with a change in consecutive matches |
+| --- | ---: | ---: | ---: | ---: |
+| Compact after two passes | 189 | 2 | 42 | 0 |
+| Compact with up to 512 starts per reply | 199 | 1 | 41 | 2 |
+| Retrieval with 64 starts per reply | 178 | 2 | 41 | 2 |
+| Adapter with 64 starts per reply | 150 | 2 | 18 | 0 |
+
+The nested model preserved all 3,584 original token predictions. It also preserved their output vectors, including after perturbation. Unrestricted expansion changed 142 predictions across 48 of the 512 model and window combinations. Only four combinations changed the length of the accepted prefix. Changes after the first mismatch have no effect on a chain during that round.
+
+The probe isolates the mask before training. Later losses can still update shared parameters. Few sampled windows reach the eighth position. Measuring the value of the extra positions requires tracing the starts that a running drafter actually visits. Timing also needs to include the cost of projecting and checking the extra positions.
+
 ## Compare Compact with the first DSpark and DFlash runs on H100
 
 This experiment trains the two-layer Compact model from scratch with the early-token objective. The [earlier RTX A6000 comparison](../../measurements/results/qwen3-draft-reuse/a6000-14372475.csv) tested branching with the same weights as the original chain. The new experiment keeps that architecture and objective while matching the two passes of data used for our local DSpark and DFlash exports.
