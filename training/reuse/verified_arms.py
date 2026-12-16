@@ -124,6 +124,11 @@ def spine_graphs(weights, target, *, capture=True):
     return drafts
 
 
+def check_ranked_ids(ids, expected, candidates):
+    """The independent traversal returns CPU indices, including for CUDA inputs."""
+    require_equal(ids.cpu(), expected.tokens(candidates.cpu()), "ranked proposal IDs")
+
+
 def grid_checks(drafts, target, warm):
     checks = []
     for j, (_, prompt) in enumerate(warm):
@@ -156,7 +161,7 @@ def grid_checks(drafts, target, warm):
                 require_equal(scores, grids[width][1], "transition scores at a common prefix")
                 actual = draft.refiner.tree
                 expected = audit(actual, scores[:, :depth].float().log_softmax(-1), four=policy in FRONTIER)
-                require_equal(block.ids, expected.tokens(candidates), "ranked proposal IDs")
+                check_ranked_ids(block.ids, expected, candidates)
                 history.explicit(block.ids, actual)
             checks.append([j, policy, width, depth])
         if set(grids) != set(HORIZONS):
