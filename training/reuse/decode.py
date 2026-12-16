@@ -159,8 +159,12 @@ def generate(target, prefix, draft, cap, eos, *, audit=False, shape_control=0):
         raise ValueError("Invalid decode configuration")
     start = prefix.size(1)
     end = start + cap
-    positions = torch.arange(end + 16, device=prefix.device).unsqueeze(0)
-    tokens = prefix.new_empty((1, end + 16))
+    pad = getattr(draft, "verify_rows", 0)
+    if pad not in (0, 32):
+        raise ValueError("Use the native chain width or a 32-row causal control")
+    reserve = max(16, pad, getattr(draft, "width", 0))
+    positions = torch.arange(end + reserve, device=prefix.device).unsqueeze(0)
+    tokens = prefix.new_empty((1, end + reserve))
     tokens[:, :start] = prefix
     cache = getattr(target, "make_cache", DynamicCache)()
     prefill = target(input_ids=prefix, position_ids=positions[:, :start],
@@ -185,13 +189,21 @@ def generate(target, prefix, draft, cap, eos, *, audit=False, shape_control=0):
         else:
             block, reused = draft.propose(tokens, start)
             k = block.ids.size(1)
-            if not 0 <= k <= 15 or (k == 0 and not getattr(draft, "allow_empty", False)):
+            if (not (0 <= k <= 15 or (k in (23, 31) and reserve >= k+1))
+                    or (k == 0 and not getattr(draft, "allow_empty", False))):
                 raise ValueError("Unexpected proposal width")
             stop = start + k + 1
             tokens[:, start+1:stop] = block.ids
+            if pad:
+                # Causality hides the unused suffix from every real query. Exclude
+                # those rows from decisions, accepted states and the next prefix.
+                tokens[:, stop:start+pad].zero_()
+                stop = start + pad
         out = target(input_ids=tokens[:, start:stop], position_ids=positions[:, start:stop],
                      past_key_values=cache, use_cache=True, output_hidden_states=draft is not None)
         best = out.logits.argmax(dim=-1)
+        if pad:
+            best = best[:, :k+1]
         if draft is None:
             tokens[:, start+1] = best[:, 0]
             tok = int(best[0, 0])

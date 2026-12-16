@@ -324,7 +324,7 @@ def pairs(metrics, weights, scored):
                        time_ratio=latency, throughput_ratio=rate, saved_per_token_pct=100*(1-1/rate),
                        exact_low="", exact_high="", saved_per_token_low="", saved_per_token_high="")
             if len(weights):
-                t, u, k, l = (weights @ np.column_stack([x, y, emitted, baseline])).T
+                t, u, k, l = np.einsum("qi,im->mq", weights, np.column_stack([x, y, emitted, baseline]))
                 if exact:
                     row["exact_low"], row["exact_high"] = np.quantile(u/t, [.025, .975])
                 bounds = np.quantile(100*(1-t*l/(u*k)), [.025, .975])

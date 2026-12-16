@@ -133,7 +133,8 @@ class TestInitialization(unittest.TestCase):
         for rule in ("same-row", "adapter"):
             args = dict(init_seed=None, continuation=rule, anchors=512)
             validate_recipe(options(**args))
-            for change in (dict(gpu="L40", limit=2304), dict(continuation="aligned"),
+            validate_recipe(options(**args, gpu="L40", limit=2304))
+            for change in (dict(gpu="L40", limit=256), dict(continuation="aligned"),
                            dict(anchors=128), dict(gate="context"), dict(sampler="spread")):
                 with self.assertRaises(ValueError):
                     validate_recipe(options(**(args | change)))
