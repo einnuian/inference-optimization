@@ -37,6 +37,19 @@ def reconstruct(row, count, mode, widths, cap, eos, *, audit=False, limit=None):
                     or (j+1<len(seq) or not end) and advance!=hits+1):
                 raise ValueError("Invalid tree match count")
             token_count += advance
+            if audit:
+                guesses, top, parents = event[4:]
+                if (len(guesses)!=k or len(parents)!=k or len(top)!=k+1
+                        or any(type(t) is not int or not 0<=t<151936 for t in guesses+top)
+                        or any(type(p) is not int or not 0<=p<=z for z,p in enumerate(parents))
+                        or len(set(zip(guesses,parents)))!=k
+                        or mode!="tree" and parents!=list(range(k))):
+                    raise ValueError("Invalid labels or graph topology")
+                depth = [0]
+                for p in parents:
+                    depth.append(depth[p]+1)
+                if max(depth)>31:
+                    raise ValueError("Unexpected proposal depth")
         if token_count!=len(answer):
             raise ValueError("Wrong number of generated tokens")
         if audit:
