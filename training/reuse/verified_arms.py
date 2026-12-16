@@ -12,6 +12,7 @@ from .best import audit
 from .diagnostic import read_compact
 from .graphdraft import FRONTIER, GRID_CHAIN, HORIZONS, LINEAR, prepare
 from .pilot import load_model
+from . import rank31
 from .retrieval_benchmark import FULL, checkpoint
 from .verify_latency import require_equal
 
@@ -40,6 +41,9 @@ MATCH = {**dict.fromkeys(LOCAL, ("graph-7",)), "matched-2304": ("graph-7",),
 FACTORIAL = {f"{variant}-{n}": ("graph-7", TREE)
              for n in (64, 512) for variant in ("plain", "read", "adapter")}
 COHORTS = {"p1": MATCH, "p2": {"dspine": DSPINE}, "p3": FACTORIAL}
+
+
+COHORTS["rank31"] = {"dspine": rank31.POLICIES}
 
 
 def names(design):
@@ -129,17 +133,18 @@ def check_ranked_ids(ids, expected, candidates):
     require_equal(ids.cpu(), expected.tokens(candidates.cpu()), "ranked proposal IDs")
 
 
-def grid_checks(drafts, target, warm):
+def grid_checks(drafts, target, warm, *, ranking=False):
     checks = []
+    policies = rank31.STUDY if ranking else (GRID_CHAIN | SEARCH)
     for j, (_, prompt) in enumerate(warm):
         n = prompt.size(1)
         pos = target.all_pos[None]
         out = target(prompt, pos[:, :n], target.make_cache(), True, True, logits_to_keep=1)
         tokens = torch.cat([prompt, out.logits[:, -1].argmax(-1, keepdim=True)], 1)
         grids = {}
-        for policy, depth in (GRID_CHAIN | SEARCH).items():
+        for policy, depth in policies.items():
             draft = drafts[policy]
-            width = 31 if policy in CUT else depth
+            width = 31 if ranking or policy in CUT else depth
             draft.begin(tokens, out, pos, n)
             block, _ = draft.propose(tokens, n)
             candidates, scores = draft.refiner.last_grid
@@ -160,10 +165,12 @@ def grid_checks(drafts, target, warm):
                 require_equal(candidates, grids[width][0], "shortlist at a common prefix")
                 require_equal(scores, grids[width][1], "transition scores at a common prefix")
                 actual = draft.refiner.tree
-                expected = audit(actual, scores[:, :depth].float().log_softmax(-1), four=policy in FRONTIER)
+                logp = (rank31.reference_scores(policy, scores) if ranking else
+                        scores[:, :depth].float().log_softmax(-1))
+                expected = audit(actual, logp, four=policy in FRONTIER)
                 check_ranked_ids(block.ids, expected, candidates)
                 history.explicit(block.ids, actual)
             checks.append([j, policy, width, depth])
-        if set(grids) != set(HORIZONS):
+        if set(grids) != ({31} if ranking else set(HORIZONS)):
             raise ValueError("Missing chain control")
     return checks

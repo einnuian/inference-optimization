@@ -6,6 +6,7 @@ import re
 
 from ..candidate_retention import sha_file, write_json
 from . import history_benchmark as history
+from . import rank31
 from .artifacts import digest, read
 from .graphdraft import GRID_CHAIN
 from .math_panel import grade, verified
@@ -34,7 +35,11 @@ def controlled_checks(data, info, checks):
     for results in checks["warm"].values():
         if set(results) != set(data["arms"]) or len({x["ids"] for x in results.values()}) != 1:
             raise ValueError("Changed warmup output")
-    if data["design"] == "p2":
+    if data["design"] == "rank31":
+        expected = [[j, p, 31, d] for j in (0, 1) for p, d in rank31.STUDY.items()]
+        if checks["grids"] != expected:
+            raise ValueError("Incomplete common-grid ranking check")
+    elif data["design"] == "p2":
         expected = [[j, p, 31 if p in CUT else d, d] for j in (0, 1)
                     for p, d in (GRID_CHAIN | SEARCH).items()]
         if checks["grids"] != expected:
@@ -57,6 +62,8 @@ def validate_row(row, data, rep, i, j, name):
         policy = PADDED.get(policy, policy)
         if name == SERIAL:
             depth = 0
+        elif data["design"] == "rank31":
+            depth = (rank31.STUDY | {"graph-15": 15, "graph-31": 31})[policy]
         elif data["design"] == "p2":
             depth = SEARCH[policy] if policy in SEARCH else int(policy.split("-")[-1])
         else:

@@ -96,6 +96,7 @@ out="$study/native-runs/$REUSE_COMMIT/$gpu-$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-
 if [[ $program == verified_panel || $program == quality_panel ]]; then
     case "$design:$profile:${#mode[@]}" in
         p1:depth:0|p2:dspine-depth:1|p3:depth:0) ;;
+        rank31:depth:0) test "$count" = 24 ;;
         quality:dspine-depth:0) test "$count" = 24 ;;
         *) exit 2 ;;
     esac
@@ -145,6 +146,7 @@ if [[ $program == verified_panel ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_verified_search test_verified_panel
     args+=(--design "$design")
     case "$design" in
+        rank31) PYTHONPATH=.:tests "$dev" -B -m unittest test_rank31 ;;
         p1) args+=(--match "${HPML_MATCH:?Select the directory with the matched training receipt}") ;;
         p3) args+=(--dense "${HPML_DENSE:?Select the directory with the two dense runs}") ;;
     esac
