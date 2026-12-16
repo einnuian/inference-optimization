@@ -1839,6 +1839,23 @@ sbatch --parsable --output="$log" --job-name=hpml-pool-h --time=01:35:00 \
 4. Report time per correct answer, number correct, tokens per second and GPU seconds per 1,000 tokens from `totals.csv`. Read the paired results in `comparisons.csv`. Keep the hardware results separate and include the proposed method's accuracy and deviations even if the timing comparison fails.
 5. Use `graphs.csv` to explain timing differences. For each of two warmup prefixes, CUDA events measure 16 blocks per method with 24 draft graph replays per block. Every method occupies each position twice. The check compares graph outputs with direct execution and independently traverses each tree on the CPU. The graph timings exclude Qwen verification, copying inputs into the graph and committing accepted tokens. The complete request measurements include this work.
 
+The original GPU runs, `14457629` and `14457630`, used the same commands with `--dependency=afterok:14457601 --kill-on-invalid-dep=yes`. Slurm releases both jobs when the CPU verification succeeds.
+
+### Test the same shortlist on complete DSpine and Compact answers
+
+1. Use the 24 frozen development answers and the original CPU tables. Stage the transfer release, then submit six CPU tasks. The original array was `14457650`. Each task verifies its input checksums and recomputes Qwen's hidden states from the recorded tokens. It checks every difference between Qwen's CPU prediction and the original A6000 output.
+
+```bash
+math="$private/math-grid/ce64e27fbcdf90ae10d39e65b8b5f479eadbee60"
+cd "$private/source/6cb35ac15474d477c75844a62fa31c0c4bbfc18a"
+sbatch --parsable --constraint=mem1024 --array=0-5%3 --output="$private/logs/%x-%A-%a.log" \
+    training/reuse/pool_math.sbatch "$HPML_REFERENCE" "$panel" "$match" "$math" "$private/pool-math"
+```
+
+2. Compare `marginal_mass` with `original` for DSpine and `recursive` for Compact. Each method has 31 candidate nodes. DSpine predicts up to 31 positions and Compact predicts up to seven. Count the calls each method makes on its own path. Compare `marginal` with `marginal_mass` to test the effect of keeping the original probability of each selected edge.
+3. At the union of starts visited by the methods, check the original candidate IDs and conditional log probabilities against the archived tables. The DSpine runner updates its cache between these starts. The new lists use the same hidden states and the same feature correction as the original model. The `base` control extracts the original 16 tokens from the wider pool. The `widened_rounding` count records changes in the resulting normalized log probabilities.
+4. Keep timing and quality conclusions separate. The replay fixes the answer and measures call counts. Generating new answers on a GPU measures the full cost and checks accuracy.
+
 ### Test whether a common prefix leads to the same answer
 
 1. Use the development panel, baseline run and private directories from the [matched comparison](#verify-speed-cost-and-answer-quality-on-matched-requests). Submit the two CPU checks once. For each GPU class, use the corresponding `card` array to run the last command.
