@@ -68,6 +68,38 @@ We checked the first four answers with both our implementation and the authors' 
 
 The local checkpoint problem persists with the authors' implementation. This finding limits the architecture claim. Matching 36,864 reply presentations leaves a large difference in training dynamics. Compact received 4,608 updates and each local reference received 72. The controlled training experiment changes update frequency within Compact while preserving the sampled starts.
 
+## How proposal depth and branching affect Qwen calls
+
+Longer proposals account for most of the reduction in verification work on 24 development questions from GSM8K. Branching saves additional calls at every depth. Qwen supplies the first token of each answer. We replay the remaining 7,557 tokens of the 7,581 recorded tokens. Each policy starts its next proposal at the position it reaches, so a change in one round can alter the rest of the answer. The [depth comparisons](depth-effects-14455883.csv) hold the DSpine transition scores fixed and restrict the positions that search can use. Each tree has room for 31 candidate tokens. A chain follows the highest scoring token at each position.
+
+| Proposal | 7 positions | 15 positions | 23 positions | 31 positions |
+| --- | ---: | ---: | ---: | ---: |
+| Greedy chain | 1,071 | 649 | 529 | 501 |
+| Tree with four parents per level | 981 | 569 | 471 | 454 |
+| Tree with global path ranking | 981 | 569 | 471 | 454 |
+
+Extending the chain from 15 to 31 positions saves 148 calls. Adding branches at depth 31 saves another 47 calls, or 9.38% of the remaining 501. Fifteen answers improve, eight tie and one takes more calls. The 95% paired bootstrap interval spans 5.50% to 12.48%. We draw whole questions within each question length quartile. The two trees make the same progress at every visited position at depth 31. A timing comparison can therefore test whether either search uses less GPU time for the same work.
+
+Individual changes save 68 calls and add 21, for a net saving of 47. At each position that the tree visits, we compare the chain’s remaining calls with one tree round followed by the chain. Summing these changes gives the exact difference in final calls. A longer accepted prefix can lead to a position where Qwen rejects the next proposal early. Assume both methods process the prompt in the same time. The tree breaks even when each round costs 10.35% more on average than a 31-position chain round.
+
+### How the GPU timing compares with the replay
+
+The [A6000 records and CPU replay](ranking-full-14456357.csv) preserve the answer for each policy. Job 14404329 computes 31 positions in both GPU conditions. Allowing search to use positions 16 through 31 lowers verification calls from 569 to 458. The total time across questions falls from 38.169 to 31.113 seconds after averaging the two orders for each question. The GPU and CPU use different numerical paths. The CPU counts 454 calls at depth 31, so we use the GPU counts to interpret its timing.
+
+Dividing the transition scores by two before normalization spreads probability across more alternatives. At depth 31 this change raises CPU calls from 454 to 481 and GPU calls from 458 to 485. GPU time rises to 32.879 seconds. The [first 128 tokens](ranking-first-14456357.csv) show the same direction. The [paired estimates](ranking-horizon-14456357.csv) give a 7.43% increase in calls on short prefixes and a 5.95% increase on complete answers. The [difference](ranking-changes-14456357.csv) has a 95% interval that includes zero. We retain the original scores for the main comparison.
+
+### Can a learned rule choose better branches?
+
+In each of four folds, we use 18 questions to choose a ranking and fit a rule that exchanges a leaf for another candidate. We evaluate on six questions in the remaining length quartile. The [policy results](ranking-edits-14455802.csv) show that the rule predicting later calls ties the selected fixed DSpine ranking at 455 calls. A rule that predicts immediate progress takes 452. Shuffling the future cost labels within each depth gives 450. Compact saves two calls out of 1,886 with the predictor of later calls. Its 95% interval spans a 0.16% increase to a 0.41% reduction. Neither result supports deploying the predictor.
+
+The [hindsight calculations](ranking-limits-14455802.csv) explain the opportunity. With the original ranking and the correct continuation available at each decision, choosing the edit that advances furthest takes 433 DSpine calls. Choosing edits to minimize all remaining calls takes 419. Those figures use future information. A useful runtime rule has to recover enough of this gap from the current prefix to cover its own time.
+
+A separate experiment chooses the ranking on 512 short training replies and evaluates on 128 development replies. The [short reply comparison](ranking-short-14455803.csv) favors a ranking that reduces a path’s score more when a transition is uncertain. The original tree takes 5,471 calls and the selected tree takes 5,433. Predicting future cost raises that count to 5,434. Predicting immediate progress takes 5,432. The difference is too small to support a GPU implementation. We reuse these development replies for diagnostics. The final independent comparison remains separate.
+
+### How much could longer Compact proposals save?
+
+The [Compact extension calculation](compact-depth-14455883.csv) preserves the first seven predictions at each position. After all seven match, we allow up to eight additional correct predictions at zero cost. The [per-question results](compact-depth-cases-14455883.csv) give 1,895 tree calls with seven positions and 1,611 with the longest possible extension. An oracle that chooses the extension length at each step takes 1,501 calls. The oracle can save 20.79% under these assumptions. On [128 short replies sampled from the training split](compact-depth-short-14456233.csv), the same calculation saves at most 3.74%. On the [128 short development replies](compact-depth-validation-14455884.csv), the oracle reduces 5,471 calls to 5,261, a 3.84% saving. Capping the same 24 math answers at 128 tokens still allows an 18.99% reduction. Answer length alone therefore fails to explain the gap. The bounds assume fixed early predictions and free additional positions. Training a longer drafter can change early predictions, and the GPU incurs the cost of computing the extra positions. We therefore evaluate the first seven positions and all 15 positions from the same trained checkpoint.
+
 ## What changed Qwen’s answer on the CPU
 
 We replayed the first disagreements among serial Qwen in our implementation, ordinary SGLang and native DSpine in SGLang. The 24 development questions yielded 28 distinct prefixes on 19 questions. We also checked the preceding positions and one midpoint for each of the five questions with identical answers. The [61 observations](qwen-cpu-positions-14455359.csv) use the same BF16 Qwen3-8B weights throughout.
