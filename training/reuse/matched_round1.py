@@ -21,16 +21,48 @@ REFERENCE_STEPS = PASSES * dspark_updates.PER_PASS
 TURNS = REFERENCE_BATCH * REFERENCE_STEPS
 STEPS = TURNS // accumulation.REFERENCE
 EPOCH_ENDS = (STEPS // 2, STEPS)
+CONTROL_ENDS = (REFERENCE_STEPS // 2, REFERENCE_STEPS)
+CONTROL_GPUS = ("A6000", "L40", "L40S", "H100", "H100-PCIe")
+COUNTS = (57_695_503, 16_211_186)
 
 
 def validate(args):
-    if (args.gpu != "H100-PCIe" or args.mode != "prefix" or args.limit != STEPS
-            or args.turns_per_update != accumulation.REFERENCE or args.anchors != 64
+    control = getattr(args, "matched_accumulation", False)
+    allowed = CONTROL_GPUS if control else ("H100-PCIe",)
+    steps, batch = ((REFERENCE_STEPS, REFERENCE_BATCH) if control else (STEPS, accumulation.REFERENCE))
+    if (args.gpu not in allowed or args.mode != "prefix" or args.limit != steps
+            or args.turns_per_update != batch or args.anchors != 64
             or args.sampler != "matched" or args.chunk != 64 or args.dspark_recipe
             or any(getattr(args, name, None) is not None for name in
                    ("features", "continuation", "gate", "init_seed", "capacity",
                     "capacity_replay", "revisit", "pause_after"))):
-        raise ValueError("Match the original two-layer prefix Compact on one H100 PCIe")
+        raise ValueError("Require the two-pass Compact recipe for the selected update size")
+
+
+def register(args, sig, audit, scale):
+    """Align validation and the learning-rate index by replies seen."""
+    validate(args)
+    batch = args.turns_per_update
+    if batch == accumulation.REFERENCE:
+        sig.update(steps=STEPS, batch=batch, matched_round1=audit)
+        return EPOCH_ENDS
+    if (batch != scale * accumulation.REFERENCE or args.limit * batch != TURNS
+            or audit["turns"] != TURNS or audit["tokens"] != COUNTS[0]
+            or audit["order_sha256"] != sig["order"] or sig["limit"] != args.limit):
+        raise ValueError("Different data order or learning-rate schedule")
+    sig.update(steps=args.limit, batch=batch, matched_round1=audit)
+    sig.update(update_by="end_turn_8", control="matched-accumulation-v1")
+    return CONTROL_ENDS
+
+
+def check_counts(progress, sig):
+    if sig["batch"] == accumulation.REFERENCE:
+        if progress["tokens"] != sig["matched_round1"]["tokens"] or progress["step"] != STEPS:
+            raise ValueError("Completed training differs from the reference token count")
+        return
+    if ((progress["tokens"], progress["rows"]) != COUNTS or progress["step"] != sig["steps"]
+            or progress["validated"] != sig["steps"] or progress["step"] * sig["batch"] != TURNS):
+        raise ValueError("Different two-pass exposures, supervised positions or validation steps")
 
 
 def compare_batches(lengths, order, records, batch=REFERENCE_BATCH):
