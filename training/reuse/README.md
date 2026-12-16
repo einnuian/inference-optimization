@@ -1944,6 +1944,27 @@ sbatch "${common[@]}" --job-name=hpml-rank31-h --partition=short --qos=free \
     --constraint=h100 --gres=gpu:h100:1 --time=01:08:00 "${run[@]}"
 ```
 
+### Select a tree from feedback on the current answer
+
+DSpine's original scores and halved scores produce two trees from one proposal. Each tree has 31 nodes. A serving implementation would send one tree to Qwen and retain the other tree's token IDs and parent links. The CPU study replays that choice at each visited position on a fixed greedy answer. The primary comparisons use DSpine at depth 31 on 30 mixed responses capped at 128 tokens and on 24 complete math answers. We report the two groups separately.
+
+1. Use the [scale study](#separate-dspine-proposal-length-from-the-ranking-of-paths) and the [complete math tables](#replay-complete-answers-and-compare-them-with-short-prefixes). Set `mixed` to the earlier 20 mixed answers and `grid_job` to the completed scale array. Stage the checked source and submit a single CPU analysis. The original scale array was `14456215`.
+
+```bash
+cd "$private/source/f37644cf5344e6a1969c8ddb3e2c8b8bc2a49e00"
+grids="$private/scale-grid/00b2fd1ee42d53f1fe26fcfbc34b5bc5f6a2c31c/$grid_job"
+math="$private/math-grid/ce64e27fbcdf90ae10d39e65b8b5f479eadbee60"
+sbatch --parsable --output="$log" training/reuse/feedback.sbatch \
+    "$panel" "$HPML_REFERENCE" "$mixed" "$grids" "$math" "$private/feedback"
+```
+
+2. Read the `credit` rows against both `original` and `half` in `pairs.csv`. The `credit` policy begins every request with the original ranking. Suppose Qwen accepts two proposed tokens and supplies a third. If the second tree contains all three tokens in order, the second tree could emit at least one more token whenever the reply continues. The rule records this difference immediately. As Qwen emits further tokens, the rule credits each additional match until the second path ends. The final token of an answer contributes zero additional progress because both methods must stop there.
+3. Check the simpler controls. The `vote` rule counts one win per longer path. The `progress` rule favors half scores when the mean advance falls below half the maximum step. The `reverse` rule favors the tree with less accumulated progress. The `half_ties` rule changes only the choice at equal scores. The `credit` rule selects the original tree at a tie and the tree with more cumulative progress otherwise. Every policy resets between requests.
+4. Read `totals.csv` for the frequency of changing rankings and the number of token differences learned in later rounds. After each reply, the analysis independently checks the accumulated progress difference at the visited starts. Each policy can reach a different sequence of starts. For each step, the analysis counts how many calls the original policy needs from both endpoints. The difference after charging one call contributes to `saved` or `added`.
+5. Treat `hindsight` and `stop_early` as lower bounds on calls under two separate restrictions. The first can choose either tree with the full answer known. The second can end each original verification early after at least one token. The `stop_one` control shortens each nonterminal step by one whenever possible. The runtime value of any improvement depends on the cost of building and tracking the second tree. A gain in calls alone supports further timing work.
+
+The paired intervals resample questions within length quartiles and mixed prompts within source. The mixed table also resamples whole sources. The shorter math answers reuse the same prompts as the full answers. These comparisons guide development. The independent evaluation remains separate.
+
 ## Train the dense retrieval pair for a full pass
 
 For a matched test of retrieval, vary the number of training starts and the information available to the drafter. The dense run samples up to 512 starts per reply. Both models use the same trainable parameters. The `same-row` variant reads earlier Qwen states and the `adapter` variant applies the extra parameters to the current query. Compare both with the plain 512-start model and the three corresponding 64-start runs.
