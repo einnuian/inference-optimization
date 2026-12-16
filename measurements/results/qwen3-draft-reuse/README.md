@@ -100,6 +100,25 @@ A separate experiment chooses the ranking on 512 short training replies and eval
 
 The [Compact extension calculation](compact-depth-14455883.csv) preserves the first seven predictions at each position. After all seven match, we allow up to eight additional correct predictions at zero cost. The [per-question results](compact-depth-cases-14455883.csv) give 1,895 tree calls with seven positions and 1,611 with the longest possible extension. An oracle that chooses the extension length at each step takes 1,501 calls. The oracle can save 20.79% under these assumptions. On [128 short replies sampled from the training split](compact-depth-short-14456233.csv), the same calculation saves at most 3.74%. On the [128 short development replies](compact-depth-validation-14455884.csv), the oracle reduces 5,471 calls to 5,261, a 3.84% saving. Capping the same 24 math answers at 128 tokens still allows an 18.99% reduction. Answer length alone therefore fails to explain the gap. The bounds assume fixed early predictions and free additional positions. Training a longer drafter can change early predictions, and the GPU incurs the cost of computing the extra positions. We therefore evaluate the first seven positions and all 15 positions from the same trained checkpoint.
 
+## What the following position tells us about a candidate
+
+Compact can assign a slightly better probability to a token by looking at what the model predicts would come next. The change saves one Qwen call across 128 short development replies. A simpler rule that discounts uncertain transitions uses 18 fewer calls than this new predictor. The evidence supports a small improvement in probability estimation. The timing experiment should prioritize methods that can save more verification work.
+
+Compact produces 16 possible tokens per position. For each candidate, we measure the probability of its most likely successor and how closely its successor distribution resembles the average across candidates. The fitted score also accounts for the current token probability, rank, position and membership in the greedy path. The final position has no successor, so we set both additional features to zero.
+
+The [first fit](successor-effects-14456435.csv) uses 512 training replies. The [control study](successor-controls-14456618.csv) reuses that split and checks what happens when each candidate receives another candidate’s successor features. Both jobs produce identical common fields for all [128 development replies](successor-replies-14456618.csv). The 57,561 observations include all reachable positions through the first missing token. Of these, 43,821 include Qwen’s token among the candidates. We evaluate conditional log loss on those observations. The call count includes misses and follows each policy’s own continuation.
+
+| Scoring rule | Correct first choices among 43,821 | Qwen calls |
+| --- | ---: | ---: |
+| Current features with probability and rank | 28,382 | 5,452 |
+| Same inputs plus the candidate’s own successor | 28,395 | 5,451 |
+| Successor features moved one place | 28,371 | 5,451 |
+| Successor features moved five places | 28,385 | 5,451 |
+| Successor features moved eight places | 28,385 | 5,454 |
+| Successor features moved 13 places | 28,380 | 5,450 |
+
+Using the candidate’s own successor reduces average log loss by 0.00161 nats relative to the first row. The paired 95% interval spans 0.00097 to 0.00224 nats. We resample whole replies within the seven prompt sources. The corresponding reduction in Qwen calls is 0.018%, with an interval from a 0.198% increase to a 0.234% reduction. Better probabilities can leave the selected tree unchanged. Even when a tree changes, the difference must occur on a verified path and reduce future work to help latency.
+
 ## What changed Qwen’s answer on the CPU
 
 We replayed the first disagreements among serial Qwen in our implementation, ordinary SGLang and native DSpine in SGLang. The 24 development questions yielded 28 distinct prefixes on 19 questions. We also checked the preceding positions and one midpoint for each of the five questions with identical answers. The [61 observations](qwen-cpu-positions-14455359.csv) use the same BF16 Qwen3-8B weights throughout.
