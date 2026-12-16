@@ -84,7 +84,7 @@ Individual changes save 68 calls and add 21, for a net saving of 47. At each pos
 
 ### How the GPU timing compares with the replay
 
-The [A6000 records and CPU replay](ranking-full-14456357.csv) preserve the answer for each policy. Job 14404329 computes 31 positions in both GPU conditions. Allowing search to use positions 16 through 31 lowers verification calls from 569 to 458. The total time across questions falls from 38.169 to 31.113 seconds after averaging the two orders for each question. The GPU and CPU use different numerical paths. The CPU counts 454 calls at depth 31, so we use the GPU counts to interpret its timing.
+The [A6000 records and CPU replay](ranking-full-14456357.csv) preserve the answer for each policy. Job 14404329 computes 31 positions in both GPU conditions. Allowing search to use positions 16 through 31 lowers verification calls from 569 to 458 per pass. The total time for both passes falls from 38.169 to 31.113 seconds. The two passes produce 15,162 tokens, or 487.32 tokens per second at depth 31. The GPU and CPU use different numerical paths. The CPU counts 454 calls at depth 31, so we use the GPU counts to interpret its timing.
 
 Dividing the transition scores by two before normalization spreads probability across more alternatives. At depth 31 this change raises CPU calls from 454 to 481 and GPU calls from 458 to 485. GPU time rises to 32.879 seconds. The [first 128 tokens](ranking-first-14456357.csv) show the same direction. The [paired estimates](ranking-horizon-14456357.csv) give a 7.43% increase in calls on short prefixes and a 5.95% increase on complete answers. The [difference](ranking-changes-14456357.csv) has a 95% interval that includes zero. We retain the original scores for the main comparison.
 
