@@ -1546,6 +1546,35 @@ Each request owns its own attention cache. The implementation joins live request
 
 Each group shares one arrival time. Prompt processing proceeds in order, so later requests include the wait for earlier prompts. The clock records the first and final token returned to the host for each request. The cost calculation counts a group's elapsed time once. Two repeats reverse the entire measurement order. An independent replay checks the path and committed length of every round. Every method must reproduce the serial token IDs for every request. The four questions form one concurrent group, so the exercise checks correctness and timing procedures. The independent evaluation supplies the sample for uncertainty estimates.
 
+### Compare the seven methods with native SGLang and vLLM
+
+The second development comparison adds ordinary Qwen and DSpine in SGLang, and ordinary Qwen and DSpark in vLLM. The same GPU processes six groups of four questions at concurrency one and four. The 24 questions use the established GSM8K development indices 8 through 31. Keep the 192 independent requests sealed during method development.
+
+1. Use the same directory variables as the four-question comparison. Set `kernel` to the directory containing the qualified SGLang wheel and its SHA-256 manifest. The submission script selects a unique output directory for each job.
+2. From the verified checkout, submit each comparison separately. The script runs the test suite while copying the pinned Qwen files to private storage on the assigned node. Each file must match its digest before any engine starts.
+
+```bash
+export HPML_MATCH="$match" HPML_VERIFIED_ROOT="$private" HPML_TRAIN_ROOT="$root"
+run=training/reuse/native.sbatch
+sbatch --parsable --job-name=hpml-group24-dev --partition=short --qos=free \
+  --constraint='A6000|l40|l40s' --gres=gpu:1 --time=05:30:00 \
+  --output="$private/logs/%x-%j.log" "$run" --packets --mirrored joint 24 "$panel" "$kernel"
+sbatch --parsable --job-name=hpml-group24-h --partition=short --qos=free \
+  --constraint=h100 --gres=gpu:h100:1 --time=04:30:00 \
+  --output="$private/logs/%x-%j.log" "$run" --packets --mirrored joint 24 "$panel" "$kernel"
+```
+
+3. In the allocation directory under `$private/runs/$REUSE_COMMIT`, check `complete.json`, `totals.csv` and `comparisons.csv`. To verify the results later, set `result` to that directory. Use the original checkout and GPU label. The verification command checks the persistent Qwen files and reconstructs both tables without writing to the run directory.
+
+```bash
+"$root/envs/baselines-torch291-cu126/bin/python" -B -m training.reuse.packet_joint verify \
+  --root "$root" --study "$panel" --match "$match" --gpu "$gpu" --out "$result"
+```
+
+Every native engine starts twice. The second pass reverses the order around the shared verifier. Each elapsed time covers the request group from submission through the final output. Each GPU second counts once per group. A separate field records whether both methods agree on every token in both orders. The comparison also checks agreement with each engine’s own target. For task cost, divide total elapsed time by the number of correct completions. Include the time spent on errors and truncated responses.
+
+The confidence intervals resample full groups at concurrency four and individual prompts within length quartiles at concurrency one. Both repeats stay together in each draw. The experiment has six independent group units at concurrency four. We report internal engine latency separately from host return times. A blank field indicates that the engine supplied no comparable reading.
+
 ## Prepare one Qwen3-8B dataset for all three drafters
 
 The shared dataset lets Compact, DSpark and DSpine learn from the same replies. Each training example contains one complete answer and the full prompt that led to it. For a follow-up, the prompt includes the earlier public Qwen answers. The loss mask selects only the current answer.
