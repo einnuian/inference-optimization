@@ -1724,13 +1724,13 @@ sbatch "${card[@]}" --output="$log" training/reuse/fork_gpu.sbatch "$HPML_REFERE
 
 6. To isolate prompt width, set `schedules` to the CPU output of job 14455737. Run the seven controls on the same CPU type with 16 threads. After verifying the receipt, set `width` to that output directory. For the recorded data, use the output of job 14455870.
 7. To test whether a single token changes the grade, preserve each incoming state and force both alternatives at position 47. Repeat at position 71 on the same supplied history for all runs. The check reproduces the free decisions through position 46 and both original continuations.
-8. Set `pilot` to the original CPU output from job 14455359. Export the three [numerical comparisons](../../measurements/results/qwen3-draft-reuse/README.md#what-changed-qwens-answer-on-the-cpu) to a fresh directory.
+8. Set `pilot` to the original CPU output from job 14455359. For the eight crossed interventions, set `choices` to the output directory from job 14455926. Export the four [numerical comparisons](../../measurements/results/qwen3-draft-reuse/README.md#what-changed-qwens-answer-on-the-cpu) to a fresh directory.
 
 ```bash
 sbatch --output="$log" training/reuse/prompt_width.sbatch "$HPML_REFERENCE" "$panel" "$schedules" "$private/prompt-width"
 sbatch --output="$log" training/reuse/forced_choice.sbatch "$HPML_REFERENCE" "$panel" "$schedules" "$width" "$private/forced-choice"
 mkdir "$private/quality-export"
-python -B -m training.reuse.quality_export "$pilot" "$schedules" "$width" "$private/quality-export"
+python -B -m training.reuse.quality_export "$pilot" "$schedules" "$width" "$private/quality-export" --choices "$choices"
 ```
 
 ### Separate depth and search on recorded answers
@@ -1744,6 +1744,14 @@ python -B -m training.reuse.quality_export "$pilot" "$schedules" "$width" "$priv
 mkdir -p "$private/matched-calls"
 sbatch --array=0-5%3 --output="$private/logs/%x-%A-%a.log" \
     training/reuse/matched_calls.sbatch "$HPML_REFERENCE" "$panel" "$match" "$private/matched-calls"
+```
+
+5. After the six shards complete, set `chains` to the directory containing all six parts. Use the paired analysis to reconstruct every match from the original answers. Compare full-vocabulary chains on their own paths, then inspect the match counts at shared starts. The 15 pairwise comparisons use 10,000 bootstrap draws of whole questions within each length quartile. The intervals describe variation within this development panel.
+6. To check the local models against the DeepSpec evaluator, run the second command on one CPU worker. The check uses the first question in each of the four length quartiles. It includes the released DSpark and DeepSpec DFlash weights as additional controls. Check overlap in visited positions before interpreting differences in token choices.
+
+```bash
+sbatch --output="$log" training/reuse/matched_pairs.sbatch "$HPML_REFERENCE" "$panel" "$match" "$chains" "$private/local-pairs"
+sbatch --output="$log" training/reuse/local_reference.sbatch "$HPML_REFERENCE" "$panel" "$private/local-native"
 ```
 
 ## Train the dense retrieval pair for a full pass
