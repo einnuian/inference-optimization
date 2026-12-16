@@ -1456,6 +1456,57 @@ sbatch --output="$study/logs/%x-%j.log" --time=01:45:00 \
   training/reuse/ranking_probe.sbatch dual-reference "$features" "$contexts" "$models" "$references"
 ```
 
+## Evaluate frozen methods on independent prompts
+
+The confirmation study asks whether the selected drafters reduce the time Qwen3-8B needs to answer new requests. First compare elapsed time on identical outputs. Then measure GPU time per correct answer within each scored task. Freeze each method, checkpoint, engine, software revision and set of search parameters before generating the first test response.
+
+### Select the prompts
+
+1. In the private training root, place the six prepared comparison and reserve files from `heldout.SOURCES` under `benchmarks/inputs`. Keep the answer keys on the scoring host. Stage the clean source release as described under [Run and verify](#run-and-verify).
+2. From the release directory, submit the CPU overlap search. Use a new private output directory for each run.
+
+```bash
+umask 077
+pool="$study/public/57c672c53998a5db520059dd62f34984c2b369a1/14371690-0"
+out="$study/heldout/$REUSE_COMMIT"
+mkdir -p "$study/heldout"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/heldout.sbatch "$pool" "$out"
+```
+
+3. After the job finishes, check the SHA-256 digest of `panel.json` against `heldout_keys.RECEIPT`. Pass the receipt to `heldout.verified` to rebuild the order and token IDs. Keep the receipt private because the tokens encode the prompts.
+
+The screen removes shared instructions and checks the remaining text against prior development prompts. It also checks both prompts and answers for 18,618 training records, 2,098 validation records and 55,936 supplemental records. A full normalized match or twelve consecutive words in common triggers exclusion. Public model pretraining may have included these tasks.
+
+The screen excluded 70 of 1,536 candidates, including 62 code tasks, six math questions and two conversation prompts. The fixed ordering uses the SHA-256 digest of the protocol and prompt ID within each group. The selection draws from the comparison pool first. One reserve writing prompt fills the final conversation quota.
+
+| Task | Selection | Scored outcome |
+| --- | --- | --- |
+| GSM8K test | 24 per question length band, 96 total | Exact numerical match in the final box |
+| HumanEval | 12 per prompt length band, 48 total | First raw completion passes the released tests |
+| MT-Bench | Six per category, 48 first turns | Blinded preference with ties and unjudged cases recorded separately |
+
+### Measure time and answer quality
+
+1. Pair every method with ordinary Qwen in its own engine on the same physical GPU. Use BF16, greedy generation, the frozen chat template with thinking disabled and a limit of 2,048 new tokens. Record each GPU model and software version. Keep the H100 and exploratory GPU results separate.
+2. Run two warmed repeats in opposite method order. At concurrency one, serve one prompt at a time. At concurrency four, submit each consecutive group of four together. The next group starts after all four requests finish. Keep group membership fixed across methods and repeats.
+3. Time each request from submission through its final token. For concurrent work, count elapsed GPU time once per group. Record the first emitted token time when the engine exposes that event. Report completion rates, token agreement, throughput, median and 95th percentile latency, peak GPU memory and GPU seconds per 1,000 generated tokens.
+4. Score the first completion for each prompt in each repeat. Count capped and failed answers in total elapsed time. Divide total elapsed GPU seconds by the number of correct answers. When a method earns zero correct answers, report that count and leave its cost per correct answer undefined. Keep the two repeats together in 10,000 paired resamples of prompts or concurrent groups. Report results separately for each task.
+5. Check the generated token IDs against the corresponding ordinary Qwen runs and across repeats. Reserve a claim of exact speedup for complete agreement and a positive lower confidence bound on paired time savings. For differing responses, report measured time and quality together. The conversation comparison covers the selected first turns and requires separate judgments.
+
+### Qualify the code interpreter
+
+1. On the scoring host, use the project Python environment with `wasmtime==51.0.0`. Set `HPML_WASI_ZIP` to the [CPython 3.15.2 WASI archive](https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.15.2/python-3.15.2-wasi_sdk-33.zip). The worker verifies the archive against `code_sandbox.DIGEST` before extracting the guest standard library.
+2. From the repository root, run the checks with the archive available.
+
+```bash
+export HPML_WASI_ZIP="${HPML_WASI_ZIP:?Set the path to the verified CPython WASI archive}"
+PYTHONPATH=.:tests python3 -B -m unittest test_heldout test_math_panel test_heldout_keys test_code_sandbox
+```
+
+3. After timing, use `heldout_keys.selected` and `read_keys` to verify the prompts and references. Pass each decoded response and its stop flag to `mark`. For code, supply the runner from `code_sandbox.isolated`. The scorer appends the exact text to the original Python prompt and calls the released check in a fresh WebAssembly instance. It preserves indentation, Markdown fences and extra prose.
+
+The guest can read its standard library. Each response has a 256 MiB memory limit, 12 billion Wasmtime fuel units, a 12-second process deadline and a 256 KiB output limit. Record syntax failures, assertion failures, runtime errors and resource limits separately. A guest runtime can differ from a conventional Python installation. Inspect environmental failures before interpreting pass rates.
+
 ## Prepare one Qwen3-8B dataset for all three drafters
 
 The shared dataset lets Compact, DSpark and DSpine learn from the same replies. Each training example contains one complete answer and the full prompt that led to it. For a follow-up, the prompt includes the earlier public Qwen answers. The loss mask selects only the current answer.
