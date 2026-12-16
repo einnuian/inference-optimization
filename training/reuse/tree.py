@@ -187,8 +187,8 @@ class Proposal:
         if four and (mode != "tree-best31-flex" or depth is not None or nodes is not None):
             raise ValueError("Use four-parent search with the full score grid and 31 nodes")
         self.four = four
-        if nodes is not None and (mode != "tree-best31-flex" or depth is not None or nodes not in (47, 63)):
-            raise ValueError("Wider trees use the full DSpine pass and a dedicated verifier graph")
+        if nodes is not None and (mode != "tree-best31-flex" or depth is not None or nodes not in (7, 15, 47, 63)):
+            raise ValueError("Variable tree widths use the full DSpine pass and a dedicated verifier graph")
         if depth is not None and (mode != "tree-best31-flex" or depth not in (15, 23, 31)):
             raise ValueError("Expected a 31-node DSpine tree with a supported depth")
         self.depth, self.nodes = depth, nodes
