@@ -25,15 +25,16 @@ export HF_HOME="$root/../cache/huggingface" HF_HUB_OFFLINE=1 TOKENIZERS_PARALLEL
 export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 export PYTHONNOUSERSITE=1 PYTHONPATH=".:tests" HF_HUB_DISABLE_PROGRESS_BARS=1
 export REUSE_COMMIT=$(basename "$PWD")
-case "${HPML_QUARTETS:-0}" in
+case "${HPML_ANALYSIS:-${HPML_QUARTETS:-0}}" in
     0) program=route_inputs ;;
     1) program=quartet_report ;;
     2) program=hardware_width ;;
     3) program=arrival_screen; test "$cohort" = math ;;
+    recovery) program=recovery_report ;;
     *) echo "Unknown group study" >&2; exit 2 ;;
 esac
 sha256sum --check --quiet release.sha256
-if [[ $program != route_inputs ]]; then
+if [[ $program != route_inputs && $program != recovery_report ]]; then
     for table in math-depth-routes-14392481 mixed-depth-routes-14392482-14392483 verification-rows; do
         test -s "measurements/results/qwen3-draft-reuse/$table.csv" || {
             echo "Include the regression tables under measurements/results/qwen3-draft-reuse" >&2
@@ -42,7 +43,9 @@ if [[ $program != route_inputs ]]; then
     done
 fi
 OMP_NUM_THREADS=1 "$python" -B -m unittest test_route_inputs test_route_study test_leaf_prediction test_leaf_actions
-if [[ $program != route_inputs ]]; then
+if [[ $program == recovery_report ]]; then
+    OMP_NUM_THREADS=1 "$python" -B -m unittest test_recovery_value test_recovery_report
+elif [[ $program != route_inputs ]]; then
     OMP_NUM_THREADS=1 "$python" -B -m unittest test_quartet_width test_hardware_width test_arrival_screen test_admission test_admission_order test_concurrency test_stream_decode
 fi
 exec "$python" -B -m "training.reuse.$program" "$cohort" --root "$root" --grids "$grids" \
