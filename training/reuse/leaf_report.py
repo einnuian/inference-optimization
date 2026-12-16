@@ -26,10 +26,14 @@ def paired(a, b, weights):
             or np.any(a < 0) or np.any(b < 0) or not np.isfinite(a+b).all()
             or np.any(weights < 0) or np.any(weights.sum(axis=1) != len(a))):
         raise ValueError("Invalid paired counts")
-    total = weights @ a
+    total = np.einsum("ij,j->i", weights, a, optimize=False)
     if not (total > 0).all() or a.sum() == 0:
         raise ValueError("Undefined comparison with zero calls")
-    lo, hi = np.quantile(100*(weights @ (a-b))/total, [.025, .975])
+    change = np.einsum("ij,j->i", weights, a-b, optimize=False)
+    estimates = 100*change/total
+    if not np.isfinite(estimates).all():
+        raise ArithmeticError("Nonfinite paired estimate")
+    lo, hi = np.quantile(estimates, [.025, .975])
     return dict(saved_pct=100*(a-b).sum()/a.sum(), low=lo, high=hi,
                 wins=int((b < a).sum()), ties=int((a == b).sum()), losses=int((b > a).sum()))
 

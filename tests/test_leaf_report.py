@@ -8,6 +8,15 @@ from training.reuse.leaf_report import paired, resample, run
 
 
 class LeafReport(unittest.TestCase):
+    def test_fractional_counts_and_finite_draws(self):
+        w = resample(list(range(4))*6, count=200)
+        a = np.arange(1,25)
+        b = a+.2*np.cos(a)
+        with np.errstate(all="raise"):
+            d = paired(a,b,w)
+        check = [100*sum(t*(x-y) for t,x,y in zip(row,a,b,strict=True))/sum(row*a) for row in w]
+        np.testing.assert_allclose([d["low"],d["high"]],np.quantile(check,[.025,.975]))
+
     def test_weights_preserve_group_sizes(self):
         w = resample([1, 2, 2, 3, 3, 3])
         self.assertTrue((w[:, 0] == 1).all())
