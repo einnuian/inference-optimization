@@ -76,10 +76,13 @@ def bank_attention(bank, index, attn, block, positions, cos, sin, route, q, k, v
 
 
 class PairedQwen:
-    """Decode independent requests with two or four caches and at most 64 rows."""
-    def __init__(self, target, capacity=1536, *, fixed=True, owners=2):
+    """Decode independent requests with optional 128-row projection support."""
+    def __init__(self, target, capacity=1536, *, fixed=True, owners=2, row_limit=64):
         if type(owners) is not int or owners not in (2, 4):
             raise ValueError("Use two or four private cache banks")
+        if type(row_limit) is not int or row_limit not in ((64, 128) if owners == 4 else (64,)):
+            raise ValueError("The wider projection requires four private banks")
+        self.row_limit = row_limit
         sample = target.get_input_embeddings().weight
         if (capacity < 64 or capacity % 64 or
                 fixed and (not sample.is_cuda or sample.dtype != torch.bfloat16)):
@@ -98,7 +101,7 @@ class PairedQwen:
         n = ids.size(1)
         if (type(start) is not int or start < 1 or start+n > self.capacity
                 or ids.dtype != torch.long or ids.device != bank.all_pos.device
-                or n not in ((1, 16) if tree is None else (8, 16, 32, 48, 64))):
+                or n not in ((1, 8, 16, 24, 32) if tree is None else (8, 16, 32, 48, 64))):
             raise ValueError("Invalid block shape, dtype, device or cache extent")
         depth, visible = (tree.depth, tree.visible) if tree is not None else (None, None)
         if tree is not None and (
@@ -109,11 +112,11 @@ class PairedQwen:
         return Block(owner, ids, bank.all_pos[start:start+n], depth, visible)
 
     @staticmethod
-    def key(blocks, owners=2):
+    def key(blocks, owners=2, row_limit=64):
         if (not 1 <= len(blocks) <= owners or len({b.owner for b in blocks}) != len(blocks)
                 or any(type(b.owner) is not int or not 0 <= b.owner < owners for b in blocks)
-                or sum(b.tokens.size(1) for b in blocks) > 64):
-            raise ValueError("Use distinct cache owners and at most 64 rows")
+                or sum(b.tokens.size(1) for b in blocks) > row_limit):
+            raise ValueError("Use distinct cache owners within the projection limit")
         return tuple(b.key for b in blocks)
 
     def step(self, blocks):
@@ -150,7 +153,7 @@ class PairedQwen:
 
     @torch.inference_mode()
     def capture(self, blocks):
-        key = self.key(blocks, len(self.banks))
+        key = self.key(blocks, len(self.banks), self.row_limit)
         if not self.fixed or key in self.graphs:
             raise ValueError("Capture each shape once with fixed CUDA arithmetic")
         worker = torch.cuda.Stream()
@@ -171,7 +174,7 @@ class PairedQwen:
 
     @torch.inference_mode()
     def verify(self, blocks):
-        key = self.key(blocks, len(self.banks))
+        key = self.key(blocks, len(self.banks), self.row_limit)
         if not self.fixed:
             return self.step(blocks)
         if key not in self.graphs:

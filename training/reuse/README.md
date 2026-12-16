@@ -1456,6 +1456,184 @@ sbatch --output="$study/logs/%x-%j.log" --time=01:45:00 \
   training/reuse/ranking_probe.sbatch dual-reference "$features" "$contexts" "$models" "$references"
 ```
 
+## Evaluate frozen methods on independent prompts
+
+The confirmation study asks whether the selected drafters reduce the time Qwen3-8B needs to answer new requests. First compare elapsed time on identical outputs. Then measure GPU time per correct answer within each scored task. Freeze each method, checkpoint, engine, software revision and set of search parameters before generating the first test response.
+
+### Select the prompts
+
+1. In the private training root, place the six prepared comparison and reserve files from `heldout.SOURCES` under `benchmarks/inputs`. Keep the answer keys on the scoring host. Stage the clean source release as described under [Run and verify](#run-and-verify).
+2. From the release directory, submit the CPU overlap search. Use a new private output directory for each run.
+
+```bash
+umask 077
+pool="$study/public/57c672c53998a5db520059dd62f34984c2b369a1/14371690-0"
+out="$study/heldout/$REUSE_COMMIT"
+mkdir -p "$study/heldout"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/heldout.sbatch "$pool" "$out"
+```
+
+3. After the job finishes, check the SHA-256 digest of `panel.json` against `heldout_keys.RECEIPT`. Pass the receipt to `heldout.verified` to rebuild the order and token IDs. Keep the receipt private because the tokens encode the prompts.
+
+The screen removes shared instructions and checks the remaining text against prior development prompts. It also checks both prompts and answers for 18,618 training records, 2,098 validation records and 55,936 supplemental records. A full normalized match or twelve consecutive words in common triggers exclusion. Public model pretraining may have included these tasks.
+
+The screen excluded 70 of 1,536 candidates, including 62 code tasks, six math questions and two conversation prompts. The fixed ordering uses the SHA-256 digest of the protocol and prompt ID within each group. The selection draws from the comparison pool first. One reserve writing prompt fills the final conversation quota.
+
+| Task | Selection | Scored outcome |
+| --- | --- | --- |
+| GSM8K test | 24 per question length band, 96 total | Exact numerical match in the final box |
+| HumanEval | 12 per prompt length band, 48 total | First raw completion passes the released tests |
+| MT-Bench | Six per category, 48 first turns | Blinded preference with ties and unjudged cases recorded separately |
+
+### Measure time and answer quality
+
+1. Pair every method with ordinary Qwen in its own engine on the same physical GPU. Use BF16, greedy generation, the frozen chat template with thinking disabled and a limit of 2,048 new tokens. Record each GPU model and software version. Keep the H100 and exploratory GPU results separate.
+2. Run two warmed repeats in opposite method order. At concurrency one, serve one prompt at a time. At concurrency four, submit each consecutive group of four together. The next group starts after all four requests finish. Keep group membership fixed across methods and repeats.
+3. Time each request from submission through its final token. For concurrent work, count elapsed GPU time once per group. Record the first emitted token time when the engine exposes that event. Report completion rates, token agreement, throughput, median and 95th percentile latency, peak GPU memory and GPU seconds per 1,000 generated tokens.
+4. Score the first completion for each prompt in each repeat. Count capped and failed answers in total elapsed time. Divide total elapsed GPU seconds by the number of correct answers. When a method earns zero correct answers, report that count and leave its cost per correct answer undefined. Keep the two repeats together in 10,000 paired resamples of prompts or concurrent groups. Report results separately for each task.
+5. Check the generated token IDs against the corresponding ordinary Qwen runs and across repeats. Reserve a claim of exact speedup for complete agreement and a positive lower confidence bound on paired time savings. For differing responses, report measured time and quality together. The conversation comparison covers the selected first turns and requires separate judgments.
+
+### Qualify the code interpreter
+
+1. On the scoring host, use the project Python environment with `wasmtime==51.0.0`. Set `HPML_WASI_ZIP` to the [CPython 3.15.2 WASI archive](https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.15.2/python-3.15.2-wasi_sdk-33.zip). The worker verifies the archive against `code_sandbox.DIGEST` before extracting the guest standard library.
+2. From the repository root, run the checks with the archive available.
+
+```bash
+export HPML_WASI_ZIP="${HPML_WASI_ZIP:?Set the path to the verified CPython WASI archive}"
+PYTHONPATH=.:tests python3 -B -m unittest test_heldout test_math_panel test_heldout_keys test_code_sandbox
+```
+
+3. Before grading the first model response, check all 48 official HumanEval solutions in the same guest. Use the [original compressed archive](https://github.com/openai/human-eval/blob/b9453e8f1865df0a0057a1383767caa400acfbcf/data/HumanEval.jsonl.gz) on the scoring host. Set `benchmarks` to the local benchmark library and `receipt` to the private `panel.json` file. Set `human` to the compressed archive.
+
+```bash
+python3 -B -m training.reuse.qualify_keys --benchmarks "$benchmarks" --receipt "$receipt" \
+    --source "$human" --wasm "$HPML_WASI_ZIP"
+```
+
+The check matched all 48 prompts, entry points and test suites to their official records. All 48 reference solutions passed. The same tests rejected 48 deliberately failing assertions and 48 runtime errors. The math grader accepted all 96 reference numbers in the required format. These controls verify the grading procedure. Score model responses separately.
+
+4. After timing, use `heldout_keys.selected` and `read_keys` to verify the prompts and references. Pass each decoded response and its stop flag to `mark`. For code, supply the runner from `code_sandbox.isolated`. The scorer appends the exact text to the original Python prompt and calls the released check in a fresh WebAssembly instance. It preserves indentation, Markdown fences and extra prose.
+
+The guest can read its standard library. Each response has a 256 MiB memory limit, 12 billion Wasmtime fuel units, a 12-second process deadline and a 256 KiB output limit. Record syntax failures, assertion failures, runtime errors and resource limits separately. A guest runtime can differ from a conventional Python installation. Inspect environmental failures before interpreting pass rates.
+
+### Qualify simultaneous requests on development questions
+
+Before timing the independent panel, compare the same four development questions at concurrency one and four. Use the first question in each prompt length quartile. Ordinary Qwen serves as the reference. DSpine proposes chains at 15 and 31 positions and a 31-node tree with depth up to 31. In the same implementation, released xPress uses a shortlist of 512 tokens per position. The local Compact checkpoint at 4,608 updates proposes up to seven consecutive tokens in a chain or a 31-node tree.
+
+1. Prepare a clean checkout of the measured commit in `$private/source/$REUSE_COMMIT` with the release manifest. Set `root` to the training directory, `panel` to the screened GSM8K development directory and `match` to the matched Compact training run. Keep the development and independent inputs separate.
+2. Compile the verifier kernels on a CPU worker. The compiler checks the product and attention shapes for Ampere, Ada and Hopper. The GPU program checks the actual arithmetic on the assigned device.
+
+```bash
+cd "$private/source/$REUSE_COMMIT"
+mkdir -p "$private/logs" "$private/groups"
+export HPML_TRAIN_ROOT="$root"
+sbatch --parsable --output="$private/logs/%x-%j.log" training/reuse/compile_groups.sbatch
+```
+
+3. After the CPU tests pass, launch both hardware comparisons from the same checkout.
+
+```bash
+run=training/reuse/packet_study.sbatch
+sbatch --parsable --job-name=hpml-group-dev --constraint='A6000|l40|l40s' --gres=gpu:1 \
+  --output="$private/logs/%x-%j.log" "$run" "$panel" "$match" "$private/groups"
+sbatch --parsable --job-name=hpml-group-h100 --constraint=h100 --gres=gpu:h100:1 \
+  --output="$private/logs/%x-%j.log" "$run" "$panel" "$match" "$private/groups"
+```
+
+4. In the job directory under `$private/groups/$REUSE_COMMIT`, verify the hashes of `timing.jsonl` and `checks.json` against `complete.json`. Check the digest of `paths.jsonl` against `checks.json`. An interrupted run supplies diagnostic information only.
+
+Each request owns its own attention cache. The implementation joins live requests for the matrix products in Qwen and removes completed requests after each round. The verifier checks 65, 96 and 128 rows against 16-row chunks for five projections. Across five layouts it also checks all 140 combinations of active group and participating request against separate graph executions. Each comparison includes the Qwen hidden states, logits, greedy choices and newly written cache rows.
+
+Each group shares one arrival time. Prompt processing proceeds in order, so later requests include the wait for earlier prompts. The clock records the first and final token returned to the host for each request. The cost calculation counts a group's elapsed time once. Two repeats reverse the entire measurement order. An independent replay checks the path and committed length of every round. Every method must reproduce the serial token IDs for every request. The four questions form one concurrent group, so the exercise checks correctness and timing procedures. The independent evaluation supplies the sample for uncertainty estimates.
+
+### Compare the seven methods with native SGLang and vLLM
+
+The second development comparison adds ordinary Qwen and DSpine in SGLang, and ordinary Qwen and DSpark in vLLM. The same GPU processes six groups of four questions at concurrency one and four. The 24 questions use the established GSM8K development indices 8 through 31. Keep the 192 independent requests sealed during method development.
+
+1. Use the same directory variables as the four-question comparison. Set `kernel` to the directory containing the qualified SGLang wheel and its SHA-256 manifest. The submission script selects a unique output directory for each job.
+2. From the verified checkout, submit each comparison separately. The script runs the test suite while copying the pinned Qwen files to private storage on the assigned node. Each file must match its digest before any engine starts.
+
+```bash
+export HPML_MATCH="$match" HPML_VERIFIED_ROOT="$private" HPML_TRAIN_ROOT="$root"
+run=training/reuse/native.sbatch
+sbatch --parsable --job-name=hpml-group24-dev --partition=short --qos=free \
+  --constraint='A6000|l40|l40s' --gres=gpu:1 --time=05:30:00 \
+  --output="$private/logs/%x-%j.log" "$run" --packets --mirrored joint 24 "$panel" "$kernel"
+sbatch --parsable --job-name=hpml-group24-h --partition=short --qos=free \
+  --constraint=h100 --gres=gpu:h100:1 --time=04:30:00 \
+  --output="$private/logs/%x-%j.log" "$run" --packets --mirrored joint 24 "$panel" "$kernel"
+```
+
+3. In the allocation directory under `$private/runs/$REUSE_COMMIT`, check `complete.json`, `totals.csv` and `comparisons.csv`. To verify the results later, set `result` to that directory. Use the original checkout and GPU label. The verification command checks the persistent Qwen files and reconstructs both tables without writing to the run directory.
+
+```bash
+"$root/envs/baselines-torch291-cu126/bin/python" -B -m training.reuse.packet_joint verify \
+  --root "$root" --study "$panel" --match "$match" --gpu "$gpu" --out "$result"
+```
+
+Every native engine starts twice. The second pass reverses the order around the shared verifier. Each elapsed time covers the request group from submission through the final output. Each GPU second counts once per group. A separate field records whether both methods agree on every token in both orders. The comparison also checks agreement with each engine’s own target. For task cost, divide total elapsed time by the number of correct completions. Include the time spent on errors and truncated responses.
+
+The confidence intervals resample full groups at concurrency four and individual prompts within length quartiles at concurrency one. Both repeats stay together in each draw. The experiment has six independent group units at concurrency four. We report internal engine latency separately from host return times. A blank field indicates that the engine supplied no comparable reading.
+
+### Choose the DSpine tree width for each number of active requests
+
+A wider proposal can save a Qwen call when the correct continuation appears on an extra branch. The wider call also costs more work. The experiment tests whether matching the width to the number of active requests reduces GPU seconds per correct answer on one physical card.
+
+1. Use the verified checkout and the directory variables from the previous comparison. Submit both CPU checks. The compiler checks projection, attention and tree search kernels for the A6000, L40 family and H100. The second job checks the frozen development questions and model files.
+
+```bash
+export HPML_VERIFIED_ROOT="$private" HPML_TRAIN_ROOT="$root"
+run=training/reuse/queue_width.sbatch
+log="$private/logs/%x-%j.log"
+sbatch --parsable --time=00:50:00 --output="$log" training/reuse/compile_groups.sbatch --switching
+sbatch --parsable --output="$log" --cpus-per-task=4 --mem=20G "$run" prepare "$panel"
+```
+
+2. After both checks succeed, submit the two GPU runs. Each run selects its own widths. The job records the device and model identities in its output directory under `$private/runs/$REUSE_COMMIT`.
+
+```bash
+sbatch --parsable --job-name=hpml-width-dev --constraint='A6000|l40|l40s' --gres=gpu:1 \
+    --output="$log" "$run" measure "$panel"
+sbatch --parsable --job-name=hpml-width-h --constraint=h100 --gres=gpu:h100:1 \
+    --output="$log" "$run" measure "$panel"
+```
+
+3. For a completed run, set `gpu` to the recorded device label and `result` to the run directory. In the original checkout, run the following CPU check. The code verifies the persistent model files and rebuilds the selection, answers and cost estimates.
+
+```bash
+sbatch --parsable --output="$log" --cpus-per-task=4 --mem=20G "$run" verify "$panel" "$gpu" "$result"
+```
+
+#### How the device selects a width
+
+DSpine scores 31 positions for every tree. The width counts the current token and all candidate nodes. With one or two requests, each request can use 8, 16, 32, 48 or 64 rows. With three or four, the available widths are 8, 16 and 32. Qwen handles at most 128 rows in a verification round. Each request keeps its own attention cache and draft history when the width changes.
+
+The first eight development prompts provide the calibration data. At each load, every width sees each prompt equally often. Each probe ends after six rounds or the first completed response. The program checks each prefix against serial Qwen. It divides the sum of decode times by the number of tokens emitted after the first token. The minimum determines the width for each load, with ties going to the smaller width. The program writes `selection.json` before evaluating prompts 8 through 31.
+
+#### What the comparison measures
+
+All 24 evaluation requests run in two settings. In the first, six groups of four finish separately. In the second, all 24 arrive together and each free slot admits the next request immediately. The second pass reverses group and method order. The prompt order within each group stays fixed. The controls include serial Qwen, the 31-position chain and three fixed tree widths. The `last48` and `last64` controls change from 32 rows to 48 or 64 when one request remains. The `total128` control gives 64 rows to each of the final two requests and keeps that width for the final request.
+
+The acceptance check reconstructs each path from the candidate tokens, parent links and target predictions. Each timed response must match the full audit and the tokens from running Qwen individually. The wall clock covers all prompt processing, scheduling and generation through the final synchronization. The per-round host intervals include work carried over from prior calls. Use the full elapsed time for cost estimates.
+
+The cost calculation charges every attempt and counts each group clock once. Each request shares an arrival time with the other members of its group. The program reports time to admission, first token and completion. It also estimates the number of requests needed to recover the calibration time at the observed traffic mix. Calibration includes the serial checks, probes and selection. Shared graph setup and the separate correctness audit appear outside the service clock.
+
+The paired interval enumerates all 46,656 ways to draw six groups with replacement. Each draw keeps both timing passes together and selects the fastest fixed tree again. The single queue of 24 supplies a descriptive result. Both settings use previously studied development data.
+
+#### Compare response times for 24 simultaneous arrivals
+
+The original grouped measurements start a fresh clock for each group of four. The refill measurement starts one clock for all 24 requests. Each original latency describes its own arrival pattern.
+
+To compare the two scheduling rules on a common arrival clock, use the checkout containing `queue_arrivals.py`. Set the same variables as in the verification step and run the CPU analysis.
+
+```bash
+sbatch --parsable --output="$log" --cpus-per-task=4 --mem=20G "$run" arrivals "$panel" "$gpu" "$result"
+```
+
+The program verifies the original measurements before reconstructing the grouped schedule. It restores the queue's input order in both timing passes. Each group waits for the previous groups to finish. For example, if the first group takes three seconds, the fifth request waits at least three seconds for admission. The reconstruction adds those three seconds to its admission, first token and completion times. It assumes that the next group starts immediately after the preceding group synchronizes. Changes in device state between groups can affect a continuous run.
+
+The `ARRIVALS` record gives the original group latencies, the reconstructed group latencies and the measured refill latencies. The analysis pairs responses by request within each timing pass. It reports the mean change and counts how many responses finish earlier, later or at the same time. GPU seconds count the same six measured intervals once each. The reconstructed wait changes the latency estimate while preserving GPU time. Treat the two passes and their 95th percentiles as descriptions of this single development queue.
+
 ## Prepare one Qwen3-8B dataset for all three drafters
 
 The shared dataset lets Compact, DSpark and DSpine learn from the same replies. Each training example contains one complete answer and the full prompt that led to it. For a follow-up, the prompt includes the earlier public Qwen answers. The loss mask selects only the current answer.
