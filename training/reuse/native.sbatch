@@ -187,6 +187,11 @@ function prepare_sglang() {
     sha=$(sha256sum < "${wheels[0]}" | cut -d' ' -f1)
     grep -q "^$sha " "$kernel/sha256"
     "$dev" -B -m zipfile -e "${wheels[0]}" "$work/kernel"
+    subdir=sm100
+    if [[ $gpu == H100* ]]; then subdir=sm90; fi
+    libraries=("$work/kernel/sgl_kernel/$subdir"/common_ops*.so)
+    test "${#libraries[@]}" = 1
+    test -s "${libraries[0]}" || { echo "Missing SGLang $subdir library" >&2; return 2; }
     mkdir -p "$work"/{cache,t,home}
     export APPTAINER_CACHEDIR="$work/cache" APPTAINER_TMPDIR="$work/t"
     apptainer build --sandbox "$work/rootfs" "$image"

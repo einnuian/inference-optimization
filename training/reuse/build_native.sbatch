@@ -9,6 +9,13 @@
 #SBATCH --time=05:00:00
 set -euo pipefail
 umask 077
+variant=${1:---development}
+case "$variant" in --development|--hopper) ;; *) exit 2 ;; esac
+dest_root=${2:-}
+if [[ $variant == --hopper ]]; then
+    test -d "$dest_root"
+    sha256sum --check --quiet release.sha256
+fi
 module load apptainer/1.4.5
 cd "${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}/research-reuse-dec12"
 base=$(realpath ../..)
@@ -21,9 +28,9 @@ git -C "$build/sglang-src" diff --quiet HEAD -- python/sglang/kernels/aot
 work=$(mktemp -d "$TMPDIR/aot.XXXXXXXX")
 cp -R "$build/sglang-src/python/sglang/kernels/aot" "$work/aot"
 
-# The upstream loader uses the precise sm100 path for both SM86 and SM89.
-# Keep its SM80 and SM89 targets. The Hopper build uses fast math.
-python3 - "$work/aot" <<'FLAGS'
+# The upstream loader uses sm90 on H100 and sm100 on CPU, SM86 and SM89.
+# Retain the original math flags and install paths for each target.
+python3 - "$work/aot" "$variant" <<'FLAGS'
 from pathlib import Path
 import sys
 base = Path(sys.argv[1])
@@ -33,14 +40,25 @@ def replace(path, before, after):
         raise ValueError(before)
     path.write_text(source.replace(before, after))
 main = base / "CMakeLists.txt"
-replace(main, "install(TARGETS common_ops_sm90_build LIBRARY DESTINATION sgl_kernel/sm90)", "")
 replace(main, 'install(TARGETS infllm_ops LIBRARY DESTINATION "sgl_kernel")', "")
 replace(base / "cmake/flashmla.cmake", 'install(TARGETS flashmla_ops LIBRARY DESTINATION "sgl_kernel")', "")
-prefix = "Python_add_library(common_ops_sm100_build"
-replace(main, prefix, 'list(FILTER SGL_KERNEL_CUDA_FLAGS EXCLUDE REGEX "^-gencode=arch=compute_(9|1)")\n' + prefix)
+skip = "infllm_ops flashmla_ops"
+if sys.argv[2] == "--hopper":
+    prefix = "Python_add_library(common_ops_sm90_build"
+    exclude = "(8|1)"
+    if ('"-gencode=arch=compute_90,code=sm_90"' not in main.read_text()
+            or "DESTINATION sgl_kernel/sm90)" not in main.read_text()):
+        raise ValueError("Missing upstream SM90 target")
+else:
+    prefix = "Python_add_library(common_ops_sm100_build"
+    exclude = "(9|1)"
+    skip += " common_ops_sm90_build"
+    replace(main, "install(TARGETS common_ops_sm90_build LIBRARY DESTINATION sgl_kernel/sm90)", "")
+replace(main, prefix, f'list(FILTER SGL_KERNEL_CUDA_FLAGS EXCLUDE REGEX "^-gencode=arch=compute_{exclude}")\n' + prefix)
 with main.open('a') as dst:
-    dst.write('\nset_target_properties(common_ops_sm90_build infllm_ops flashmla_ops PROPERTIES EXCLUDE_FROM_ALL TRUE)\n')
+    dst.write(f'\nset_target_properties({skip} PROPERTIES EXCLUDE_FROM_ALL TRUE)\n')
 FLAGS
+printf '%s\n' "$variant" > "$work/variant"
 mkdir "$work/deps" "$work/out" "$work/tools"
 cp -R "$build/build-tools"/{scikit_build_core*,pathspec*,packaging*,wheel*} "$work/tools/"
 # Check both CMake dependency lists before unpacking into the job directory.
@@ -87,8 +105,14 @@ echo "$CMAKE_ARGS"
 python3 -B -m pip wheel -v --no-deps --no-build-isolation --wheel-dir /work/out .
 python3 -B -m pip install --target /work/test --no-deps /work/out/*.whl
 PYTHONPATH=/work/test python3 -B -c 'import importlib.metadata as m;assert m.version("sglang-kernel")=="0.4.7"'
+if [[ $(cat /work/variant) == --hopper ]]; then
+    files=(/work/test/sgl_kernel/sm90/common_ops*.so)
+    test "${#files[@]}" = 1 && test -s "${files[0]}"
+    cuobjdump --list-elf "${files[0]}" > /work/elf.txt
+    grep -m1 -E 'sm_90(\.|a\.)' /work/elf.txt
+fi
 BUILD
-dest="$build/wheel-$SLURM_JOB_ID";mkdir "$dest"
+dest="${dest_root:-$build}/wheel-$SLURM_JOB_ID";mkdir "$dest"
 cp "$work"/out/*.whl "$dest/"
 cd "$dest"
 sha256sum *.whl | tee sha256

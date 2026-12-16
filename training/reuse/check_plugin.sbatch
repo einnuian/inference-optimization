@@ -26,6 +26,11 @@ work=$(mktemp -d "$TMPDIR/check-sgl.XXXXXXXX")
 mkdir "$work/t" "$work/cache" "$work/home"
 export APPTAINER_TMPDIR="$work/t" APPTAINER_CACHEDIR="$work/cache"
 "$root/envs/baselines-torch291-cu126/bin/python" -B -m zipfile -e "${files[0]}" "$work/kernel"
+if [[ ${2:-} == --hopper ]]; then
+    libraries=("$work/kernel/sgl_kernel/sm90"/common_ops*.so)
+    test "${#libraries[@]}" = 1
+    test -s "${libraries[0]}"
+fi
 installed="$study/native-qwen3-8b/sgl020"
 plugin=07f326a047f1d6c2f2a10451d80799499dad1406
 test "$(git -C "$study/peers/dspine-v1" rev-parse HEAD)" = "$plugin"
