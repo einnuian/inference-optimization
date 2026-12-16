@@ -10,7 +10,7 @@
 #SBATCH --time=02:30:00
 set -euo pipefail
 umask 077
-phase=${1:?Pass prepare for a CPU check, measure for a GPU run or verify for a CPU replay}
+phase=${1:?Select prepare, measure, verify or arrivals}
 study=${2:?Supply the frozen GSM8K study}
 private=${HPML_VERIFIED_ROOT:?Select a private directory containing source and runs}
 root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
@@ -27,7 +27,7 @@ args=()
 echo "Allocation $SLURM_JOB_ID on $(hostname), source $REUSE_COMMIT"
 case "$phase" in
     prepare) test "$#" = 2 ;;
-    verify)
+    verify|arrivals)
         test "$#" = 4
         test -s "$4/complete.json"
         args=(--gpu "$3" --out "$4") ;;
@@ -55,7 +55,7 @@ case "$phase" in
     *) exit 2 ;;
 esac
 OMP_NUM_THREADS=1 "$py" -B -m unittest test_stage_teacher test_width_switch test_switch_shapes \
-    test_packet_checks test_queue_decode test_queue_plan test_queue_results test_queue_panel
+    test_packet_checks test_queue_decode test_queue_plan test_queue_results test_queue_panel test_queue_arrivals
 if [[ $phase == measure ]]; then
     wait "$staged"
     root="$work/inputs"

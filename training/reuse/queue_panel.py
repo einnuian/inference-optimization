@@ -15,6 +15,7 @@ from .native_panel import finish
 from .packet_checks import PRODUCTS, validate
 from .packet_joint import relocate
 from .packet_layout import SWITCH_LAYOUTS
+from .queue_arrivals import analyze
 from .queue_plan import CONTROLS, EVALUATION, probes, register, select, trial_order
 from .queue_results import compare, reconcile
 from .queue_system import calibrate, evaluate, prepare
@@ -89,6 +90,7 @@ def verify(args,data):
     if any(digest(checks[k])!=digest(v) for k,v in result.items()):
         raise ArithmeticError("Changed selection, grading or result")
     print("VERIFIED",info["slurm"],digest(result),flush=True)
+    return receipt["sha256"]
 
 
 @torch.inference_mode()
@@ -123,7 +125,7 @@ def measure(args,data):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode",choices=("prepare","measure","verify"))
+    parser.add_argument("mode",choices=("prepare","measure","verify","arrivals"))
     parser.add_argument("--gpu",choices=GPUS)
     parser.add_argument("--out",type=Path)
     for name in ("root","study"):
@@ -138,7 +140,13 @@ def main():
         parser.error("Supply the GPU and run directory")
     if args.mode=="measure":
         measure(args,data)
-    verify(args,data)
+    expected = verify(args,data)
+    if args.mode=="arrivals":
+        path = args.out/"timing.jsonl"
+        report = analyze(records(path))
+        if sha_file(path)!=expected:
+            raise ValueError("Timing evidence changed after verification")
+        print("ARRIVALS",json.dumps(dict(timing_sha256=expected,results=report),allow_nan=False))
 
 
 if __name__=="__main__":

@@ -1616,9 +1616,23 @@ All 24 evaluation requests run in two settings. In the first, six groups of four
 
 The acceptance check reconstructs each path from the candidate tokens, parent links and target predictions. Each timed response must match the full audit and the tokens from running Qwen individually. The wall clock covers all prompt processing, scheduling and generation through the final synchronization. The per-round host intervals include work carried over from prior calls. Use the full elapsed time for cost estimates.
 
-The cost calculation charges every attempt and counts each group clock once. It reports time to admission, first token and completion from the common arrival time. It also estimates the number of requests needed to recover the calibration time at the observed traffic mix. Calibration includes the serial checks, probes and selection. Shared graph setup and the separate correctness audit appear outside the service clock.
+The cost calculation charges every attempt and counts each group clock once. Each request shares an arrival time with the other members of its group. The program reports time to admission, first token and completion. It also estimates the number of requests needed to recover the calibration time at the observed traffic mix. Calibration includes the serial checks, probes and selection. Shared graph setup and the separate correctness audit appear outside the service clock.
 
 The paired interval enumerates all 46,656 ways to draw six groups with replacement. Each draw keeps both timing passes together and selects the fastest fixed tree again. The single queue of 24 supplies a descriptive result. Both settings use previously studied development data.
+
+#### Compare response times for 24 simultaneous arrivals
+
+The original grouped measurements start a fresh clock for each group of four. The refill measurement starts one clock for all 24 requests. Each original latency describes its own arrival pattern.
+
+To compare the two scheduling rules on a common arrival clock, use the checkout containing `queue_arrivals.py`. Set the same variables as in the verification step and run the CPU analysis.
+
+```bash
+sbatch --parsable --output="$log" --cpus-per-task=4 --mem=20G "$run" arrivals "$panel" "$gpu" "$result"
+```
+
+The program verifies the original measurements before reconstructing the grouped schedule. It restores the queue's input order in both timing passes. Each group waits for the previous groups to finish. For example, if the first group takes three seconds, the fifth request waits at least three seconds for admission. The reconstruction adds those three seconds to its admission, first token and completion times. It assumes that the next group starts immediately after the preceding group synchronizes. Changes in device state between groups can affect a continuous run.
+
+The `ARRIVALS` record gives the original group latencies, the reconstructed group latencies and the measured refill latencies. The analysis pairs responses by request within each timing pass. It reports the mean change and counts how many responses finish earlier, later or at the same time. GPU seconds count the same six measured intervals once each. The reconstructed wait changes the latency estimate while preserving GPU time. Treat the two passes and their 95th percentiles as descriptions of this single development queue.
 
 ## Prepare one Qwen3-8B dataset for all three drafters
 
