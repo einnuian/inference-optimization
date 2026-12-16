@@ -2161,6 +2161,66 @@ done
 3. Check the final receipt against 2,304 updates, 7,639,710 starts, 53,198,004 supervised positions and 28,875,903 input tokens. Use `fixed-2304.pt` for both models. The validation-selected weights answer a separate question.
 4. Use one device for all six inference comparisons. Measure retrieval against its parameter control at 512 starts and report how the difference changes at 64 starts. Keep changes in training hardware separate from the inference results.
 
+## Expand Compact from seven to fifteen positions
+
+The seven learned position vectors share information through attention. Adding eight vectors changes that computation even before training starts. The nested mask lets the first seven queries attend to the same history and the same seven queries as before. Positions eight through fifteen can use all fifteen queries. Each mixer applies this rule. The later queries see the committed text and learned vectors. The answer labels enter only during scoring.
+
+### Test the first seven predictions
+
+1. Use the release procedure in [Run and verify](#run-and-verify) to stage revision `5ecbe5a8635c3bd53b53a03cb6f8e2823a205a43`. Set `match` to the completed Compact exposure comparison and `features` to the frozen validation features from job 14371435. Use a private directory for the results.
+
+```bash
+sbatch --output="$log" training/reuse/horizon_probe.sbatch "$match" "$features" "$private/horizon-check"
+```
+
+2. Compare the original seven positions with two 15-position copies. The two copies have identical parameters. One uses unrestricted attention and the other applies the nested mask. Multiply the new position vectors by $-7$ in a third copy to test whether the first seven predictions can depend on those vectors.
+3. From a checkout containing the export utility, reproduce the [paired comparison](../../measurements/results/qwen3-draft-reuse/compact-horizon-14455830.csv). Set `run` to the output directory for job 14455830. The utility verifies the source hashes. The CSV includes every window and omits token IDs and prompt text.
+
+```bash
+python -B -m training.reuse.horizon_export "$run" > "$private/horizon.csv"
+cmp "$private/horizon.csv" measurements/results/qwen3-draft-reuse/compact-horizon-14455830.csv
+python -B -m training.reuse.horizon_export "$private/horizon.csv"
+```
+
+### What the initial comparison establishes
+
+The CPU study uses BF16 and 128 shared validation windows per checkpoint. Each window begins at a fixed location in a reply. A match counts only if every previous token from the same proposal also matches Qwen. Three windows end before the seventh token.
+
+| Checkpoint | Consecutive matches, total | All seven correct out of 125 | Predictions changed by unrestricted expansion | Windows with a change in consecutive matches |
+| --- | ---: | ---: | ---: | ---: |
+| Compact after two passes | 189 | 2 | 42 | 0 |
+| Compact with up to 512 starts per reply | 199 | 1 | 41 | 2 |
+| Retrieval with 64 starts per reply | 178 | 2 | 41 | 2 |
+| Adapter with 64 starts per reply | 150 | 2 | 18 | 0 |
+
+The nested model preserved all 3,584 original token predictions. It also preserved their output vectors, including after perturbation. Unrestricted expansion changed 142 predictions across 48 of the 512 model and window combinations. Only four combinations changed the length of the accepted prefix. Changes after the first mismatch have no effect on a chain during that round.
+
+The probe isolates the mask before training. Later losses can still update shared parameters. Few sampled windows reach the eighth position. Measuring the value of the extra positions requires tracing the starts that a running drafter actually visits. Timing also needs to include the cost of projecting and checking the extra positions.
+
+### Compare two continuations from a single checkpoint
+
+The paired run keeps the training examples and every sampled start identical. Qwen supplies both models with the same hidden states and scores. When several windows include the same position, the program computes its vocabulary scores once. This changes the size of the matrix product relative to the earlier trainer. The two arms share that computation. The baseline for the 15-position model is the continued seven-position model in the same job.
+
+1. In the staged checkout, use a separate directory for the CPU check. Run one update of both models on the first eight training replies. The check reads the same 128 validation windows before and after the update, then saves and reloads both models.
+
+```bash
+sbatch --cpus-per-task=16 --constraint='mem512|mem1024' --output="$log" \
+    training/reuse/horizon_fit.sbatch pilot matched-4608 "$match" "$features" "$private/pilot-horizons"
+```
+
+2. For the 256-update experiment, record the parent selected on development data and the digest of its weights. Set `parent` to that key. For `read-512` and `adapter-512`, supply the directory containing the dense training release as the last argument. For other parents, set `dense` to the private experiment directory. Select the same parent weights for each hardware comparison.
+
+```bash
+sbatch --gres=gpu:1 --constraint='A6000|l40|l40s' --output="$log" \
+    training/reuse/horizon_fit.sbatch pair "$parent" "$match" "$features" "$private/horizons" "$dense"
+sbatch --gres=gpu:h100:1 --constraint=h100 --output="$log" \
+    training/reuse/horizon_fit.sbatch pair "$parent" "$match" "$features" "$private/horizons" "$dense"
+```
+
+3. In each job, check the two models against the same 2,048 distinct training rows. The run samples up to 64 or 512 starts per row according to the parent. Each optimizer starts fresh, clips the gradient norm at one and uses AdamW with coefficients 0.9 and 0.95 and weight decay 0.01. The learning rate increases linearly for 16 steps to the original final rate of $4\times 10^{-5}$ and then stays fixed. Every 32 steps the checkpoint stores both models and optimizer states together. A restart on the same device class resumes the pair.
+4. In `complete.json`, verify the training counts and inspect `position_norms` for the gradient on each learned position before clipping. The `new_weight` field gives the average fraction of the loss weight on positions eight through fifteen after normalizing each reply. The existing loss gives those positions 5.02% when all labels are valid and every preceding prediction by Qwen agrees with the reply. Early disagreements and short replies can reduce that fraction.
+5. For the original seven positions, compare `seven`, `fifteen` and `cropped` on the validation windows. The last two share the longer model’s trained weights. The cropped version keeps only its first seven positions. Compare these same three systems on complete answers with each search policy. A gain for the cropped version measures the effect on inherited predictions. The full version must also recover the cost of computing and verifying the extra positions.
+
 ## Compare Compact with the first DSpark and DFlash runs on H100
 
 This experiment trains the two-layer Compact model from scratch with the early-token objective. The [earlier RTX A6000 comparison](../../measurements/results/qwen3-draft-reuse/a6000-14372475.csv) tested branching with the same weights as the original chain. The new experiment keeps that architecture and objective while matching the two passes of data used for our local DSpark and DFlash exports.
