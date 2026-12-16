@@ -59,7 +59,7 @@ def main():
     p.add_argument("out",type=Path)
     p.add_argument("scratch",type=Path)
     args = p.parse_args()
-    args.out.mkdir(mode=0o700,exist_ok=False)
+    args.out.mkdir(mode=0o700,parents=True,exist_ok=False)
     for split in ("train","validation"):
         refs,_ = roster(args.states,split)
         path = args.out/(split+".zip")

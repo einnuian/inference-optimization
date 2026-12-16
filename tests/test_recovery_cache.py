@@ -3,11 +3,30 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
-from training.reuse.recovery_cache import build, item, stage
+from training.reuse.recovery_cache import build, item, main, stage
 
 
 class TestRecoveryCache(TestCase):
+    def test_nested_private_destination(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            dest = root/"source-revision"/"job"
+            refs = []
+            for i in (0,512):
+                raw = str(i).encode()
+                path = root/item(i)
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(raw)
+                refs.append(({i:({"sha":sha256(raw).hexdigest()},None)},{}))
+            with patch("sys.argv",["pack",str(root),str(dest),str(root)]), \
+                    patch("training.reuse.recovery_cache.roster",side_effect=refs):
+                main()
+                with self.assertRaises(FileExistsError):
+                    main()
+            self.assertEqual(sorted(x.name for x in dest.iterdir()),["train.zip","validation.zip"])
+
     def test_original_bytes_only(self):
         with TemporaryDirectory() as temp:
             p = Path(temp)
