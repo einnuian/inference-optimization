@@ -112,6 +112,29 @@ def collect(args, plan, current):
     return records, check_owner(clocks, args.gpu), receipts
 
 
+def tables(folder, results, meta, verify_only):
+    dest = folder/"complete.json"
+    files = {}
+    if not verify_only and dest.exists():
+        raise FileExistsError("Use verify for a finished timing run")
+    for name, records in results.items():
+        path = folder/(name+".csv")
+        buf = export(records).encode()
+        if verify_only:
+            if path.read_bytes() != buf:
+                raise ValueError(f"Reconstructed {name} differs from stored results")
+        else:
+            with path.open("xb") as stream:
+                stream.write(buf)
+        files[name] = sha_file(path)
+    receipt = dict(meta, files=files)
+    if verify_only:
+        if read(dest) != receipt:
+            raise ValueError("The experiment receipt differs from the replay")
+    else:
+        write_json(dest, receipt)
+
+
 def score(args):
     from transformers import AutoTokenizer
     data = read(args.out/"requests.json")
@@ -121,6 +144,8 @@ def score(args):
         raise ValueError("Frozen group plan changed")
     current = read(args.root/"teacher-snapshot.json")["path"]
     records, identity, receipts = collect(args, data, current)
+    if identity["target"] != TARGET or identity["release"] != args.out.parent.name:
+        raise ValueError("Different Qwen revision or code release")
     tok = AutoTokenizer.from_pretrained(current, local_files_only=True, trust_remote_code=False)
     items = question_block(verified(args.root, tok, args.study), data["count"])
     def grader(index, ids):
@@ -128,18 +153,14 @@ def score(args):
     cells = grouped(data, records, METHODS_ALL, grader)
     stats = summarize(data, cells, METHODS_ALL, SERIAL)
     pairs = contrasts(cells, data["count"], SERIAL, PAIRS)
-    files = {}
-    for name, table in (("totals", stats), ("comparisons", pairs)):
-        path = args.out/(name+".csv")
-        path.write_text(export(table))
-        files[name] = sha_file(path)
-    write_json(args.out/"complete.json", dict(identity=identity, plan=digest(data),
-               children=receipts, files=files, development=True))
+    tables(args.out, dict(totals=stats, comparisons=pairs),
+           dict(identity=identity, plan=digest(data), children=receipts, development=True),
+           args.action == "verify")
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("action", choices=("prepare", "controlled", "engine", "score"))
+    p.add_argument("action", choices=("prepare", "controlled", "engine", "score", "verify"))
     for key in ("root", "study", "match", "out"):
         p.add_argument("--"+key, type=Path, required=True)
     p.add_argument("--gpu", choices=GPUS, required=True)
@@ -154,7 +175,7 @@ def main():
         controlled(SimpleNamespace(**(vars(args) | {"count": plan["count"], "out": args.out/"controlled"})))
     elif args.action == "engine":
         native(args)
-    elif args.action == "score":
+    elif args.action in ("score", "verify"):
         score(args)
     else:
         prepare(args)

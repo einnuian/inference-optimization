@@ -1,5 +1,7 @@
 """Verify common device identity, execution order and frozen prompts."""
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
@@ -7,6 +9,23 @@ from training.reuse import packet_joint as j
 
 
 class Joint(TestCase):
+    def test_read_only_verification(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = dict(totals=[dict(rows=42)], comparisons=[dict(speed=1.)])
+            meta = dict(children=["one", "two"])
+            j.tables(root, data, meta, False)
+            original = {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in root.iterdir()}
+            j.tables(root, data, meta, True)
+            with self.assertRaises(FileExistsError):
+                j.tables(root, data, meta, False)
+            with self.assertRaisesRegex(ValueError, "receipt"):
+                j.tables(root, data, dict(children=[]), True)
+            data["totals"][0]["rows"] = 17
+            with self.assertRaisesRegex(ValueError, "totals"):
+                j.tables(root, data, meta, True)
+            self.assertEqual(original, {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in root.iterdir()})
+
     def test_relocating_a_private_copy_preserves_receipts(self):
         paths = dict(target="/shared/"+j.TARGET, dspine="/released/dspine")
         data = dict(paths=paths, inputs=[[1], [2]])
