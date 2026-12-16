@@ -96,9 +96,12 @@ def choose(rows, blocked):
     chosen = {}
     for task, (groups, n) in QUOTAS.items():
         strata = [sorted(pool[task, g], key=order) for g in groups]
-        # If one category runs short after screening, rotate vacancies among
-        # the least represented categories. Retain each original label.
         counts = [min(n, len(s)) for s in strata]
+        if task != "mt-bench" and min(counts) < n:
+            missing = dict(zip(groups, counts, strict=True))
+            raise ValueError(f"Length band shortfall for {task}: {missing}")
+        # Only MT-Bench has a finite category reserve. Rotate any vacancies
+        # among the least represented categories and retain original labels.
         while sum(counts) < n*len(groups):
             available = [i for i, s in enumerate(strata) if counts[i] < len(s)]
             if not available:

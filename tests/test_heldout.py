@@ -43,11 +43,17 @@ class Heldout(unittest.TestCase):
 
     def test_explicit_shortfall(self):
         data = pool()
-        blocked = {k for k, r in data.items() if r.task == "gsm8k" and r.group == BANDS[0]}
-        with self.assertRaises(ValueError):
-            choose(data, blocked)
+        for task in ("gsm8k", "humaneval"):
+            blocked = {k for k, r in data.items() if r.task == task and r.group == BANDS[0]}
+            # The remaining bands can fill the total, yet would change the estimand.
+            for i in range(40):
+                data[str(i)] = Request(str(i), task, BANDS[1], True, str(i))
+            with self.assertRaisesRegex(ValueError, "Length band shortfall"):
+                choose(data, blocked)
         with self.assertRaises(ValueError):
             choose(data, {"missing"})
+        with self.assertRaisesRegex(ValueError, "Insufficient screened inputs"):
+            choose(data, {k for k, r in data.items() if r.task == "mt-bench"})
 
     def test_category_reassignment(self):
         data = pool()
