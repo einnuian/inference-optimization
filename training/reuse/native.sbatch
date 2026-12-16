@@ -17,7 +17,11 @@ base=$(dirname "$root")
 study="$root/research-reuse-dec12"
 program=native_panel
 extra_bind=()
-if [[ ${1:-} == --verification ]]; then
+if [[ ${1:-} == --quality ]]; then
+    program=quality_panel
+    design=quality
+    shift
+elif [[ ${1:-} == --verification ]]; then
     program=verified_panel
     design=${2:?Pass p1, p2 or p3}
     shift 2
@@ -89,8 +93,12 @@ export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1 PYTHONNOUSERSITE=1 PYTHONPATH="$PWD"
 export VLLM_CACHE_ROOT="$work/vllm" TORCHINDUCTOR_CACHE_DIR="$work/inductor"
 export TRITON_CACHE_DIR="$work/triton" REUSE_COMMIT=$(basename "$PWD")
 out="$study/native-runs/$REUSE_COMMIT/$gpu-$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
-if [[ $program == verified_panel ]]; then
-    case "$design:$profile:${#mode[@]}" in p1:depth:0|p2:dspine-depth:1|p3:depth:0) ;; *) exit 2 ;; esac
+if [[ $program == verified_panel || $program == quality_panel ]]; then
+    case "$design:$profile:${#mode[@]}" in
+        p1:depth:0|p2:dspine-depth:1|p3:depth:0) ;;
+        quality:dspine-depth:0) test "$count" = 24 ;;
+        *) exit 2 ;;
+    esac
     private=${HPML_VERIFIED_ROOT:?Select a private directory containing source and runs}
     test "$PWD" -ef "$private/source/$REUSE_COMMIT"
     extra_bind=(--bind "$private:$private")
@@ -129,6 +137,10 @@ if [[ $profile == compact || $profile == retrieval-* ]]; then
     PYTHONPATH=.:tests "$dev" -B -c 'from test_history_graph import parity; print("GPU COPY CHECKS", parity("cuda"))'
 fi
 args=(--gpu "$gpu" --root "$root" --study "$panel" --out "$out")
+if [[ $program == quality_panel ]]; then
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_quality_panel
+    args+=(--reference "${HPML_REFERENCE:?Select the original 24-question run}")
+fi
 if [[ $program == verified_panel ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_verified_search test_verified_panel
     args+=(--design "$design")
@@ -208,12 +220,20 @@ case "$profile" in
     serving) methods=(vllm/target vllm/dspark vllm/dspark-open-11 vllm/dflash-author) ;;
     compact|fold|scores|retrieval-256|retrieval-2304|retrieval-width-4[234]|cache|depth|adaptive|width|forecast) methods=(controlled) ;;
     dspark) methods=(vllm/target vllm/dspark controlled vllm/dspark-open-11) ;;
-    dspine|dspine-cache|dspine-depth|dspine-adaptive|dspine-width|dspine-forecast) prepare_sglang; methods=(sglang/target controlled sglang/dspine) ;;
+    dspine|dspine-cache|dspine-depth|dspine-adaptive|dspine-width|dspine-forecast)
+        if [[ $program == quality_panel ]]; then
+            run_native_method controlled || failed_quality=1
+            prepare_sglang
+            methods=(sglang/target sglang/dspine)
+        else
+            prepare_sglang
+            methods=(sglang/target controlled sglang/dspine)
+        fi ;;
     joint) prepare_sglang; methods=(vllm/target sglang/target vllm/dspark controlled
                                    sglang/dspine vllm/dspark-open-11 vllm/dflash-author) ;;
 esac
 # The mirrored design starts a fresh process for each native repeat on the same card.
-failed=0
+failed=${failed_quality:-0}
 if (( ${#mode[@]} )); then
     while IFS=$'\t' read -r method phase; do
         if ! run_native_method "$method" "$phase" </dev/null; then
