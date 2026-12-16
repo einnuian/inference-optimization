@@ -185,6 +185,37 @@ Each percentage measures the expected reduction in Qwen calls under that interve
 
 The [math sensitivity analysis](recovery-effects-14457259.csv) and [Compact sensitivity analysis](recovery-effects-14457260.csv) also cover rates of 0.10, 0.50 and 1.00. The paired intervals use 10,000 resamples of whole replies within the original strata. They describe variation across prompts conditional on the saved answers and the intervention. The 512 training replies and the 128 development replies have separate rows. A second reconstruction for training matched every step and miss type across all 63,309 training starts. Both analyses share the same reference tree implementation.
 
+## How Compact can avoid seven full-vocabulary corrections
+
+Compact's original recursive search needs 2,468 Qwen calls on 64 training replies. The existing parallel search needs 2,588. A new method using the probabilities of several possible predecessors needs **2,470**. The result closes 118 of the 120 extra calls. The remaining question is whether the new method can produce its tree faster on the GPU.
+
+### Why the predecessor matters
+
+Suppose Compact first expects “a” and prepares the next list of tokens for that choice. If Qwen follows a branch that says “an”, the next list may omit an appropriate continuation. The example illustrates the decision. The counts below use actual Qwen token IDs.
+
+At 815 first misses on the recursive path, Qwen had followed a different predecessor and the next token was missing from the list. Supplying the recorded predecessor to the original calculation restored the missing token in 456 cases, or 55.95%. The diagnostic uses the recorded predecessor. A live drafter has to estimate that predecessor before verification. The result isolates one reason a useful branch can end early.
+
+The proposed method starts with 64 candidate tokens per position. Every token receives a score under each possible preceding token. The method propagates probabilities from the last confirmed token and keeps the 16 successors with the highest total probability at each position. During search, each edge keeps its own parent's conditional probability among all 64 successors. The search selects 31 candidate nodes for verification. The drafter uses one projection across the full vocabulary to produce its initial scores. All subsequent corrections operate on the smaller lists.
+
+| Rule | Qwen calls | Restored tokens out of 815 | Longer steps at those misses |
+| --- | ---: | ---: | ---: |
+| Original recursive search | 2,468 | 0 | 0 |
+| Original parallel search | 2,588 | 175 | 77 |
+| Keep 16 using one path and preserve the original probabilities | 2,497 | 60 | 29 |
+| Keep 16 using all paths and normalize over 16 | 2,487 | 289 | 150 |
+| Keep 16 using all paths and preserve the original probabilities | **2,470** | 289 | 148 |
+| Search all 64 candidates at each position | 2,468 | 457 | 148 |
+
+The final two columns use the original starts. The call column follows each method's own path through the reply. The last row restores another 168 tokens compared with the proposed method. Both produce a longer step at 148 of those misses. Even when a useful token appears in a list, Qwen can accept it only if the tree retains the entire path to it.
+
+### What the controls establish
+
+Compared with the original parallel method, the proposed method saves **4.56%** of calls. The paired 95% interval spans 3.59% to 5.55%. Keeping the probability convention fixed, using all paths saves 27 calls over the single path, or 1.08% (0.50% to 1.67%). Keeping the selected tokens fixed, preserving their probabilities among all 64 successors saves 17 calls, or 0.68% (0.21% to 1.16%). Each estimate compares one control with the same final method.
+
+Against the original recursive search, the proposed method wins on 23 replies, ties on 20 and loses on 21. The interval spans 0.99% more calls to 0.86% fewer. Assume prompt processing takes the same time. At the observed counts, the proposed method breaks even when its mean verification round takes 0.081% less time. A GPU measurement must include candidate selection, search, verification and updating the accepted prefix.
+
+CPU job `14457495` ran revision `9b8f7ac`. The [counts](pool-totals-14457495.csv) and [comparisons](pool-effects-14457495.csv) cover 7,667 possible starts in the first training shard. The original trajectories agree at every start with job `14457260`. We resampled 64 replies in pairs within seven sources 10,000 times with seed 20261213. The [reproduction steps](../../../training/reuse/README.md#form-the-16-token-shortlist-from-a-larger-pool) include the two additional comparisons. The SHA-256 of the private input to those comparisons is `732cb260e419d1d615c0c72c31e8d4e49354da20f88818c96901a6150f57ed14`. The training replies support method development. The intervals describe variation across these replies.
+
 ## What changed Qwen’s answer on the CPU
 
 We replayed the first disagreements among serial Qwen in our implementation, ordinary SGLang and native DSpine in SGLang. The 24 development questions yielded 28 distinct prefixes on 19 questions. We also checked the preceding positions and one midpoint for each of the five questions with identical answers. The [61 observations](qwen-cpu-positions-14455359.csv) use the same BF16 Qwen3-8B weights throughout.
