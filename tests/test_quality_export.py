@@ -8,6 +8,8 @@ from training.reuse.quality_export import margin, summarize
 
 def rows(name):
     folder = Path(__file__).resolve().parents[1]/"measurements/results/qwen3-draft-reuse"
+    if not folder.exists():
+        raise unittest.SkipTest("Measurement records stay outside cluster code releases")
     with (folder/("qwen-cpu-"+name+".csv")).open() as f:
         return list(csv.DictReader(f))
 
@@ -36,6 +38,17 @@ class QualityEvidence(unittest.TestCase):
         self.assertEqual(len({float(x["fp32_head_margin"]) for x in raw
                               if x["history"] == "one" and x["prompt_width"] == "89"}), 1)
         self.assertTrue(all(int(x["incremental_choice"]) == int(x["history"] == "one") for x in raw))
+
+    def test_forcing_the_two_different_positions(self):
+        values = rows("choices-14455926")
+        self.assertEqual(len(values), 8)
+        for row in values:
+            early = row["position"] == "47"
+            incremental = row["schedule"] == "incremental"
+            expected = incremental if early else row["forced"] == "has"
+            self.assertEqual(row["status"] == "correct", expected)
+            self.assertEqual(row["next_difference"], {"Jeremy": "64", "he": "71"}.get(row["forced"], ""))
+            self.assertEqual(float(row["gap"]), .125 if early else (0 if incremental else .25))
 
     def test_margin_follows_the_two_identified_tokens(self):
         x = dict(chosen=4, ids=[4, 8, 5], gap=.25)

@@ -1,4 +1,4 @@
-"""Audit the three CPU diagnostics and export score gaps without token IDs."""
+"""Audit the CPU diagnostics and export score gaps without token IDs."""
 from __future__ import annotations
 
 from collections import Counter
@@ -107,18 +107,57 @@ def summarize(rows):
                    maximum=max(float(r["upcast_gap"]) for r in data))
 
 
+CHOICES = "5505c50b792acd622d5b59a1915d81b6ba8c7c913510baa7d2b6f80f720104d1"
+WORDS = {27118: "Jeremy", 566: "he", 702: "has", 1030: "had"}
+
+
+def interventions(folder, previous):
+    """Verify shared histories, natural continuations and forced decisions."""
+    from .forced_choice import summarize as contrast
+    receipt, rows = verified(folder, CHOICES, "sha256")
+    env = receipt["identity"]
+    if (env["width"] != WIDTH or env["previous"] != EVIDENCE or env["job"] != "14455926"
+            or receipt["results"] != contrast(rows)):
+        raise ValueError("Inconsistent crossed token choices")
+    _, prior = verified(previous, EVIDENCE, "sha256")
+    prefix, scores = common(prior)
+    late = [x["completion"][:70] for x in prior if x["prefix"] == 70]
+    if not late or any(y != late[0] or y[:46] != prefix or y[46] != 566 for y in late):
+        raise ValueError("The late control did not follow the specified branch")
+    for r in rows:
+        j, t, path = r["position"], r["forced"], r["completion"]
+        history = prefix if j == 47 else late[0]
+        if (path[:j-1] != history or path[j-1] != t or r["prefix"] != digest(history)
+                or j == 47 and r["scores"] != scores[r["schedule"]]):
+            raise ValueError("A supplied history or original prediction changed")
+        chosen = r["scores"]["chosen"]
+        if t == chosen:
+            source = 369 if j == 47 else t
+            ref, = [x for x in prior if x["forced"] == source and x["schedule"] == r["schedule"]]
+            if path != ref["completion"] or r["status"] != ref["status"]:
+                raise ValueError("An unmodified continuation changed")
+        same, = [x for x in rows if x["forced"] == t and x["schedule"] != r["schedule"]]
+        other = same["completion"]
+        yield dict(question=4187, position=j, schedule=r["schedule"], preferred=WORDS[chosen],
+                   gap=r["scores"]["gap"], forced=WORDS[t], tokens=len(path), status=r["status"],
+                   next_difference=first(path, other)+1 if path != other else "")
+
+
 def main():
     import argparse
     p = argparse.ArgumentParser()
     for k in ("pilot", "schedules", "width", "out"):
         p.add_argument(k, type=Path)
+    p.add_argument("--choices", type=Path)
     args = p.parse_args()
     prior, rows = verified(args.pilot, PILOT, "evidence")
     probes = list(positions(rows))
     print(export(list(summarize(probes))), end="")
-    for name, data in (("positions-14455359", probes),
-                       ("schedules-14455737", conditions(args.schedules, prior)),
-                       ("readout-14455870", readouts(args.width, args.schedules))):
+    tables = [("positions-14455359", probes), ("schedules-14455737", conditions(args.schedules, prior)),
+              ("readout-14455870", readouts(args.width, args.schedules))]
+    if args.choices:
+        tables.append(("choices-14455926", interventions(args.choices, args.schedules)))
+    for name, data in tables:
         with (args.out/("qwen-cpu-"+name+".csv")).open("x") as f:
             f.write(export(list(data)))
 

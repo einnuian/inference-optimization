@@ -59,6 +59,21 @@ With either prompt computation, grouping the 13 tokens reversed the BF16 choice.
 
 The [study instructions](../../../training/reuse/README.md#test-whether-a-common-prefix-leads-to-the-same-answer) describe the source checks, CPU interventions and paired GPU diagnostics.
 
+### Which choice changed the question Qwen answered
+
+The [eight controlled continuations](qwen-cpu-choices-14455926.csv) from job 14455926 separate the word choice from the saved internal states. Qwen received the same early input through token 14 under both schedules. It then reproduced every token through position 46 without intervention.
+
+| Position | Supplied word | Incremental | Split | Next difference with the word fixed |
+| --- | --- | --- | --- | --- |
+| 47 | Jeremy | Correct | Wrong | 64 |
+| 47 | he | Correct | Wrong | 71 |
+| 71 | has | Correct | Correct | None |
+| 71 | had | Wrong | Wrong | None |
+
+Forcing the same word at position 47 left the grade difference intact. For the last two rows, both schedules received the same 70 prior tokens, including “he” at 47. At position 71 the incremental schedule tied “has” with “had” and chose “has.” The split schedule preferred “had” by 0.25 in log probability. For each forced choice the two schedules generated identical continuations.
+
+With “has,” Qwen calculated the remaining amount of 2,700. With “had,” Qwen answered a question about the starting amount of 6,000. The position-71 intervention changed the grade under both schedules on this particular history. Agreement on the first differing word alone would leave the later numerical sensitivity unresolved. The experiment covers one selected arithmetic question on a CPU.
+
 ## Branching with our drafter and the released drafters
 
 We train a drafter called Compact from scratch. We initialize its 68.3 million parameters randomly and freeze Qwen3-8B. [Job 14372475](a6000-14372475.csv) compares our original drafter at update 2,304 with its first branching variants on one RTX A6000. All five versions returned the same 2,146 tokens as serial Qwen, including the 128-token cutoffs. Each method matched ordinary Transformers on 10 of the 20 requests.
