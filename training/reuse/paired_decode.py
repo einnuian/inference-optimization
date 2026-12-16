@@ -31,7 +31,7 @@ class Request:
         return len(self.answer) < cap and self.answer[-1] not in eos
 
 
-def start(engine, owner, prompt, draft, cap, eos):
+def start(engine, owner, prompt, draft, cap, eos, *, first=None):
     n = prompt.size(1)
     bank = engine.banks[owner]
     if (prompt.shape != (1, n) or n < 1 or cap < 1 or n+cap+63 > engine.capacity
@@ -44,6 +44,8 @@ def start(engine, owner, prompt, draft, cap, eos):
     tokens[:, :n] = prompt
     tokens[:, n] = y.logits[:, -1].argmax(-1)
     r = Request(owner, cache, draft, tokens, [int(tokens[0, n])], [])
+    if first is not None:
+        first(owner)
     if draft is not None and r.active(cap, eos):
         draft.begin(tokens, y, pos, n)
     return r
@@ -126,7 +128,10 @@ def advance(bank, request, top, output, evidence, cap, eos, audit):
 
     request.buffer[:, begin+1:begin+1+n] = take(top)
     draft = request.draft
-    if draft is not None:
+    if hasattr(draft, "append_raw"):
+        c = draft.model.c
+        draft.append_raw([take(output.hidden_states[j+1])[0, -c.window:] for j in c.taps], n)
+    elif draft is not None:
         states = [take(output.hidden_states[j+1]) for j in draft.model.target_layer_ids]
         draft.slices.append(torch.cat(states, dim=-1))
 
@@ -140,6 +145,11 @@ def verify_round(engine, active, policy, cap, eos, joint, audit, finished, *, li
     proposed = group(active) if group is not None else [None]*len(active)
     items = [proposal(engine, r, policy, len(active), k, prepared=p)
              for r, k, p in zip(active, limits, proposed, strict=True)]
+    return verify_blocks(engine, active, items, cap, eos, joint, audit, finished)
+
+
+def verify_blocks(engine, active, items, cap, eos, joint, audit, finished):
+    """Share one target call and one host synchronization over the active requests."""
     blocks = [b for b, _ in items]
     if joint:
         outputs = engine.verify(blocks)
