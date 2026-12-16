@@ -25,12 +25,12 @@ STUDY = "compact-nested-15-v1"
 SLOTS = (7, 15)
 
 
-def signature(args, sha, indices):
+def signature(args, sha, indices, *, release=None):
     return dict(study=STUDY, source=args.parent, weights=sha, teacher=TARGET, data=DATA_SHA,
                 validation=FEATURES, order=digest(indices), seed=SEED, anchors=SOURCES[args.parent],
                 steps=1 if args.gpu == "cpu" else COUNT, warmup=WARMUP, peak_lr=MAX_LR,
                 batch=BATCH, chunk=CHUNK, device=args.gpu, torch=str(torch.__version__),
-                widths=list(SLOTS), release=os.environ["REUSE_COMMIT"])
+                widths=list(SLOTS), release=os.environ["REUSE_COMMIT"] if release is None else release)
 
 
 def check_curve(history, spec, rows, indices, *, complete):
