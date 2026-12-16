@@ -1759,3 +1759,39 @@ cd "$private/source/0924fab9a5598f845f8757f3ea31941b8ea0978e"
 sbatch --parsable --output="$log" training/reuse/recovery_pilot.sbatch \
     "$states" "$grids" "$match"
 ```
+
+### Run the four continuations on the same inputs
+
+The CPU pilot in job `14457314` verified 68,254,720 trainable parameters. Every model changed after the update. The recomputed Qwen prediction matched all 1,016 stored labels in the pilot. The training schedule from job `14457307` agrees at all 63,309 starts with both the advance and the type of miss from analysis job `14457260`. Both reconstructions use the same tree reference.
+
+1. Stage the cache and training releases as above. Set `project` to a private scratch directory and keep the original `states`, `match` and `log` variables. Build separate archives for training and validation. Each file inside an archive must match its original capture checksum.
+
+```bash
+cache_rev=0a25d5890f6818bd92782501827b641f8aaefe3f
+cd "$private/source/$cache_rev"
+sbatch --parsable --output="$log" training/reuse/recovery_cache.sbatch "$states" "$project/cache"
+```
+
+2. After checking both archives, set `cache_job` to the successful job number. Job `14457366` prepared the original pair. The registered schedule has SHA-256 `49cc4720f364ea043187f9af3b1243ce7f0b8b1f5c567be020e81bfd3c75c493`. The training script checks the schedule, original inputs, weight files and membership before the first update.
+
+```bash
+schedule="$private/recovery-source/e9358096cd8c25c4ad8deade892ebb0851d24d41/14457307-0/schedule.json"
+archives="$project/cache/$cache_rev/$cache_job-0"
+cd "$private/source/2e70921ee02b6e47c1801e340945f39fb645c00e"
+fit=training/reuse/recovery_train.sbatch
+inputs=("$states" "$match" "$schedule" "$archives" "$project/fit")
+sbatch --parsable --output="$log" --time=06:30:00 --cpus-per-task=16 --mem=64G \
+    --constraint='mem512|mem1024' "$fit" cpu "${inputs[@]}"
+sbatch --parsable --output="$log" --time=01:40:00 --constraint='A6000|l40|l40s' \
+    --gres=gpu:1 "$fit" dev "${inputs[@]}"
+sbatch --parsable --output="$log" --time=01:40:00 --constraint=h100 \
+    --gres=gpu:h100:1 "$fit" h100 "${inputs[@]}"
+```
+
+3. In the run directory, inspect `concentration.json` for the largest weight and effective number of weighted labels per reply. The latter equals the inverse sum of squared weights. The records in `complete.json` give the gradient norm and clipping factor at every step. Steps 1, 32 and 64 also record cosine similarities for every model pair. These values show how closely the gradients align and how closely the resulting parameter changes align.
+
+4. If a run pauses before completion, check `resume.json` against `resume.pt`. Append the previous run directory as the final argument to the matching command. Use the same release and device type. The trainer restores all four optimizers and continues in a new directory.
+
+5. After training, check `development.json` against the completed training receipt. The evaluator reopens the four fixed checkpoints. It compares each model with the frozen parent on all 128 development replies. GPU runs compare every 31-node tree with the reference and check the first and last proposals on each reply against direct execution. These outputs measure verification calls along recorded Qwen replies. The physical training time includes shared operations and diagnostics across the four models. Report that time separately from generation.
+
+The original CPU, development GPU and H100 jobs are `14457411`, `14457412` and `14457413`. The original CPU pilot, cache and training runs use node `ins042`. The archive and training checks preserve the original byte contents even when the cluster assigns a different node.
