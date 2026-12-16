@@ -92,7 +92,7 @@ def distill(model, target, row, cuts, mode):
 def backward_prefix(model, target, row, cuts, batch, chunk=64):
     """Accumulate vocabulary gradients with the same whole-reply loss as distill.
 
-    Each chunk contains complete seven-token windows. The relative weight of a
+    Each chunk contains complete prediction windows. The relative weight of a
     chunk depends on the first disagreement in each window and its valid tail.
     Weighting chunks by count alone would change the training objective.
     """

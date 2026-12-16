@@ -10,7 +10,7 @@ from training.reuse.artifacts import digest
 from training.reuse.native_panel import make_record
 from training.reuse.native_score import draws, pairs, summary
 from training.reuse.verified_arms import (BRANCH, FACTORIAL, MATCH, PADDED, SERIAL,
-                                         grid_checks, names, spine_graphs)
+                                         check_ranked_ids, grid_checks, names, spine_graphs)
 from training.reuse.verified_panel import branches, counters, plan, prompt_order
 from training.reuse.verified_score import agreement, check_paths, validate_row
 
@@ -26,6 +26,19 @@ def example():
 
 
 class VerifiedPanel(unittest.TestCase):
+    def test_cpu_reference_indexes_copied_candidates(self):
+        from training.reuse.best import reference
+        grid = torch.randn(1, 15, 16, 16).log_softmax(-1)
+        tree = reference(grid, 31)
+        candidates = torch.arange(15*16).view(1, 15, 16)
+        expected = tree.tokens(candidates)
+        # Only the explicit transfer exposes tensor operations on these wrappers.
+        check_ranked_ids(NS(cpu=lambda: expected), tree, NS(cpu=lambda: candidates))
+        with self.assertRaises(ValueError):
+            check_ranked_ids(NS(cpu=lambda: expected+1), tree, NS(cpu=lambda: candidates))
+        if torch.cuda.is_available():
+            check_ranked_ids(expected.cuda(), tree, candidates.cuda())
+
     def test_common_exposure_and_factorial(self):
         self.assertEqual([len(names(k)) for k in ("p1", "p2", "p3")], [12, 19, 13])
         self.assertTrue(all("graph-7" in arms for arms in MATCH.values()))

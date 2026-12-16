@@ -8,6 +8,8 @@ import torch
 
 from ..candidate_retention import sha_file, write_json
 from . import history_benchmark as history
+from . import rank31
+from . import pool_gpu
 from .artifacts import GPUS, digest, read, source, target_model
 from .graphdraft import prepare
 from .grouped_qwen import CacheQwen
@@ -20,12 +22,14 @@ from .verified_arms import (COHORTS, LOCAL, SERIAL, grid_checks, names, spine_gr
 
 
 def plan(args, design, count):
+    if design in ("rank31", "pool31") and count != 24:
+        raise ValueError("Use all 24 math questions for this comparison")
     if count not in (24, 30) or design not in COHORTS:
         raise ValueError("Use a registered development panel")
     native = design == "p2"
     profile = "dspine-depth" if native else "depth"
     data = requests(args.root, args.study, count, profile, mirrored=native)
-    if not native:
+    if not native and design != "rank31":
         del data["paths"]["dspine"]
     longest = max(map(len, data["warm"] + data["inputs"]))
     capacity = max(2304, ((longest + CAP + 32 + 63)//64)*64)
@@ -46,12 +50,13 @@ def components(args, data, target, warm):
     methods = {SERIAL: None}
     design = data["design"]
     checks = {}
-    if design == "p2":
+    if design in ("p2", "rank31"):
         parts, revision = load_rival(args.root, "dspine", target.original)
         if revision != Path(data["paths"]["dspine"]).name:
             raise ValueError("Different DSpine revision")
-        drafts = spine_graphs(parts, target)
-        checks["grids"] = grid_checks(drafts, target, warm)
+        ranking = design == "rank31"
+        drafts = (rank31.drafts if ranking else spine_graphs)(parts, target)
+        checks["grids"] = grid_checks(drafts, target, warm, ranking=ranking)
         methods.update({"dspine/"+p: g for p, g in drafts.items()})
     else:
         hashes, models = students(args, design, load=True)
@@ -61,6 +66,9 @@ def components(args, data, target, warm):
             model = models[key].cuda()
             if key in LOCAL:
                 drafts = prepare(model, LOCAL[key], policies, target)
+            elif design == "pool31":
+                drafts = pool_gpu.drafts(model, target)
+                checks["graphs"] = pool_gpu.checks(drafts, target, warm)
             else:
                 group = history.methods_for(model, target, target.original, capture=True, policies=policies)
                 rules = {p: history.RULES[p] for p in policies if p in history.RULES}
@@ -107,7 +115,7 @@ def branches(events):
 def runtime(net, capacity, design):
     target = CacheQwen(net, capacity=capacity, fixed=True, ordered=True)
     target.uniform_norm = target.uniform_silu = True
-    target.capture([1, 16, 24, 32] if design == "p2" else [1, 8])
+    target.capture({"p2": [1, 16, 24, 32], "rank31": [1, 16, 32]}.get(design, [1, 8]))
     target.capture_tree(k=31, shared=True)
     return target
 
@@ -205,7 +213,7 @@ def main():
     elif args.action == "preflight":
         source(args.root)
         weights, _ = students(args, args.design, load=True, device="cpu")
-        for count in (24, 30):
+        for count in ((24,) if args.design in ("rank31", "pool31") else (24, 30)):
             data = plan(args, args.design, count)
             if data["students"] != weights:
                 raise ValueError("Student preflight mismatch")

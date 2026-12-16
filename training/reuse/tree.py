@@ -187,8 +187,8 @@ class Proposal:
         if four and (mode != "tree-best31-flex" or depth is not None or nodes is not None):
             raise ValueError("Use four-parent search with the full score grid and 31 nodes")
         self.four = four
-        if nodes is not None and (mode != "tree-best31-flex" or depth is not None or nodes not in (47, 63)):
-            raise ValueError("Wider trees use the full DSpine pass and a dedicated verifier graph")
+        if nodes is not None and (mode != "tree-best31-flex" or depth is not None or nodes not in (7, 15, 47, 63)):
+            raise ValueError("Variable tree widths use the full DSpine pass and a dedicated verifier graph")
         if depth is not None and (mode != "tree-best31-flex" or depth not in (15, 23, 31)):
             raise ValueError("Expected a 31-node DSpine tree with a supported depth")
         self.depth, self.nodes = depth, nodes
@@ -196,6 +196,7 @@ class Proposal:
         self.write_layer = bridge.write_layer
         self.mode = mode
         self.divisor = 1.
+        self.slot_scale = None
         self.tree = None
 
     def select(self, scores, stash, ids):
@@ -237,6 +238,10 @@ class Proposal:
                     raise ValueError("Depth controls need the entire 31-position proposal")
                 scores = scores[:self.depth]
             ranking = scores if self.divisor == 1. else scores.float()/self.divisor
+            if self.slot_scale is not None:
+                if self.divisor != 1. or self.depth != 31 or self.slot_scale.shape != (31, 1, 1):
+                    raise ValueError("Per-position scaling requires the unscaled 31-position tree")
+                ranking = scores.float()*self.slot_scale
             self.tree = search_tree(ranking[None], self.nodes or rows, four=self.four)
         else:
             self.tree = pack(scores[None], rows=rows, **MODES[self.mode])

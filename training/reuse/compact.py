@@ -91,6 +91,8 @@ class Compact(nn.Module):
         x = x[:, None] + self.positions.to(x.dtype)
         ctx = rms(bank + self.history.to(bank.dtype))
         mask = F.pad(valid, (0, c.slots), value=True)[:, None, None, :]
+        if hasattr(self, "slot_visibility"):
+            mask = mask & self.slot_visibility
         for layer in self.mixers:
             x = layer(x, ctx, mask)
         return rms(x), bank, valid, indexes

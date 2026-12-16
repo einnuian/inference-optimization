@@ -17,13 +17,17 @@ base=$(dirname "$root")
 study="$root/research-reuse-dec12"
 program=native_panel
 extra_bind=()
-if [[ ${1:-} == --quality ]]; then
+if [[ ${1:-} == --packets ]]; then
+    program=packet_joint
+    design=packets
+    shift
+elif [[ ${1:-} == --quality ]]; then
     program=quality_panel
     design=quality
     shift
 elif [[ ${1:-} == --verification ]]; then
     program=verified_panel
-    design=${2:?Pass p1, p2, p3 or updates}
+    design=${2:?Pass a registered verification study}
     shift 2
 elif [[ ${1:-} == --isolated ]]; then
     program=score_isolated
@@ -93,10 +97,12 @@ export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1 PYTHONNOUSERSITE=1 PYTHONPATH="$PWD"
 export VLLM_CACHE_ROOT="$work/vllm" TORCHINDUCTOR_CACHE_DIR="$work/inductor"
 export TRITON_CACHE_DIR="$work/triton" REUSE_COMMIT=$(basename "$PWD")
 out="$study/native-runs/$REUSE_COMMIT/$gpu-$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
-if [[ $program == verified_panel || $program == quality_panel ]]; then
+if [[ $program == verified_panel || $program == quality_panel || $program == packet_joint ]]; then
     case "$design:$profile:${#mode[@]}" in
         p1:depth:0|p2:dspine-depth:1|p3:depth:0|updates:depth:0) ;;
+        rank31:depth:0|pool31:depth:0) test "$count" = 24 ;;
         quality:dspine-depth:0) test "$count" = 24 ;;
+        packets:joint:1) [[ $count == 4 || $count == 24 ]] ;;
         *) exit 2 ;;
     esac
     private=${HPML_VERIFIED_ROOT:?Select a private directory containing source and runs}
@@ -107,6 +113,13 @@ fi
 echo "Allocation $SLURM_JOB_ID on $(hostname), source $REUSE_COMMIT"
 nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv,noheader
 sha256sum --check --quiet release.sha256
+inputs="$root"
+if [[ $program == packet_joint ]]; then
+    inputs="$work/inputs"
+    "$dev" -B -S training/reuse/stage_teacher.py "$root" "$inputs" &
+    staged=$!
+    extra_bind+=(--bind "$inputs:$inputs")
+fi
 PYTHONPATH=.:tests "$dev" -B -m unittest test_native_panel test_native_score test_engine_schedule test_serving test_task_cost
 if [[ $profile == cache || $profile == dspine-cache ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_cache_cost test_verify_requests
@@ -136,7 +149,13 @@ if [[ $profile == compact || $profile == retrieval-* ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_history_benchmark test_history_graph test_compact_probe test_copy_tree
     PYTHONPATH=.:tests "$dev" -B -c 'from test_history_graph import parity; print("GPU COPY CHECKS", parity("cuda"))'
 fi
-args=(--gpu "$gpu" --root "$root" --study "$panel" --out "$out")
+args=(--gpu "$gpu" --root "$inputs" --study "$panel" --out "$out")
+if [[ $program == packet_joint ]]; then
+    wait "$staged"
+    PYTHONPATH=.:tests "$dev" -B -m unittest test_stage_teacher test_packet_checks test_packet_decode test_packet_records \
+        test_full_groups test_group_native test_packet_joint test_packet_cost
+    args+=(--match "${HPML_MATCH:?Select the matched Compact run}")
+fi
 if [[ $program == quality_panel ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_quality_panel
     args+=(--reference "${HPML_REFERENCE:?Select the original 24-question run}")
@@ -145,6 +164,11 @@ if [[ $program == verified_panel ]]; then
     PYTHONPATH=.:tests "$dev" -B -m unittest test_verified_search test_verified_panel
     args+=(--design "$design")
     case "$design" in
+        rank31) PYTHONPATH=.:tests "$dev" -B -m unittest test_rank31 ;;
+        pool31)
+            args+=(--match "${HPML_MATCH:?Select the matched Compact run}")
+            PYTHONPATH=.:tests "$dev" -B -m unittest test_pool_tree test_pool_codes test_pool_gpu
+            ;;
         p1) args+=(--match "${HPML_MATCH:?Select the directory with the matched training receipt}") ;;
         p3) args+=(--dense "${HPML_DENSE:?Select the directory with the two dense runs}") ;;
         updates)
