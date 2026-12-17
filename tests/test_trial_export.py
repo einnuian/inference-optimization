@@ -6,6 +6,7 @@ import statistics
 import sys
 import tempfile
 import unittest
+from protocol_fixtures import protocol_metadata
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "baselines"))
 import trial_export as export
@@ -32,7 +33,7 @@ class TrialExportTests(unittest.TestCase):
             "input_sha256": export.INPUT_SHA256, "repetitions": 3, "temperature": 0,
             "max_new_tokens": 2048, "model": "hpml-target", "gpu_uuid": "GPU-fixture",
             "gpu_record": "GPU-fixture, NVIDIA L40S, driver", "slurm_job_id": "41", "hostname": "compute",
-            "server_settings": {},
+            **protocol_metadata(backend),
         }
         if configuration.startswith("team-"):
             meta["phase"] = "diagnostic" if diagnostic else "primary"
@@ -746,7 +747,7 @@ class TrialExportTests(unittest.TestCase):
 
     def test_sglang_raw_counters_preserve_pretrim_tau_and_nine_positions(self):
         meta = self.metadata("dflash")
-        meta["server_settings"]["command"] = ["--speculative-algorithm", "DFLASH", "--speculative-dflash-block-size", "10"]
+        meta["server_settings"]["command"] += ["--speculative-algorithm", "DFLASH", "--speculative-dflash-block-size", "10"]
         self.write("dflash/run.json", meta)
         block = self.block("dflash", 1)
         for request, accepted in zip(block["requests"], (1, 8, 1)):

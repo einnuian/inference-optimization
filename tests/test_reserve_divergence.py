@@ -1,0 +1,136 @@
+"""Check divergence selection and cache-isolated counterfactual replay on a tiny causal target."""
+import copy
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import torch
+
+from test_reserve_b import small
+from test_reserve_responses import CachedTarget
+from training.diagnose_reserve_divergence import (
+    CaptureTeacher, cache_difference, emitted_kind, from_same_cache,
+    load_original_response, project_fp32, replay_qwen_evidence, select_pair, top_two, same_rounds)
+from training.reserve_b import ReserveB
+from training.reserve_response import qwen_response, reserve_response
+from training import sampling_correction
+from training.candidate_retention import sha_file
+
+
+def options(cap=10):
+    return dict(cap=cap, mode="greedy", temperature=1., eos=frozenset(),
+                generator=torch.Generator().manual_seed(42))
+
+
+class DivergenceTests(unittest.TestCase):
+    def setUp(self):
+        torch.manual_seed(42)
+        self.config = small()
+        self.target = CachedTarget(self.config).eval().requires_grad_(False)
+        self.prompt = [4, 7, 5]
+
+    def test_selects_earliest_recorded_mismatch_and_supports_specific_prompt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "responses.jsonl"
+            rows = []
+            for name, ids in (("later", [1, 2, 9]), ("earlier", [1, 9, 3])):
+                for arm, completion in (("qwen", [1, 2, 3]), ("reserve", ids)):
+                    rows.append(dict(id=name, arm=arm, repeat=0, mode="greedy", seed=1,
+                                     prompt_ids=[4, 5], completion_ids=completion))
+            path.write_text("\n".join(json.dumps(row) for row in rows))
+            self.assertEqual(select_pair(path)[:2], ("earlier", 1))
+            self.assertEqual(select_pair(path, "later")[:2], ("later", 2))
+            rows[-1]["prompt_ids"] = [5]
+            path.write_text("\n".join(json.dumps(row) for row in rows))
+            with self.assertRaisesRegex(ValueError, "different inputs"):
+                select_pair(path)
+
+    def test_block_and_serial_reuse_identical_cache_without_mutating_it(self):
+        initial = self.target(input_ids=torch.tensor([self.prompt]), use_cache=True,
+                              logits_to_keep=1, return_dict=True).past_key_values
+        saved = copy.deepcopy(initial)
+        block = from_same_cache(self.target, [1, 2, 3], initial, serial=False)
+        serial = from_same_cache(self.target, [1, 2, 3], initial, serial=True)
+        torch.testing.assert_close(block["native"], serial["native"])
+        torch.testing.assert_close(block["fp32_head"], serial["fp32_head"])
+        diff = cache_difference(initial, saved)
+        for layer in diff["layers"]:
+            self.assertEqual(layer["keys"]["max_abs_difference"], 0.)
+            self.assertEqual(layer["values"]["max_abs_difference"], 0.)
+        fresh = from_same_cache(self.target, self.prompt, None, serial=False, last_only=True)
+        self.assertEqual(fresh["native"].shape, (1, self.config.vocab))
+
+    def test_fp32_projection_keeps_stored_weights_and_reports_margin(self):
+        states = torch.randn(2, self.config.target_width)
+        expected = self.target.head(states)
+        torch.testing.assert_close(project_fp32(self.target, states, chunk=7), expected)
+        self.assertEqual(top_two(torch.tensor([1., 3., 2.])),
+                         {"argmax_id": 1, "top_ids": [1, 2], "top_logits": [3., 2.], "top_tie_count": 1, "top_margin": 1.})
+
+    def test_ties_and_round_reproduction_are_explicit(self):
+        result = top_two(torch.tensor([2., 2., 2., 1.]))
+        self.assertEqual(result["argmax_id"], 0)
+        self.assertEqual(result["top_ids"], [0, 1])
+        self.assertEqual(result["top_tie_count"], 3)
+        row = dict(round=1, accepted=0, reached=1, proposed=7, committed=1, corrections=1, bonuses=0)
+        self.assertTrue(same_rounds([row], [dict(row)]))
+        self.assertFalse(same_rounds([row], [dict(row, proposed=6)]))
+
+    def test_capture_and_ordinary_replay_preserve_generation_and_cache_position(self):
+        self.target.head.weight.data.zero_()
+        model = ReserveB(self.config).eval()
+        teacher = CaptureTeacher(self.target, self.config, len(self.prompt), output_index=4)
+        observed = reserve_response(model, teacher, self.prompt, **options())
+        reference = qwen_response(self.target, self.prompt, **options())
+        self.assertEqual(observed["completion_ids"], reference["completion_ids"])
+        point = teacher.captured
+        located = emitted_kind(observed["rounds"], 4)
+        self.assertEqual(located["output_offset"], point["output_offset"])
+        ordinary = replay_qwen_evidence(self.target, qwen_response, self.prompt, options(), 4,
+                                        point["anchor_position"])
+        self.assertEqual(ordinary["response"]["completion_ids"], reference["completion_ids"])
+        self.assertEqual(ordinary["cache"].layers[0].keys.shape[-2], point["anchor_position"])
+        # A mismatch in the first output uses a cache cropped to the prompt's last-token anchor.
+        first = replay_qwen_evidence(self.target, qwen_response, self.prompt, options(), 0, len(self.prompt)-1)
+        self.assertEqual(first["cache"].layers[0].keys.shape[-2], len(self.prompt)-1)
+
+    def test_emitted_origin_distinguishes_acceptance_correction_and_bonus(self):
+        rows = [dict(round=1, committed=3, accepted=2, corrections=1, bonuses=0),
+                dict(round=2, committed=3, accepted=2, corrections=0, bonuses=1)]
+        self.assertEqual(emitted_kind(rows, 1)["token_origin"], "accepted")
+        self.assertEqual(emitted_kind(rows, 2)["token_origin"], "correction")
+        self.assertEqual(emitted_kind(rows, 5)["token_origin"], "bonus")
+        self.assertEqual(emitted_kind(rows, 5)["verifier_row"], 2)
+
+    def test_original_response_loader_requires_recorded_source_hashes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+            (source / "training").mkdir()
+            path = source / "training/reserve_response.py"
+            path.write_text("value = 42\n")
+            identity = {"benchmark_source_sha256": {"reserve_response.py": sha_file(path),
+                        "sampling_correction.py": sha_file(Path(sampling_correction.__file__))}}
+            self.assertEqual(load_original_response(source, identity).value, 42)
+            path.write_text("value = 43\n")
+            with self.assertRaisesRegex(ValueError, "source differs"):
+                load_original_response(source, identity)
+
+    @unittest.skipUnless(importlib.util.find_spec("transformers"), "requires Transformers")
+    def test_transformer_cache_clone_supports_serial_and_block_replay(self):
+        from transformers import Qwen3Config, Qwen3ForCausalLM
+        c = self.config
+        target = Qwen3ForCausalLM(Qwen3Config(hidden_size=c.target_width, intermediate_size=32,
+            num_hidden_layers=5, num_attention_heads=4, num_key_value_heads=2, head_dim=4,
+            vocab_size=c.vocab, max_position_embeddings=128)).eval().requires_grad_(False)
+        before = target(input_ids=torch.tensor([self.prompt]), use_cache=True,
+                        logits_to_keep=1, return_dict=True).past_key_values
+        block = from_same_cache(target, [1, 2], before, serial=False)
+        serial = from_same_cache(target, [1, 2], before, serial=True)
+        torch.testing.assert_close(block["native"], serial["native"], atol=1e-5, rtol=1e-5)
+        self.assertEqual(before.get_seq_length(), len(self.prompt))
+
+
+if __name__ == "__main__":
+    unittest.main()

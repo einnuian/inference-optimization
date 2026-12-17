@@ -2,6 +2,10 @@
 """Run the prepared configurations sequentially inside one GPU allocation."""
 
 import argparse
+import hashlib
+import json
+import warnings
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -184,6 +188,69 @@ def run_ancillary_probe(command, attempt):
     return status
 
 
+@contextmanager
+def managed_gpu_monitor(base, gpu_uuid, output_path, log_path, enabled=True):
+    """Automatically capture 100 ms GPU memory samples across the full sequence."""
+    if not enabled:
+        yield None
+        return
+    command = [sys.executable, str(Path(base) / "trial_resources.py"), "gpu",
+               "--device", str(gpu_uuid), "--output", str(output_path)]
+    with Path(log_path).open("x") as log:
+        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        failure = None
+        try:
+            yield str(output_path)
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            try:
+                premature_exit = process.poll()
+                stop_server(process)
+                if premature_exit is not None:
+                    raise RuntimeError("The GPU monitor exited during measurement with code %s. Inspect %s." %
+                                       (premature_exit, log_path))
+            except Exception as cleanup_error:
+                if failure is None:
+                    raise
+                warnings.warn("GPU monitor cleanup also failed: " + str(cleanup_error), RuntimeWarning)
+
+
+def require_matching_saved_run(destination, args, root, prepared):
+    from trial_protocol import current_gpu_record, measurement_protocol, require_resume
+    from trial_recorder import INPUT_SHA256, TARGET_REVISION
+    from trial_server import server_command
+    run = json.loads((destination / "run.json").read_text())
+    raw = prepared.read_bytes()
+    bundle = json.loads(raw)
+    configuration = destination.name
+    backend = CONFIGURATIONS[configuration][0]
+    command, environment, _ = server_command(
+        configuration, root, bundle, args.port, serving_mode=args.serving_mode,
+        max_concurrency=args.max_concurrency, enable_prefix_cache=args.enable_prefix_cache)
+    expected = {
+        "configuration": configuration, "backend": backend, "gpu_uuid": args.gpu_uuid,
+        "gpu_record": current_gpu_record(args.gpu_uuid),
+        "prepared_sha256": hashlib.sha256(raw).hexdigest(), "input_sha256": INPUT_SHA256,
+        "target_revision": TARGET_REVISION, "repetitions": 3, "temperature": 0,
+        "max_new_tokens": 2048, "model": "hpml-target",
+        "measurement_protocol": measurement_protocol(backend),
+        "server_settings": {"command": command, "environment": environment,
+                            "serving_mode": args.serving_mode, "max_concurrency": args.max_concurrency,
+                            "prefix_cache_enabled": args.enable_prefix_cache,
+                            "diagnostic": bool(args.diagnostic_runtime)},
+    }
+    require_resume(run, expected)
+    if args.diagnostic_runtime:
+        manifest = args.diagnostic_runtime / backend / "diagnostic-instrumentation.json"
+        if run["server_settings"]["diagnostic"].get("instrumentation_sha256") != hashlib.sha256(manifest.read_bytes()).hexdigest():
+            raise ValueError("The saved diagnostic run uses different instrumentation. Choose a fresh output directory.")
+        entrypoint_sha = expected["measurement_protocol"]["source_sha256"]["trial_entrypoint.py"]
+        if run["server_settings"]["diagnostic"].get("entrypoint_sha256") != entrypoint_sha:
+            raise ValueError("The saved diagnostic run uses a different entrypoint. Choose a fresh output directory.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepared", type=Path, required=True)
@@ -192,6 +259,14 @@ def main():
     parser.add_argument("--configurations", nargs="+", choices=CONFIGURATIONS,
                         default=[name for name in CONFIGURATIONS if name != "ar-sglang"])
     parser.add_argument("--port", type=int, default=31000)
+    parser.add_argument("--serving-mode", choices=("optimized", "eager-debug"), default="optimized",
+                        help="Passed through to trial_server.py (optimized enables CUDA graphs, compilation, and overlap scheduling).")
+    parser.add_argument("--max-concurrency", type=int, default=1,
+                        help="Passed through to trial_server.py for concurrent serving runs.")
+    parser.add_argument("--enable-prefix-cache", action="store_true",
+                        help="Passed through to trial_server.py.")
+    parser.add_argument("--no-gpu-memory-monitor", action="store_true",
+                        help="Disable automatic 100 ms passive GPU memory sampling for this sequence.")
     parser.add_argument("--startup-timeout", type=float, default=1200)
     parser.add_argument("--diagnostic-runtime", type=Path,
                         help="Use isolated engine packages for a separate diagnostic sequence.")
@@ -223,81 +298,94 @@ def main():
     attempts.mkdir(exist_ok=True)
     statuses = []
     previous_handlers = install_interrupt_handlers()
+    run_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    monitor_output = output / ("gpu-memory-" + run_stamp + ".jsonl")
+    monitor_log = attempts / ("gpu-memory-" + run_stamp + ".log")
+    recorded_monitor = None
     try:
-        for configuration in args.configurations:
-            destination = output / configuration
-            if destination.exists():
-                from trial_wandb import validate_configuration
-                try:
-                    validate_configuration(output, configuration)
-                except (ValueError, KeyError, TypeError, OSError) as error:
-                    preserve_partial(destination, attempts, configuration, error)
-                else:
-                    print(configuration + ": the saved measurements are complete; skipping execution.", flush=True)
-                    statuses.append({"configuration": configuration, "status": "previously_completed"})
-                    continue
-            attempt = attempts / (configuration + "-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
-            attempt.mkdir()
-            record = launch / (attempt.name + ".json")
-            status = {"configuration": configuration, "started_utc": utc(), "attempt": str(attempt),
-                      "slurm_job_id": os.environ["SLURM_JOB_ID"], "hostname": socket.gethostname()}
-            statuses.append(status)
-            command = [sys.executable, str(base / "trial_server.py"), configuration,
-                       "--prepared", str(prepared), "--record", str(record),
-                       "--port", str(args.port), "--launch"]
-            if args.diagnostic_runtime is not None:
-                backend = CONFIGURATIONS[configuration][0]
-                package = (args.diagnostic_runtime / backend).resolve(strict=True)
-                command.extend(["--diagnostic-package", str(package),
-                                "--diagnostic-output", str(attempt / "trace")])
-                status["scope"] = "separate_diagnostic"
-            server = None
-            try:
-                print(configuration + ": starting the model server.", flush=True)
-                with (attempt / "server.log").open("x") as server_log:
-                    server = subprocess.Popen(command, stdout=server_log, stderr=subprocess.STDOUT,
-                                              start_new_session=True)
-                    status["server_pid"] = server.pid
-                    ready(server, args.port, args.startup_timeout)
-                    print(configuration + ": the server is ready; checking responses.", flush=True)
-                    qualification = [sys.executable, str(base / "trial_qualify_stream.py"),
-                        "--prepared", str(prepared), "--configuration", configuration,
-                        "--url", "http://127.0.0.1:%d" % args.port,
-                        "--output", str(attempt / "qualification")]
-                    run_checked(qualification)
-                    probe = logit_probe_command(args, base, prepared, output, attempt, record, configuration)
-                    if probe is not None:
-                        print(configuration + ": recording the ancillary HumanEval target-score request.", flush=True)
-                        status["ancillary_logit_probe"] = run_ancillary_probe(probe, attempt)
-                    print(configuration + ": starting 90 timed requests.", flush=True)
-                    recorder = [sys.executable, str(base / "trial_recorder.py"), "record",
-                        "--prepared", str(prepared), "--configuration", configuration,
-                        "--url", "http://127.0.0.1:%d" % args.port,
-                        "--server-record", str(record), "--gpu-uuid", args.gpu_uuid,
-                        "--output", str(destination)]
-                    run_checked(recorder)
+        with managed_gpu_monitor(base, args.gpu_uuid, monitor_output, monitor_log,
+                                 enabled=not args.no_gpu_memory_monitor) as monitor_path:
+            recorded_monitor = monitor_path
+            for configuration in args.configurations:
+                destination = output / configuration
+                if destination.exists():
                     from trial_wandb import validate_configuration
-                    validate_configuration(output, configuration)
-                    status["status"] = "completed"
-            except (Exception, KeyboardInterrupt) as error:
-                status.update(status="failed", error_type=type(error).__name__, error=str(error))
-                print(configuration + ": " + str(error), flush=True)
-                if isinstance(error, KeyboardInterrupt):
-                    raise
-            finally:
+                    try:
+                        validate_configuration(output, configuration)
+                    except (ValueError, KeyError, TypeError, OSError) as error:
+                        preserve_partial(destination, attempts, configuration, error)
+                    else:
+                        require_matching_saved_run(destination, args, root, prepared)
+                        print(configuration + ": the saved measurements are complete; skipping execution.", flush=True)
+                        statuses.append({"configuration": configuration, "status": "previously_completed"})
+                        continue
+                attempt = attempts / (configuration + "-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
+                attempt.mkdir()
+                record = launch / (attempt.name + ".json")
+                status = {"configuration": configuration, "started_utc": utc(), "attempt": str(attempt),
+                          "slurm_job_id": os.environ["SLURM_JOB_ID"], "hostname": socket.gethostname()}
+                statuses.append(status)
+                command = [sys.executable, str(base / "trial_server.py"), configuration,
+                           "--prepared", str(prepared), "--record", str(record),
+                           "--port", str(args.port), "--serving-mode", args.serving_mode,
+                           "--max-concurrency", str(args.max_concurrency), "--launch"]
+                if args.enable_prefix_cache:
+                    command.append("--enable-prefix-cache")
+                if args.diagnostic_runtime is not None:
+                    backend = CONFIGURATIONS[configuration][0]
+                    package = (args.diagnostic_runtime / backend).resolve(strict=True)
+                    command.extend(["--diagnostic-package", str(package),
+                                    "--diagnostic-output", str(attempt / "trace")])
+                    status["scope"] = "separate_diagnostic"
+                server = None
                 try:
-                    if server is not None:
-                        stop_server(server)
+                    print(configuration + ": starting the model server.", flush=True)
+                    with (attempt / "server.log").open("x") as server_log:
+                        server = subprocess.Popen(command, stdout=server_log, stderr=subprocess.STDOUT,
+                                                  start_new_session=True)
+                        status["server_pid"] = server.pid
+                        ready(server, args.port, args.startup_timeout)
+                        print(configuration + ": the server is ready; checking responses.", flush=True)
+                        qualification = [sys.executable, str(base / "trial_qualify_stream.py"),
+                            "--prepared", str(prepared), "--configuration", configuration,
+                            "--url", "http://127.0.0.1:%d" % args.port,
+                            "--output", str(attempt / "qualification")]
+                        run_checked(qualification)
+                        probe = logit_probe_command(args, base, prepared, output, attempt, record, configuration)
+                        if probe is not None:
+                            print(configuration + ": recording the ancillary HumanEval target-score request.", flush=True)
+                            status["ancillary_logit_probe"] = run_ancillary_probe(probe, attempt)
+                        print(configuration + ": starting 90 timed requests.", flush=True)
+                        recorder = [sys.executable, str(base / "trial_recorder.py"), "record",
+                            "--prepared", str(prepared), "--configuration", configuration,
+                            "--url", "http://127.0.0.1:%d" % args.port,
+                            "--server-record", str(record), "--gpu-uuid", args.gpu_uuid,
+                            "--output", str(destination)]
+                        run_checked(recorder)
+                        from trial_wandb import validate_configuration
+                        validate_configuration(output, configuration)
+                        status["status"] = "completed"
+                except (Exception, KeyboardInterrupt) as error:
+                    status.update(status="failed", error_type=type(error).__name__, error=str(error))
+                    print(configuration + ": " + str(error), flush=True)
+                    if isinstance(error, KeyboardInterrupt):
+                        raise
                 finally:
-                    status["ended_utc"] = utc()
-                    save_json(attempt / "status.json", status)
-            if not port_free(args.port):
-                raise RuntimeError("The model port remains occupied after shutdown.")
-            time.sleep(2)
+                    try:
+                        if server is not None:
+                            stop_server(server)
+                    finally:
+                        status["ended_utc"] = utc()
+                        save_json(attempt / "status.json", status)
+                if not port_free(args.port):
+                    raise RuntimeError("The model port remains occupied after shutdown.")
+                time.sleep(2)
     finally:
         try:
             path = output / ("sequence-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + ".json")
-            save_json(path, {"configurations": statuses, "recorded_utc": utc()})
+            save_json(path, {"configurations": statuses, "gpu_memory_samples": recorded_monitor,
+                             "serving_mode": args.serving_mode, "max_concurrency": args.max_concurrency,
+                             "recorded_utc": utc()})
         finally:
             for signum, handler in previous_handlers.items():
                 signal.signal(signum, handler)

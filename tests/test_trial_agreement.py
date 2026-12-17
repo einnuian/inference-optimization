@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from protocol_fixtures import protocol_metadata
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "baselines"))
 from trial_analysis import compare
@@ -22,7 +23,8 @@ class TrialAgreementTests(unittest.TestCase):
             metadata = {"prepared_sha256": "a" * 64, "target_revision": "b" * 40,
                         "input_sha256": "c" * 64, "repetitions": 3,
                         "temperature": 0, "max_new_tokens": 2048,
-                        "gpu_record": "GPU-test, NVIDIA L40S, 580.82.07", "gpu_uuid": "GPU-test"}
+                        "gpu_record": "GPU-test, NVIDIA L40S, 580.82.07", "gpu_uuid": "GPU-test",
+                        **protocol_metadata("sglang")}
             for path in (method, reference):
                 (path / "run.json").write_text(json.dumps({**metadata, "configuration": path.name}))
             for benchmark in sorted(BENCHMARKS):

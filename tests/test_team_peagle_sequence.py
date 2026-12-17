@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from protocol_fixtures import protocol_metadata
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "baselines"))
@@ -50,6 +51,8 @@ class TeamSequenceTests(unittest.TestCase):
         path.mkdir()
         metadata = {
             "configuration": "team-ar", "phase": "primary", "gpu_uuid": "GPU-one",
+            "gpu_record": "GPU-one, NVIDIA L40S, driver",
+            **protocol_metadata("transformers-team"),
             "prepared_sha256": "prepared-sha", "input_sha256": sequence.INPUT_SHA256,
             "target_revision": sequence.TARGET_REVISION, "repetitions": 3,
         }
@@ -65,15 +68,15 @@ class TeamSequenceTests(unittest.TestCase):
 
     def test_completed_runs_require_the_same_physical_gpu(self):
         path = self.complete_run()
-        sequence.validate_completed(path, "team-ar", "primary", "GPU-one", "prepared-sha")
+        sequence.validate_completed(path, "team-ar", "primary", "GPU-one", "prepared-sha", manifest={}, gpu_record="GPU-one, NVIDIA L40S, driver")
         with self.assertRaisesRegex(ValueError, "gpu_uuid"):
-            sequence.validate_completed(path, "team-ar", "primary", "GPU-two", "prepared-sha")
+            sequence.validate_completed(path, "team-ar", "primary", "GPU-two", "prepared-sha", manifest={}, gpu_record="GPU-one, NVIDIA L40S, driver")
 
     def test_missing_blocks_remain_incomplete(self):
         path = self.complete_run()
         next(path.glob("01-*.json")).unlink()
         with self.assertRaises(FileNotFoundError):
-            sequence.validate_completed(path, "team-ar", "primary", "GPU-one", "prepared-sha")
+            sequence.validate_completed(path, "team-ar", "primary", "GPU-one", "prepared-sha", manifest={}, gpu_record="GPU-one, NVIDIA L40S, driver")
 
     def test_explicit_policy_selects_primary_without_changing_requests(self):
         (self.root / "sequence-policy.json").write_text(json.dumps({
@@ -125,25 +128,25 @@ class TeamSequenceTests(unittest.TestCase):
         source = self.complete_run()
         before = (source / "run.json").read_bytes()
         destination = self.root / "reused-ar"
-        result = sequence.reuse_completed_primary(source, destination, "team-ar", "GPU-one", "prepared-sha")
+        result = sequence.reuse_completed_primary(source, destination, "team-ar", "GPU-one", "prepared-sha", manifest={}, gpu_record="GPU-one, NVIDIA L40S, driver")
         self.assertEqual(result["status"], "reused_completed")
         self.assertEqual((destination / "run.json").read_bytes(), before)
         self.assertEqual((source / "run.json").read_bytes(), before)
-        sequence.validate_completed(destination, "team-ar", "primary", "GPU-one", "prepared-sha")
+        sequence.validate_completed(destination, "team-ar", "primary", "GPU-one", "prepared-sha", manifest={}, gpu_record="GPU-one, NVIDIA L40S, driver")
         (destination / "run.json").write_text('{}')
         self.assertEqual((source / "run.json").read_bytes(), before)
 
     def test_different_gpu_requires_new_measurement(self):
         source = self.complete_run()
         destination = self.root / "fresh-ar"
-        result = sequence.reuse_completed_primary(source, destination, "team-ar", "GPU-two", "prepared-sha")
+        result = sequence.reuse_completed_primary(source, destination, "team-ar", "GPU-two", "prepared-sha", manifest={}, gpu_record="GPU-one, NVIDIA L40S, driver")
         self.assertEqual(result["status"], "different_gpu")
         self.assertFalse(destination.exists())
 
     def test_reuse_rejects_changed_prompt_provenance(self):
         source = self.complete_run()
         with self.assertRaisesRegex(ValueError, "prepared_sha256"):
-            sequence.reuse_completed_primary(source, self.root / "invalid", "team-ar", "GPU-one", "new-prompts")
+            sequence.reuse_completed_primary(source, self.root / "invalid", "team-ar", "GPU-one", "new-prompts", manifest={}, gpu_record="GPU-one, NVIDIA L40S, driver")
 
 
 if __name__ == "__main__":

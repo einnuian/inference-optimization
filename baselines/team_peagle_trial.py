@@ -128,7 +128,7 @@ def load_runtime(notebook, hf_home):
     if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
         raise ValueError("Expose exactly one allocated CUDA GPU.")
     snapshot, provenance = require_snapshot(Path(hf_home), "target", TARGET_ID, TARGET_REVISION)
-    tok = AutoTokenizer.from_pretrained(snapshot, local_files_only=True, use_fast=False)
+    tok = AutoTokenizer.from_pretrained(snapshot, local_files_only=True, use_fast=True)
     target = AutoModelForCausalLM.from_pretrained(
         snapshot, dtype=torch.bfloat16, local_files_only=True).to("cuda").eval()
     target.requires_grad_(False)
@@ -236,6 +236,7 @@ class TeamEngine:
                 checkpoint_path=str(checkpoint.resolve()), checkpoint_sha256=checkpoint_sha,
                 training_data_sha256=sha256(data_path), vocabulary_reconstruction_rows=200, checkpoint_updates=50,
                 draft_vocabulary_size=len(keep),
+                draft_vocabulary_file_sha256=sha256(vocabulary),
                 draft_vocabulary_sha256=hashlib.sha256(json.dumps(keep, separators=(",", ":")).encode()).hexdigest(),
                 training_target_revision=manifest["training_target_revision"] if original else manifest["target_revision"],
                 training_provenance=manifest["training_provenance"] if original else "Recorded local reproduction.",
@@ -349,12 +350,25 @@ def validate_generation_payload(payload, stops, vocab_size):
     return ids, maximum, rid
 
 
+def decode_incremental_chunk(tokenizer, pending_ids, chunk, finished):
+    """Decode newly generated token IDs in O(len(chunk)) time while buffering split UTF-8 bytes."""
+    combined = pending_ids + list(chunk)
+    decoded = tokenizer.decode(combined, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+    if finished:
+        return decoded, []
+    if "\ufffd" in decoded:
+        return "", combined
+    return decoded, []
+
+
 def serve(args):
     from trial_recorder import save_json
     engine = TeamEngine(args)
+    from trial_protocol import measurement_protocol
     settings = {
+        "measurement_protocol": measurement_protocol("transformers-team"),
         "configuration": args.configuration, "backend": "transformers-team",
-        "stream_protocol": "sglang-compatible cumulative output",
+        "stream_protocol": "sglang-compatible incremental output",
         "slurm_job_id": os.environ["SLURM_JOB_ID"], "hostname": socket.gethostname(),
         "gpu_uuid": args.gpu_uuid, "phase": "diagnostic" if args.diagnostic_dir else "primary",
         "classification": "Team P-EAGLE-style FFN-width pilot",
@@ -400,17 +414,12 @@ def serve(args):
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
-            output, previous_text = [], ""
+            output, pending_ids = [], []
             try:
                 for chunk, reason, stop in engine.generate(prompt, maximum, rid):
                     output.extend(chunk)
-                    text = engine.ns["tok"].decode(output, skip_special_tokens=True,
-                                                   clean_up_tokenization_spaces=False)
-                    if reason is None:
-                        text = text.rstrip("\ufffd")
-                    if not text.startswith(previous_text):
-                        raise ValueError("The tokenizer rewrote previously transmitted text.")
-                    previous_text = text
+                    delta_text, pending_ids = decode_incremental_chunk(
+                        engine.ns["tok"], pending_ids, chunk, finished=reason is not None)
                     meta = {"id": rid, "completion_tokens": len(output)}
                     if reason:
                         meta.update(
@@ -426,7 +435,7 @@ def serve(args):
                             spec_num_correct_drafts=sum(r["accepted_draft_tokens"] for r in engine.rounds),
                             spec_num_proposed_drafts=8 * len(engine.rounds),
                         )
-                    event = {"output_ids": output, "text": text, "meta_info": meta}
+                    event = {"output_ids": chunk, "text": delta_text, "meta_info": meta}
                     self.wfile.write(b"data: " + json.dumps(event, ensure_ascii=False, allow_nan=False).encode() + b"\n\n")
                     self.wfile.flush()
                 self.wfile.write(b"data: [DONE]\n\n")
@@ -516,6 +525,9 @@ def record(args):
             raise ValueError("Prepared prompt text differs from its checksum.")
     server_raw = Path(args.server_record).read_bytes()
     server = json.loads(server_raw)
+    from trial_protocol import measurement_protocol
+    if server.get("measurement_protocol") != measurement_protocol("transformers-team"):
+        raise ValueError("The server protocol differs from the current recorder sources.")
     for field, expected in (("configuration", args.configuration), ("hostname", socket.gethostname()),
                             ("slurm_job_id", os.environ["SLURM_JOB_ID"]), ("gpu_uuid", args.gpu_uuid)):
         if server[field] != expected:
@@ -535,6 +547,7 @@ def record(args):
         "backend": "transformers-team", "stream_protocol": "sglang-compatible",
         "artifact_origin": server.get("artifact_origin", "paired-reference"),
         "server_url": args.url, "model": args.model, "server_settings": server,
+        "measurement_protocol": server["measurement_protocol"],
         "server_record_sha256": recorder.digest(server_raw), "prepared_sha256": recorder.digest(raw),
         "input_sha256": recorder.INPUT_SHA256, "target_revision": recorder.TARGET_REVISION,
         "gpu_uuid": args.gpu_uuid, "gpu_record": device, "slurm_job_id": os.environ["SLURM_JOB_ID"],
@@ -543,11 +556,11 @@ def record(args):
         "clock_info": vars(time.get_clock_info("perf_counter")),
         "clock_anchor": {"unix_ns": time.time_ns(), "monotonic_ns": time.perf_counter_ns()},
         "adapter_sha256": sha256(__file__), "recorder_sha256": sha256(recorder.__file__),
-        "sglang_incremental": False,
+        "sglang_incremental": True,
     })
     with recorder.LiveWriter(output / "live.jsonl") as live:
         args.live_writer = live
-        args.sglang_incremental = False
+        args.sglang_incremental = True
         recorder.measure(args, bundle, "sglang", output)
     finalize_round_artifacts(output, args.configuration)
 

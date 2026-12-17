@@ -361,13 +361,18 @@ class Exporter:
             self.diagnostics[configuration] = self.load_run(configuration, diagnostic=True)
 
     @staticmethod
-    def pair(method, reference, benchmark, repetition):
+    def pair(method, reference, benchmark, repetition, *, diagnostic_association=False):
         if method["metadata"] is None or reference["metadata"] is None:
             reasons = [run.get("error", "The run metadata is unavailable.") for run in (method, reference) if run["metadata"] is None]
             raise EvidenceError("The comparison requires both recorded model configurations. " + " ".join(reasons))
         for field in PAIR_FIELDS:
             if method["metadata"][field] != reference["metadata"][field]:
                 raise EvidenceError("The paired configurations differ in " + field + ".")
+        from trial_protocol import require_compatible
+        try:
+            require_compatible(method["metadata"], reference["metadata"], diagnostic_association=diagnostic_association)
+        except (ValueError, KeyError, TypeError) as error:
+            raise EvidenceError(str(error)) from error
         key = (benchmark, repetition)
         if key not in method["blocks"] or key not in reference["blocks"]:
             raise EvidenceError("The comparison requires both completed benchmark blocks.")
@@ -397,7 +402,7 @@ class Exporter:
         if self.team:
             return self.team_rounds(configuration, benchmark, repetition)
         run = self.diagnostics[configuration]
-        diagnostic, primary = self.pair(run, self.runs[configuration], benchmark, repetition)
+        diagnostic, primary = self.pair(run, self.runs[configuration], benchmark, repetition, diagnostic_association=True)
         if configuration not in self.raw_round_cache:
             path = self.diagnostic_directory(configuration)
             files = sorted(path.glob("*-rounds-*.jsonl"))
@@ -743,7 +748,7 @@ class Exporter:
 
     def framework_memory(self, configuration, benchmark, repetition, variant):
         run = self.diagnostics[configuration]
-        block, primary = self.pair(run, self.runs[configuration], benchmark, repetition)
+        block, primary = self.pair(run, self.runs[configuration], benchmark, repetition, diagnostic_association=True)
         meta = run["metadata"]
         requests = {row["request_id"] for row in block["requests"]}
         covered, peaks, sources, resets = set(), [], {block["source"], primary["source"]}, set()

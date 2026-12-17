@@ -369,6 +369,9 @@ def record(args):
             raise ValueError("Prepared messages differ from the selected prompts.")
     server_bytes = Path(args.server_record).read_bytes()
     server = json.loads(server_bytes)
+    from trial_protocol import measurement_protocol
+    if server.get("measurement_protocol") != measurement_protocol(CONFIGURATIONS[args.configuration][0]):
+        raise ValueError("The server protocol differs from the current recorder sources.")
     for key, expected in (("configuration", args.configuration), ("slurm_job_id", os.environ["SLURM_JOB_ID"]),
                           ("hostname", socket.gethostname())):
         if server[key] != expected:
@@ -386,6 +389,7 @@ def record(args):
               "slurm_job_id": os.environ["SLURM_JOB_ID"], "hostname": socket.gethostname(),
               "gpu_uuid": args.gpu_uuid, "gpu_record": device_record,
               "server_record_sha256": digest(server_bytes), "server_settings": server,
+              "measurement_protocol": server["measurement_protocol"],
               "prepared_sha256": digest(bundle_bytes), "target_revision": TARGET_REVISION,
               "input_sha256": INPUT_SHA256, "clock": "time.perf_counter_ns",
               "clock_info": vars(time.get_clock_info("perf_counter")),

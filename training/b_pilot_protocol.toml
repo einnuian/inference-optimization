@@ -1,0 +1,37 @@
+status = "Proposed 10K pilot for Astra review before H100 training"
+teacher = "Use the pinned Qwen3-8B snapshot, tokenizer, regenerated train rows and held-out validation_selection rows."
+initialization = "Start each B trial from the same random seed, unchanged model, optimizer, and fresh optimizer moments. Keep the release-checkpoint baselines separate."
+data_axis = "A turn exposure means one fixed regenerated assistant turn. An anchor means one cut preceding a current assistant token. Overlapping anchors can score the same source position under different draft slots."
+global_batch = "Count turns per optimizer update. Hold effective batch and learning rate fixed across the pilot comparison. Divide summed KL gradients by the actual scored-row count across the complete effective batch."
+phase_transition = "Begin joint training from the warmup candidate with its optimizer moments. Resume the fixed F/R/R/R rollout and score reached proposal rows using each branch's actual sampled history."
+selection = "Reserve calibration and sealed test inputs for their registered later stages."
+
+[controls]
+warmup_histories = ["proposals, one anchor", "teacher forced, one identical anchor"]
+teacher_forced_anchor_caps = [8, 32, 128]
+anchor_sampling = "Use distinct cuts without replacement, nested across caps with the same turn and seed. Truncate every block at the true answer end or EOS."
+timing = "Qualify BF16 on the H100 for all three caps. Report full-turn prefill rows, actual scored rows per second, teacher head rows, peak allocated memory and full update time on matched length strata."
+equal_data = "Use identical turn order, nominal passes, caps on generated tokens, decode alternation, and effective batch when comparing native recipes or B architecture ablations."
+equal_positions = "Use cumulative supervised rows logged at each update. Save candidates immediately below and above common row-count milestones and report the actual count and overshoot. Compare quality at matched row counts separately from matched turns."
+equal_teacher = "Use teacher backbone token rows as a separate matching variable. Report projected target rows, prefill length and observed GPU time because the cost of each token row depends on prior context length."
+joint_sensitivity = "Keep the primary joint phase at one sampled anchor per turn. Probe additional independently seeded joint passes at the same teacher-row or supervised-row milestone if one-anchor exposure remains limiting."
+
+[warmup]
+target = "For cut c, predict each real response token using the frozen teacher distribution conditional on the reference prefix and earlier real tokens. The draft head consumes the same earlier real tokens."
+cache = "Compute one full causal teacher pass per turn. For absolute anchor a expose native KV through a-1, the clean feature at a-1, and the anchor embedding at a. Gather frozen target logits at a through a+w-1. Release the full cache after the turn."
+implementation = "Process anchors serially and backpropagate each summed KL before the next anchor. The frozen cache and hidden features remain shared within the turn. Member slices share KV storage."
+numerical_gate = "Compare labels, refresh outputs and all trainable gradients against independent causal prefix recomputation. Compare forced-head logits against the ordinary proposal routine on the same supplied histories."
+default_duration = "Compare one nominal warmup pass followed by one identical joint pass. If the selection curves still improve materially at the warmup boundary, run a separate two-pass warmup trial and follow it with the same joint exposure. Freeze the chosen duration across all study ablations."
+
+[decision]
+primary_quality = "Use the held-out mean number of accepted draft tokens in the first verification, capped at seven, excluding corrections and bonus tokens. Pair the same selection turn, cut, seed and decode law."
+secondary_quality = "Report acceptance by proposal position and round, the fraction reaching proposal positions two through seven, reached R2/R3/R4 rounds, forward KL, committed tokens per second, and total cycle time."
+uncertainty = "Use a paired, source-stratified bootstrap over conversation groups. Keep all turns, timing repeats and decoding variants from each sampled group together."
+gate = "Proposed practical margins are 0.10 accepted tokens per first round and 5 percent committed throughput. At matched supervised rows, select the lowest-work cap within both margins of the best candidate using paired 95 percent intervals. If the intervals are inconclusive, report that result and extend the pilot measurements before freezing the cap."
+transition = "Require finite held-out KL, confirmed learning relative to the same random initialization, and positive recurrent-phase scored rows on the fixed on-policy validation probe. Choose the shortest warmup meeting the acceptance and throughput margins after equal joint exposure."
+study = "For T screened turns and G effective turns per update, ten nominal native passes schedule 10*floor(T/G) updates. Use the same total turn exposures for B, and report its actual supervised rows and teacher work. Recompute all integer step counts from the screened file."
+
+[sources]
+dflash = "https://arxiv.org/html/2602.06036v1#S4.SS2"
+dspark = "https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/deepspec/modeling/dspark/qwen3/modeling.py"
+specopd = "https://arxiv.org/html/2611.02846v1"

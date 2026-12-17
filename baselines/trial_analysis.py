@@ -71,6 +71,10 @@ def compare(method_dir, reference_dir):
             raise ValueError("Paired runs differ in " + field)
     if method_meta["gpu_record"].partition(",")[2].strip() != reference_meta["gpu_record"].partition(",")[2].strip():
         raise ValueError("Paired GPU models or driver versions differ. Review those settings before comparing them.")
+    if method_meta["gpu_uuid"] != reference_meta["gpu_uuid"]:
+        raise ValueError("Paired runs require the same physical GPU.")
+    from trial_protocol import require_compatible
+    require_compatible(method_meta, reference_meta)
     summaries = defaultdict(list)
     files = sorted(method_dir.glob("[0-9][0-9]-*.json"))
     if len(files) != 30:

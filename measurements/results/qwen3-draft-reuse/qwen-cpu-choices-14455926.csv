@@ -1,0 +1,9 @@
+question,position,schedule,preferred,gap,forced,tokens,status,next_difference
+4187,47,incremental,Jeremy,0.125,Jeremy,336,correct,64
+4187,47,incremental,Jeremy,0.125,he,339,correct,71
+4187,47,split,he,0.125,Jeremy,311,wrong,64
+4187,47,split,he,0.125,he,315,wrong,71
+4187,71,incremental,has,0,has,339,correct,
+4187,71,incremental,has,0,had,315,wrong,
+4187,71,split,had,0.25,has,339,correct,
+4187,71,split,had,0.25,had,315,wrong,

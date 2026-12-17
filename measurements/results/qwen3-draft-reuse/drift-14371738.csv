@@ -1,0 +1,71 @@
+job,prompt,comparison,predicted,identical_states,identical_logits,differences,max_logit_gap,median_margin,output_offsets,first_changed_layers,original_margins,other_margins
+14371738,1,fixed_dynamic_vs_fixed_static,127,0,0,3,0.5,2.75,22 74 114,1 1 1,0.0 0.25 0.125,0.25 0.0 0.0
+14371738,1,fixed_one_vs_eight,127,25,25,0,0.5625,2.75,,,,
+14371738,1,fixed_one_vs_sixteen,127,45,45,0,0.5,2.75,,,,
+14371738,1,native_vs_fixed_dynamic,127,0,0,1,0.5,2.625,114,1,0.0,0.125
+14371738,1,native_vs_fixed_static,127,0,0,2,0.5,2.625,22 74,1 1,0.0 0.25,0.25 0.0
+14371738,1,native_vs_static,127,0,0,1,0.5,2.625,74,1,0.25,0.0
+14371738,1,static_vs_fixed_static,127,0,0,1,0.625,2.625,22,1,0.0,0.25
+14371738,2,fixed_dynamic_vs_fixed_static,127,0,0,0,0.5625,9.25,,,,
+14371738,2,fixed_one_vs_eight,127,65,65,0,0.5,9.375,,,,
+14371738,2,fixed_one_vs_sixteen,127,35,35,0,0.5,9.375,,,,
+14371738,2,native_vs_fixed_dynamic,127,0,0,0,0.5625,9.5,,,,
+14371738,2,native_vs_fixed_static,127,0,0,0,0.7578125,9.5,,,,
+14371738,2,native_vs_static,127,0,0,1,0.765625,9.5,8,2,0.25,0.0
+14371738,2,static_vs_fixed_static,127,0,0,1,0.689453125,9.25,8,1,0.0,0.25
+14371738,3,fixed_dynamic_vs_fixed_static,127,0,0,0,2.640625,4.75,,,,
+14371738,3,fixed_one_vs_eight,127,25,25,0,0.25,4.75,,,,
+14371738,3,fixed_one_vs_sixteen,127,1,1,0,0.5625,4.75,,,,
+14371738,3,native_vs_fixed_dynamic,127,0,0,0,2.640625,4.625,,,,
+14371738,3,native_vs_fixed_static,127,0,0,0,2.4921875,4.625,,,,
+14371738,3,native_vs_static,127,0,0,0,1.625,4.625,,,,
+14371738,3,static_vs_fixed_static,127,0,0,0,2.390625,4.625,,,,
+14371738,4,fixed_dynamic_vs_fixed_static,127,0,0,0,6.25,5.5,,,,
+14371738,4,fixed_one_vs_eight,127,0,0,0,4.25,5.5,,,,
+14371738,4,fixed_one_vs_sixteen,127,7,7,1,0.75,5.5,52,15,0.0,0.125
+14371738,4,native_vs_fixed_dynamic,127,0,0,1,0.75,5.75,52,1,0.125,0.125
+14371738,4,native_vs_fixed_static,127,0,0,1,6.25,5.75,52,1,0.125,0.0
+14371738,4,native_vs_static,127,0,0,1,3.171875,5.75,52,1,0.125,0.0
+14371738,4,static_vs_fixed_static,127,0,0,0,7.875,5.5,,,,
+14371738,5,fixed_dynamic_vs_fixed_static,127,0,0,1,0.75,8.75,67,1,0.0,0.25
+14371738,5,fixed_one_vs_eight,127,52,52,0,0.5625,8.5,,,,
+14371738,5,fixed_one_vs_sixteen,127,12,12,1,0.75,8.5,66,9,0.25,0.0
+14371738,5,native_vs_fixed_dynamic,127,0,0,1,0.875,8.5,38,1,0.0,0.25
+14371738,5,native_vs_fixed_static,127,0,0,2,0.75,8.5,38 67,1 1,0.0 0.0,0.25 0.25
+14371738,5,native_vs_static,127,0,0,2,0.875,8.5,66 67,1 1,0.25 0.0,0.0 0.25
+14371738,5,static_vs_fixed_static,127,0,0,2,0.75,8.5,38 66,1 1,0.0 0.0,0.25 0.25
+14371738,6,fixed_dynamic_vs_fixed_static,127,0,0,2,0.96875,12.0,18 69,1 1,0.0 0.125,0.25 0.0
+14371738,6,fixed_one_vs_eight,127,77,77,0,0.5,12.125,,,,
+14371738,6,fixed_one_vs_sixteen,127,77,77,0,0.6875,12.125,,,,
+14371738,6,native_vs_fixed_dynamic,127,0,0,2,0.5546875,12.0,18 69,1 1,0.25 0.125,0.0 0.125
+14371738,6,native_vs_fixed_static,127,0,0,0,0.640625,12.0,,,,
+14371738,6,native_vs_static,127,0,0,2,0.5,12.0,18 29,1 1,0.25 0.0,0.0 0.25
+14371738,6,static_vs_fixed_static,127,0,0,2,1.125,12.0,18 29,1 1,0.0 0.25,0.25 0.0
+14371738,7,fixed_dynamic_vs_fixed_static,127,0,0,0,0.8265380859375,8.875,,,,
+14371738,7,fixed_one_vs_eight,127,6,6,0,0.6875,9.0,,,,
+14371738,7,fixed_one_vs_sixteen,127,6,6,0,0.6953125,9.0,,,,
+14371738,7,native_vs_fixed_dynamic,127,0,0,0,0.71875,8.875,,,,
+14371738,7,native_vs_fixed_static,127,0,0,0,1.0078125,8.875,,,,
+14371738,7,native_vs_static,127,0,0,0,0.78125,8.875,,,,
+14371738,7,static_vs_fixed_static,127,0,0,0,1.11328125,9.0,,,,
+14371738,8,fixed_dynamic_vs_fixed_static,39,0,0,0,0.625,24.25,,,,
+14371738,8,fixed_one_vs_eight,39,27,27,0,0.5,24.25,,,,
+14371738,8,fixed_one_vs_sixteen,39,39,39,0,0.0,24.25,,,,
+14371738,8,native_vs_fixed_dynamic,39,0,0,0,0.75,24.25,,,,
+14371738,8,native_vs_fixed_static,39,0,0,0,0.8125,24.25,,,,
+14371738,8,native_vs_static,39,0,0,0,1.015625,24.25,,,,
+14371738,8,static_vs_fixed_static,39,0,0,0,0.59375,24.25,,,,
+14371738,9,fixed_dynamic_vs_fixed_static,33,0,0,0,0.5,17.25,,,,
+14371738,9,fixed_one_vs_eight,33,28,28,0,0.4375,17.0,,,,
+14371738,9,fixed_one_vs_sixteen,33,33,33,0,0.0,17.0,,,,
+14371738,9,native_vs_fixed_dynamic,33,0,0,0,0.75,17.25,,,,
+14371738,9,native_vs_fixed_static,33,0,0,0,0.75,17.25,,,,
+14371738,9,native_vs_static,33,0,0,0,0.75,17.25,,,,
+14371738,9,static_vs_fixed_static,33,0,0,0,0.75,17.5,,,,
+14371738,10,fixed_dynamic_vs_fixed_static,103,0,0,0,1.984375,19.0,,,,
+14371738,10,fixed_one_vs_eight,103,26,26,0,1.96875,19.25,,,,
+14371738,10,fixed_one_vs_sixteen,103,8,8,0,2.40234375,19.25,,,,
+14371738,10,native_vs_fixed_dynamic,103,0,0,0,2.78125,19.0,,,,
+14371738,10,native_vs_fixed_static,103,0,0,0,1.015625,19.0,,,,
+14371738,10,native_vs_static,103,0,0,0,2.7578125,19.0,,,,
+14371738,10,static_vs_fixed_static,103,0,0,0,2.328125,19.0,,,,
