@@ -160,8 +160,8 @@ def generate(target, prefix, draft, cap, eos, *, audit=False, shape_control=0):
     start = prefix.size(1)
     end = start + cap
     pad = getattr(draft, "verify_rows", 0)
-    if pad not in (0, 32):
-        raise ValueError("Use the native chain width or a 32-row causal control")
+    if pad not in (0, 16, 32):
+        raise ValueError("Use the native chain width or a 16- or 32-row causal control")
     reserve = max(16, pad, getattr(draft, "width", 0))
     positions = torch.arange(end + reserve, device=prefix.device).unsqueeze(0)
     tokens = prefix.new_empty((1, end + reserve))
@@ -193,6 +193,8 @@ def generate(target, prefix, draft, cap, eos, *, audit=False, shape_control=0):
                     or (k == 0 and not getattr(draft, "allow_empty", False))):
                 raise ValueError("Unexpected proposal width")
             stop = start + k + 1
+            if pad and k+1 > pad:
+                raise ValueError("A padded verifier must contain the anchor and every proposal")
             tokens[:, start+1:stop] = block.ids
             if pad:
                 # Causality hides the unused suffix from every real query. Exclude

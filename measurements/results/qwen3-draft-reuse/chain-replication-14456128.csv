@@ -1,0 +1,17 @@
+prompt,model,mode,identical_teacher,identical_proposals,graph_starts,native_starts,graph_hits,native_hits,common,different_tokens,different_blocks,different_first,different_hits,different_advance
+0,local-dspark,route,True,True,233,233,4,4,233,0,0,0,0,0
+0,local-dspark,common,True,True,15,15,0,0,15,0,0,0,0,0
+0,local-dflash,route,True,True,224,224,13,13,224,0,0,0,0,0
+0,local-dflash,common,True,True,15,15,2,2,15,0,0,0,0,0
+1,local-dspark,route,True,True,334,334,10,10,334,0,0,0,0,0
+1,local-dspark,common,True,True,22,22,1,1,22,0,0,0,0,0
+1,local-dflash,route,True,True,330,330,14,14,330,0,0,0,0,0
+1,local-dflash,common,True,True,22,22,3,3,22,0,0,0,0,0
+2,local-dspark,route,True,True,622,622,21,21,622,0,0,0,0,0
+2,local-dspark,common,True,True,41,41,1,1,41,0,0,0,0,0
+2,local-dflash,route,True,True,590,590,53,53,590,0,0,0,0,0
+2,local-dflash,common,True,True,41,41,4,4,41,0,0,0,0,0
+3,local-dspark,route,True,True,304,304,4,4,304,0,0,0,0,0
+3,local-dspark,common,True,True,20,20,0,0,20,0,0,0,0,0
+3,local-dflash,route,True,True,290,290,18,18,290,0,0,0,0,0
+3,local-dflash,common,True,True,20,20,1,1,20,0,0,0,0,0

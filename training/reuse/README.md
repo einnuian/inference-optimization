@@ -1456,6 +1456,184 @@ sbatch --output="$study/logs/%x-%j.log" --time=01:45:00 \
   training/reuse/ranking_probe.sbatch dual-reference "$features" "$contexts" "$models" "$references"
 ```
 
+## Evaluate frozen methods on independent prompts
+
+The confirmation study asks whether the selected drafters reduce the time Qwen3-8B needs to answer new requests. First compare elapsed time on identical outputs. Then measure GPU time per correct answer within each scored task. Freeze each method, checkpoint, engine, software revision and set of search parameters before generating the first test response.
+
+### Select the prompts
+
+1. In the private training root, place the six prepared comparison and reserve files from `heldout.SOURCES` under `benchmarks/inputs`. Keep the answer keys on the scoring host. Stage the clean source release as described under [Run and verify](#run-and-verify).
+2. From the release directory, submit the CPU overlap search. Use a new private output directory for each run.
+
+```bash
+umask 077
+pool="$study/public/57c672c53998a5db520059dd62f34984c2b369a1/14371690-0"
+out="$study/heldout/$REUSE_COMMIT"
+mkdir -p "$study/heldout"
+sbatch --output="$study/logs/%x-%j.log" training/reuse/heldout.sbatch "$pool" "$out"
+```
+
+3. After the job finishes, check the SHA-256 digest of `panel.json` against `heldout_keys.RECEIPT`. Pass the receipt to `heldout.verified` to rebuild the order and token IDs. Keep the receipt private because the tokens encode the prompts.
+
+The screen removes shared instructions and checks the remaining text against prior development prompts. It also checks both prompts and answers for 18,618 training records, 2,098 validation records and 55,936 supplemental records. A full normalized match or twelve consecutive words in common triggers exclusion. Public model pretraining may have included these tasks.
+
+The screen excluded 70 of 1,536 candidates, including 62 code tasks, six math questions and two conversation prompts. The fixed ordering uses the SHA-256 digest of the protocol and prompt ID within each group. The selection draws from the comparison pool first. One reserve writing prompt fills the final conversation quota.
+
+| Task | Selection | Scored outcome |
+| --- | --- | --- |
+| GSM8K test | 24 per question length band, 96 total | Exact numerical match in the final box |
+| HumanEval | 12 per prompt length band, 48 total | First raw completion passes the released tests |
+| MT-Bench | Six per category, 48 first turns | Blinded preference with ties and unjudged cases recorded separately |
+
+### Measure time and answer quality
+
+1. Pair every method with ordinary Qwen in its own engine on the same physical GPU. Use BF16, greedy generation, the frozen chat template with thinking disabled and a limit of 2,048 new tokens. Record each GPU model and software version. Keep the H100 and exploratory GPU results separate.
+2. Run two warmed repeats in opposite method order. At concurrency one, serve one prompt at a time. At concurrency four, submit each consecutive group of four together. The next group starts after all four requests finish. Keep group membership fixed across methods and repeats.
+3. Time each request from submission through its final token. For concurrent work, count elapsed GPU time once per group. Record the first emitted token time when the engine exposes that event. Report completion rates, token agreement, throughput, median and 95th percentile latency, peak GPU memory and GPU seconds per 1,000 generated tokens.
+4. Score the first completion for each prompt in each repeat. Count capped and failed answers in total elapsed time. Divide total elapsed GPU seconds by the number of correct answers. When a method earns zero correct answers, report that count and leave its cost per correct answer undefined. Keep the two repeats together in 10,000 paired resamples of prompts or concurrent groups. Report results separately for each task.
+5. Check the generated token IDs against the corresponding ordinary Qwen runs and across repeats. Reserve a claim of exact speedup for complete agreement and a positive lower confidence bound on paired time savings. For differing responses, report measured time and quality together. The conversation comparison covers the selected first turns and requires separate judgments.
+
+### Qualify the code interpreter
+
+1. On the scoring host, use the project Python environment with `wasmtime==51.0.0`. Set `HPML_WASI_ZIP` to the [CPython 3.15.2 WASI archive](https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.15.2/python-3.15.2-wasi_sdk-33.zip). The worker verifies the archive against `code_sandbox.DIGEST` before extracting the guest standard library.
+2. From the repository root, run the checks with the archive available.
+
+```bash
+export HPML_WASI_ZIP="${HPML_WASI_ZIP:?Set the path to the verified CPython WASI archive}"
+PYTHONPATH=.:tests python3 -B -m unittest test_heldout test_math_panel test_heldout_keys test_code_sandbox
+```
+
+3. Before grading the first model response, check all 48 official HumanEval solutions in the same guest. Use the [original compressed archive](https://github.com/openai/human-eval/blob/b9453e8f1865df0a0057a1383767caa400acfbcf/data/HumanEval.jsonl.gz) on the scoring host. Set `benchmarks` to the local benchmark library and `receipt` to the private `panel.json` file. Set `human` to the compressed archive.
+
+```bash
+python3 -B -m training.reuse.qualify_keys --benchmarks "$benchmarks" --receipt "$receipt" \
+    --source "$human" --wasm "$HPML_WASI_ZIP"
+```
+
+The check matched all 48 prompts, entry points and test suites to their official records. All 48 reference solutions passed. The same tests rejected 48 deliberately failing assertions and 48 runtime errors. The math grader accepted all 96 reference numbers in the required format. These controls verify the grading procedure. Score model responses separately.
+
+4. After timing, use `heldout_keys.selected` and `read_keys` to verify the prompts and references. Pass each decoded response and its stop flag to `mark`. For code, supply the runner from `code_sandbox.isolated`. The scorer appends the exact text to the original Python prompt and calls the released check in a fresh WebAssembly instance. It preserves indentation, Markdown fences and extra prose.
+
+The guest can read its standard library. Each response has a 256 MiB memory limit, 12 billion Wasmtime fuel units, a 12-second process deadline and a 256 KiB output limit. Record syntax failures, assertion failures, runtime errors and resource limits separately. A guest runtime can differ from a conventional Python installation. Inspect environmental failures before interpreting pass rates.
+
+### Qualify simultaneous requests on development questions
+
+Before timing the independent panel, compare the same four development questions at concurrency one and four. Use the first question in each prompt length quartile. Ordinary Qwen serves as the reference. DSpine proposes chains at 15 and 31 positions and a 31-node tree with depth up to 31. In the same implementation, released xPress uses a shortlist of 512 tokens per position. The local Compact checkpoint at 4,608 updates proposes up to seven consecutive tokens in a chain or a 31-node tree.
+
+1. Prepare a clean checkout of the measured commit in `$private/source/$REUSE_COMMIT` with the release manifest. Set `root` to the training directory, `panel` to the screened GSM8K development directory and `match` to the matched Compact training run. Keep the development and independent inputs separate.
+2. Compile the verifier kernels on a CPU worker. The compiler checks the product and attention shapes for Ampere, Ada and Hopper. The GPU program checks the actual arithmetic on the assigned device.
+
+```bash
+cd "$private/source/$REUSE_COMMIT"
+mkdir -p "$private/logs" "$private/groups"
+export HPML_TRAIN_ROOT="$root"
+sbatch --parsable --output="$private/logs/%x-%j.log" training/reuse/compile_groups.sbatch
+```
+
+3. After the CPU tests pass, launch both hardware comparisons from the same checkout.
+
+```bash
+run=training/reuse/packet_study.sbatch
+sbatch --parsable --job-name=hpml-group-dev --constraint='A6000|l40|l40s' --gres=gpu:1 \
+  --output="$private/logs/%x-%j.log" "$run" "$panel" "$match" "$private/groups"
+sbatch --parsable --job-name=hpml-group-h100 --constraint=h100 --gres=gpu:h100:1 \
+  --output="$private/logs/%x-%j.log" "$run" "$panel" "$match" "$private/groups"
+```
+
+4. In the job directory under `$private/groups/$REUSE_COMMIT`, verify the hashes of `timing.jsonl` and `checks.json` against `complete.json`. Check the digest of `paths.jsonl` against `checks.json`. An interrupted run supplies diagnostic information only.
+
+Each request owns its own attention cache. The implementation joins live requests for the matrix products in Qwen and removes completed requests after each round. The verifier checks 65, 96 and 128 rows against 16-row chunks for five projections. Across five layouts it also checks all 140 combinations of active group and participating request against separate graph executions. Each comparison includes the Qwen hidden states, logits, greedy choices and newly written cache rows.
+
+Each group shares one arrival time. Prompt processing proceeds in order, so later requests include the wait for earlier prompts. The clock records the first and final token returned to the host for each request. The cost calculation counts a group's elapsed time once. Two repeats reverse the entire measurement order. An independent replay checks the path and committed length of every round. Every method must reproduce the serial token IDs for every request. The four questions form one concurrent group, so the exercise checks correctness and timing procedures. The independent evaluation supplies the sample for uncertainty estimates.
+
+### Compare the seven methods with native SGLang and vLLM
+
+The second development comparison adds ordinary Qwen and DSpine in SGLang, and ordinary Qwen and DSpark in vLLM. The same GPU processes six groups of four questions at concurrency one and four. The 24 questions use the established GSM8K development indices 8 through 31. Keep the 192 independent requests sealed during method development.
+
+1. Use the same directory variables as the four-question comparison. Set `kernel` to the directory containing the qualified SGLang wheel and its SHA-256 manifest. The submission script selects a unique output directory for each job.
+2. From the verified checkout, submit each comparison separately. The script runs the test suite while copying the pinned Qwen files to private storage on the assigned node. Each file must match its digest before any engine starts.
+
+```bash
+export HPML_MATCH="$match" HPML_VERIFIED_ROOT="$private" HPML_TRAIN_ROOT="$root"
+run=training/reuse/native.sbatch
+sbatch --parsable --job-name=hpml-group24-dev --partition=short --qos=free \
+  --constraint='A6000|l40|l40s' --gres=gpu:1 --time=05:30:00 \
+  --output="$private/logs/%x-%j.log" "$run" --packets --mirrored joint 24 "$panel" "$kernel"
+sbatch --parsable --job-name=hpml-group24-h --partition=short --qos=free \
+  --constraint=h100 --gres=gpu:h100:1 --time=04:30:00 \
+  --output="$private/logs/%x-%j.log" "$run" --packets --mirrored joint 24 "$panel" "$kernel"
+```
+
+3. In the allocation directory under `$private/runs/$REUSE_COMMIT`, check `complete.json`, `totals.csv` and `comparisons.csv`. To verify the results later, set `result` to that directory. Use the original checkout and GPU label. The verification command checks the persistent Qwen files and reconstructs both tables without writing to the run directory.
+
+```bash
+"$root/envs/baselines-torch291-cu126/bin/python" -B -m training.reuse.packet_joint verify \
+  --root "$root" --study "$panel" --match "$match" --gpu "$gpu" --out "$result"
+```
+
+Every native engine starts twice. The second pass reverses the order around the shared verifier. Each elapsed time covers the request group from submission through the final output. Each GPU second counts once per group. A separate field records whether both methods agree on every token in both orders. The comparison also checks agreement with each engine’s own target. For task cost, divide total elapsed time by the number of correct completions. Include the time spent on errors and truncated responses.
+
+The confidence intervals resample full groups at concurrency four and individual prompts within length quartiles at concurrency one. Both repeats stay together in each draw. The experiment has six independent group units at concurrency four. We report internal engine latency separately from host return times. A blank field indicates that the engine supplied no comparable reading.
+
+### Choose the DSpine tree width for each number of active requests
+
+A wider proposal can save a Qwen call when the correct continuation appears on an extra branch. The wider call also costs more work. The experiment tests whether matching the width to the number of active requests reduces GPU seconds per correct answer on one physical card.
+
+1. Use the verified checkout and the directory variables from the previous comparison. Submit both CPU checks. The compiler checks projection, attention and tree search kernels for the A6000, L40 family and H100. The second job checks the frozen development questions and model files.
+
+```bash
+export HPML_VERIFIED_ROOT="$private" HPML_TRAIN_ROOT="$root"
+run=training/reuse/queue_width.sbatch
+log="$private/logs/%x-%j.log"
+sbatch --parsable --time=00:50:00 --output="$log" training/reuse/compile_groups.sbatch --switching
+sbatch --parsable --output="$log" --cpus-per-task=4 --mem=20G "$run" prepare "$panel"
+```
+
+2. After both checks succeed, submit the two GPU runs. Each run selects its own widths. The job records the device and model identities in its output directory under `$private/runs/$REUSE_COMMIT`.
+
+```bash
+sbatch --parsable --job-name=hpml-width-dev --constraint='A6000|l40|l40s' --gres=gpu:1 \
+    --output="$log" "$run" measure "$panel"
+sbatch --parsable --job-name=hpml-width-h --constraint=h100 --gres=gpu:h100:1 \
+    --output="$log" "$run" measure "$panel"
+```
+
+3. For a completed run, set `gpu` to the recorded device label and `result` to the run directory. In the original checkout, run the following CPU check. The code verifies the persistent model files and rebuilds the selection, answers and cost estimates.
+
+```bash
+sbatch --parsable --output="$log" --cpus-per-task=4 --mem=20G "$run" verify "$panel" "$gpu" "$result"
+```
+
+#### How the device selects a width
+
+DSpine scores 31 positions for every tree. The width counts the current token and all candidate nodes. With one or two requests, each request can use 8, 16, 32, 48 or 64 rows. With three or four, the available widths are 8, 16 and 32. Qwen handles at most 128 rows in a verification round. Each request keeps its own attention cache and draft history when the width changes.
+
+The first eight development prompts provide the calibration data. At each load, every width sees each prompt equally often. Each probe ends after six rounds or the first completed response. The program checks each prefix against serial Qwen. It divides the sum of decode times by the number of tokens emitted after the first token. The minimum determines the width for each load, with ties going to the smaller width. The program writes `selection.json` before evaluating prompts 8 through 31.
+
+#### What the comparison measures
+
+All 24 evaluation requests run in two settings. In the first, six groups of four finish separately. In the second, all 24 arrive together and each free slot admits the next request immediately. The second pass reverses group and method order. The prompt order within each group stays fixed. The controls include serial Qwen, the 31-position chain and three fixed tree widths. The `last48` and `last64` controls change from 32 rows to 48 or 64 when one request remains. The `total128` control gives 64 rows to each of the final two requests and keeps that width for the final request.
+
+The acceptance check reconstructs each path from the candidate tokens, parent links and target predictions. Each timed response must match the full audit and the tokens from running Qwen individually. The wall clock covers all prompt processing, scheduling and generation through the final synchronization. The per-round host intervals include work carried over from prior calls. Use the full elapsed time for cost estimates.
+
+The cost calculation charges every attempt and counts each group clock once. Each request shares an arrival time with the other members of its group. The program reports time to admission, first token and completion. It also estimates the number of requests needed to recover the calibration time at the observed traffic mix. Calibration includes the serial checks, probes and selection. Shared graph setup and the separate correctness audit appear outside the service clock.
+
+The paired interval enumerates all 46,656 ways to draw six groups with replacement. Each draw keeps both timing passes together and selects the fastest fixed tree again. The single queue of 24 supplies a descriptive result. Both settings use previously studied development data.
+
+#### Compare response times for 24 simultaneous arrivals
+
+The original grouped measurements start a fresh clock for each group of four. The refill measurement starts one clock for all 24 requests. Each original latency describes its own arrival pattern.
+
+To compare the two scheduling rules on a common arrival clock, use the checkout containing `queue_arrivals.py`. Set the same variables as in the verification step and run the CPU analysis.
+
+```bash
+sbatch --parsable --output="$log" --cpus-per-task=4 --mem=20G "$run" arrivals "$panel" "$gpu" "$result"
+```
+
+The program verifies the original measurements before reconstructing the grouped schedule. It restores the queue's input order in both timing passes. Each group waits for the previous groups to finish. For example, if the first group takes three seconds, the fifth request waits at least three seconds for admission. The reconstruction adds those three seconds to its admission, first token and completion times. It assumes that the next group starts immediately after the preceding group synchronizes. Changes in device state between groups can affect a continuous run.
+
+The `ARRIVALS` record gives the original group latencies, the reconstructed group latencies and the measured refill latencies. The analysis pairs responses by request within each timing pass. It reports the mean change and counts how many responses finish earlier, later or at the same time. GPU seconds count the same six measured intervals once each. The reconstructed wait changes the latency estimate while preserving GPU time. Treat the two passes and their 95th percentiles as descriptions of this single development queue.
+
 ## Prepare one Qwen3-8B dataset for all three drafters
 
 The shared dataset lets Compact, DSpark and DSpine learn from the same replies. Each training example contains one complete answer and the full prompt that led to it. For a follow-up, the prompt includes the earlier public Qwen answers. The loss mask selects only the current answer.
@@ -1647,6 +1825,324 @@ sbatch --parsable --array=0-7%4 --dependency="afterok:$split" --kill-on-invalid-
     training/reuse/greedy_states.sbatch "$states"
 ```
 
+### Separate future work from the choice of starting tree
+
+A learned policy can beat the original search by correcting an overly confident ranking. To measure the additional effect of predicting future work, compare each learned policy with the same starting tree. Use all four rankings from [the earlier comparison](#bound-the-benefit-of-choosing-a-path-differently). Each rule builds its own 31-node tree before a predictor considers an edit.
+
+1. On an allocated CPU node, set the four score directories as described above. Run the following command from the pinned source directory.
+
+```bash
+python -B -m training.reuse.leaf_prediction --all-rankings \
+    "$dspine10" "$dspine20" "$dspark10" "$dspark20" > "$private/policies.csv"
+```
+
+2. Check the 2,400 rows against four model and depth combinations, four rankings, 30 prompts and five policies. Each fit holds out all three prompts from one source. Group the two policies in each comparison by the same prompt. The predictor can exchange one of the eight lowest ranked leaves for one of 32 possible new children. Each child must retain its parent.
+3. Compare `future` with `length` to isolate the value of a longer match. Both estimate the probability of reaching a branch. The length policy gives each extra match equal value. The future policy estimates how many subsequent calls a match saves. The `depth` control uses an average for each position. The `shuffled` control permutes savings within positions before fitting.
+4. For a time estimate, include the cost of the changed first call. If an edit changes the next prefix from $a$ to $b$, the saving is $c_{original}-c_{edit}+C(a)-C(b)$. Here $C$ is the time to finish under the original policy. An identical committed prefix and persistent state imply equal future cost. The CPU study uses one unit per verification call. Timing needs an independent GPU trial.
+
+### Rebuild Compact predictions on committed prefixes
+
+1. After the greedy capture, use the private `states` folder from revision `cca46cebe54b5748b71cad52b0ba65ab2b4d0ae9`. Set `match` to the completed Compact run. Set `capture` to the array job ID. Each replay starts after its corresponding capture finishes successfully.
+
+```bash
+out="$private/grids/$REUSE_COMMIT/matched-4608"
+mkdir -p "$private/grids/$REUSE_COMMIT"
+sbatch --array=0-7%3 --dependency="aftercorr:$capture" --kill-on-invalid-dep=yes \
+    --output="$private/logs/%x-%A-%a.log" \
+    training/reuse/committed_grid.sbatch "$states" "$out" "$match" matched-4608
+```
+
+2. In each shard, verify the capture and grid receipts before using the scores. Each prediction sees the previous hidden states and the current token. The committed answer supplies the labels after prediction. The primary replay evaluates one prefix at a time using the serving window. Separate counters record how batching changes scores, candidates, tree paths, verified progress and total calls.
+
+### Replay complete answers and compare them with short prefixes
+
+1. Set `match` to the directory containing `fixed-4608.pt` from the matched Compact training run. Set the remaining paths as in the [matched comparison](#verify-speed-cost-and-answer-quality-on-matched-requests). Submit the six CPU shards.
+
+```bash
+mkdir -p "$private/math-grid"
+sbatch --parsable --array=0-5%4 --output="$private/logs/%x-%A-%a.log" \
+    training/reuse/full_grid.sbatch "$HPML_REFERENCE" "$panel" "$match" "$private/math-grid"
+```
+
+2. Verify that all 24 answers end with a stop token and contain 7,581 tokens in total. Count the positions where the CPU would choose a different token from the recorded A6000 output. The original tokens determine every subsequent prefix.
+3. For DSpine, compare the precomputed calls with a fresh replay that updates the draft cache after each verification. Each ranking follows its own sequence of accepted tokens. Compare changes in scores, candidate lists, selected trees and the number of tokens confirmed. A change in the visited prefixes limits what the fixed table can establish about the live policy.
+4. For each answer, compare the first 128 tokens with the entire response. Use a declared cap of 2,048 tokens for the complete response. The algorithm learns the stopping position only when Qwen produces the stop token.
+
+### Measure the call savings of branch edits
+
+1. Use the full math tables from revision `ce64e27fbc` and the matched Compact tables from `3c24f5edb8`. Set `math_array` and `compact_array` to their respective job IDs. Set `math_tables` to the directory containing the six math shards. Set `compact_tables` to the directory containing the eight Compact shards.
+
+```bash
+sbatch --output="$log" --dependency="afterok:$math_array" --kill-on-invalid-dep=yes \
+    training/reuse/route_inputs.sbatch math "$math_tables" "$private/results-routes" "$HPML_REFERENCE" "$panel"
+sbatch --output="$log" --dependency="afterok:$compact_array" --kill-on-invalid-dep=yes \
+    training/reuse/route_inputs.sbatch compact "$compact_tables" "$private/results-routes" "$states"
+```
+
+2. Read the receipts in `complete.json`. Each program verifies the capture hashes and reconstructs the correct candidate at every position. Compare DSpine’s live and stored advances before interpreting the branch results.
+3. For the math study, hold out one question-length quartile at a time. Train each rule on the other 18 questions. Repeat the experiment with the first 128 tokens and with the entire answer. For the separate Compact study, fit the predictors on 512 replies and evaluate the same rules on 128 validation replies. Each reply that stops at the first token contributes zero verification calls.
+4. For each training split, choose the ranking with the fewest aggregate calls. Use the registered order to resolve ties. In `comparisons.csv`, read the `selected` rows first. Compare the future policy with the length policy and the fixed tree. A positive percentage means fewer calls. The intervals use 10,000 paired draws within each question-length quartile or prompt source. The intervals condition on the fitted rules.
+5. Check `policies.csv` for gains and losses at individual prompts. Follow the prefixes visited after each change. For an edited round at position $i$ that reaches $j$, the saving is $V(i)-1-V(j)$, where $V$ counts calls under the fixed ranking. Adjacent terms cancel along the edited route. The sum must equal the change in total calls. The fields `saved_calls` and `extra_calls` give this decomposition. The older fields `saved` and `harmed` count single interventions along the original route.
+6. Use `limits.csv` for the ordinary chain and bounds that depend on knowing the answer. A policy that reduces verification calls also needs a GPU experiment measuring the cost of its decisions.
+
+### Compare tree widths with four concurrent requests
+
+1. Include `measurements/results/qwen3-draft-reuse` in the source archive. The regression tests reproduce the published two-slot comparison using the original math and mixed prompt files.
+2. With the same paths as in the branch study, submit the following CPU runs. The first experiment allocates rows in blocks of eight. The second restricts each round to the uniform widths that the GPU verifier supports. Each width includes one row for the current token.
+
+```bash
+for mode in 1 2; do
+    sbatch --export=ALL,HPML_QUARTETS="$mode" --output="$log" training/reuse/route_inputs.sbatch \
+        math "$math_tables" "$private/by-width-$mode" "$HPML_REFERENCE" "$panel"
+    sbatch --export=ALL,HPML_QUARTETS="$mode" --output="$log" training/reuse/route_inputs.sbatch \
+        compact "$compact_tables" "$private/by-width-$mode" "$states"
+done
+sbatch --export=ALL,HPML_QUARTETS=3 --output="$log" training/reuse/route_inputs.sbatch \
+    math "$math_tables" "$private/admission" "$HPML_REFERENCE" "$panel"
+```
+
+3. In `groups.csv`, compare the completion round for each request with the final round for the group. In `pairs.csv`, compare rounds, active requests summed over rounds and total verification rows. A policy can lower the round count while increasing the work in each round.
+4. In `admission.csv`, start with `reverse=0` and `first=0`. The 24 answers arrive in waves of four, eight, 12 or 24. Each free slot takes the next waiting request immediately. The simulation starts a new wave when the prior wave finishes. Compare the 12 rotations and reversals as a sensitivity check. Each order uses the same 24 answers.
+5. Interpret `wait` and `completion` as sums of round numbers relative to arrival. GPU measurements determine how changes in the work per round and time to process each prompt affect elapsed time.
+
+### Estimate how much one extra token can change the remaining calls
+
+1. Use the full math and Compact grids from the preceding study. Stage revision `f563b797514a99954c2429aeea669297e5a85742` with the verification instructions. Set `states` to the original directory of Qwen captures and `log` to the private Slurm log pattern.
+
+```bash
+for set in math compact; do
+    case "$set" in
+        math) inputs=(math "$math_tables" "$private/recovery-value" "$HPML_REFERENCE" "$panel") ;;
+        compact) inputs=(compact "$compact_tables" "$private/recovery-value" "$states") ;;
+    esac
+    sbatch --parsable --export=ALL,HPML_ANALYSIS=recovery --output="$log" \
+        training/reuse/route_inputs.sbatch "${inputs[@]}"
+done
+```
+
+2. Check the four file hashes against `complete.json`. Keep `cases.csv` and `trajectories.csv` private. The latter stores the advance and type of miss at every possible start. The first 512 Compact replies supply the training labels. The next 128 support development comparisons.
+3. In `totals.csv`, start with the 31-node tree and the longest available horizon. The four exit counts must sum to `base`. For each kind of miss, the isolated savings, ties and increases must sum to that kind's count.
+4. In `effects.csv`, compare `absent_25`, `pruned_25` and `both_25`. Each case allows an independent 25% chance of advancing one additional token at the specified misses. The recurrence follows the actual successor after every decision. The `minimum` row uses the known answer to choose the best of the two available advances.
+
+### Form the 16-token shortlist from a larger pool
+
+1. In the staged CPU release, set `states`, `grids`, `match`, `private` and `log` as in the previous Compact replay. The original run uses the following private inputs. The first command selects shard 0, which contains 64 training replies.
+
+```bash
+states="$private/greedy/cca46cebe54b5748b71cad52b0ba65ab2b4d0ae9"
+grids="$private/grids/3c24f5edb87e320ceff642f80f758a6807a2d427/matched-4608"
+cd "$private/source/9b8f7ace7b64cb04ce0bb4bb550b6e37184ad596"
+sbatch --parsable --output="$log" --nodelist=ins042 training/reuse/pool_run.sbatch \
+    "$states" "$grids" "$match" 0 "$private/pool"
+```
+
+2. Compare the recursive control with the original parallel rule. Both use the same prediction scores. The recursive rule updates each position using the corrected winner of the preceding position. The parallel rule uses the preceding position's winner before correction. Both score the final branches using their own parents.
+3. For the remaining methods, start with 64 candidates per position using the uncorrected scores. Score all transitions between adjacent lists. At the first position the confirmed token supplies the parent. The `wide` rule allows all 64 candidates to enter the 31-node search. The other rules keep 16 candidates per position.
+4. Compare the three ways to keep 16 tokens. The `base` rule uses uncorrected scores. The `greedy` rule uses the scores conditional on the best path found by taking one local step at a time. The `marginal` rule adds each token's probability over all possible preceding paths in the pool. If the probability of reaching parent `u` is `p(u)`, token `v` receives the sum of `p(u) p(v | u)` over parents.
+5. For each reduced list, compare two ways to score the final edges. Each name ending in `_mass` keeps each edge's probability among all 64 successors of that parent. The other rule normalizes the 16 surviving probabilities to sum to one. A parent whose list discarded several strong successors can look more promising after this normalization.
+6. In `totals.csv`, compare total calls along each method's own path. The columns `returns` and `gains` track a narrower question. Consider a different recorded predecessor followed by a token that the recursive list omits. Count how often the new list recovers that token and how often verification advances farther. The diagnostic supplies the recorded predecessor only to measure the original rule's sensitivity. The candidate rules use the confirmed prefix alone.
+7. In the directory that contains `paths.jsonl`, run the following check with release `13654dc` on the Python path. The two additional comparisons hold the probability convention or the shortlist fixed. The study resamples whole replies within each source.
+
+```python
+from pathlib import Path
+import json
+from training.reuse.pool_run import statistics
+
+rows = [json.loads(s) for s in Path("paths.jsonl").read_text().splitlines()]
+_, pairs, _ = statistics(rows, controls=("greedy_mass", "marginal"))
+for pair in pairs:
+    if pair["policy"] == "marginal_mass":
+        print(pair)
+```
+
+### Compare parallel estimates of the preceding token
+
+Compact uses seven prediction positions. Its recursive implementation chooses a preceding token, applies a learned correction across 151,936 tokens and repeats the calculation for the next position. A different implementation can form a small provisional grid at all seven positions and project seven predecessor estimates through the correction matrix in one operation.
+
+The provisional grid uses the 16 highest base scores at each position. The first parent is the confirmed token. At every later position Compact uses the code for the previous token. The four estimates below use the same final scoring operations.
+
+| Rule | Predecessor estimate |
+| --- | --- |
+| `independent_top` | Use the previous position's top base score. |
+| `independent_mean` | Average the codes using the previous position's normalized base scores. |
+| `path` | Follow the strongest transition from each successive parent on the provisional grid. |
+| `distribution` | Propagate the probabilities of all paths through the provisional grid. Average each position's codes using the resulting probabilities. |
+
+The correction is linear in the code. Projecting an average code gives the average of the corrections before rounding. Applying a softmax after averaging the scores gives a different distribution from averaging probabilities. The averaged scores select 16 tokens from the full vocabulary. The final tree scores those tokens under each of their actual parents. Each search uses 31 nodes. The recursive implementation and the original parallel implementation retain their existing rounding rules.
+
+**Primary comparison.** On training shards 1 through 7, compare `distribution` with `path` using the total number of Qwen calls on the same 448 replies. For each reply, follow the starts that each method actually visits. Use paired resampling within each prompt source and report the comparison with the original recursive and parallel implementations. The two independent rules separate the effects of averaging and conditioning on earlier positions. Shard 0 supports the preliminary 64-token pool experiment. Earlier training analyses used all 512 replies.
+
+**Decision.** Hold prompt processing time fixed. Divide the control's call count by the candidate's call count. Multiplying this ratio by the control's mean time per round gives the candidate's break-even time per round. The GPU experiment must include the time needed to form the provisional grid and use the final tree. The CPU comparison can establish only the required change in round time.
+
+1. For the 448-reply comparison, retain the same inputs and set `original` to the verified trajectories from CPU job 14457260. The array covers the seven other shards. Each task checks the original model scores and the original advance at every start.
+
+```bash
+original="$private/recovery-value/f563b797514a99954c2429aeea669297e5a85742/compact-14457260-0/trajectories.csv"
+cd "$private/source/13654dcd8fba11344ec2e83c11c87f11a7bce2a3"
+array=$(sbatch --parsable --nodelist=ins042 --array=1-7%2 --job-name=hpml-codes \
+    --output="$log" training/reuse/pool_run.sbatch \
+    "$states" "$grids" "$match" array "$private/codes" codes16-v1)
+```
+
+2. After the array succeeds, verify every trajectory against the prior CPU analysis. The original jobs are array `14457566` and analysis `14457578`. The script requires exactly 55,642 starts. A positive value in `saved_pct` means the proposed method needs fewer calls.
+
+```bash
+cd "$private/source/1c9ac66666f0d6d36a9689bd53bf5bc0f8b7c5ce"
+sbatch --parsable --nodelist=ins042 --output="$log" training/reuse/pool_effects.sbatch \
+    "$states" "$grids" "$original" "$private/codes" "$array" "$private/code-effects"
+```
+
+### Time the Compact shortlist methods on complete answers
+
+The primary comparison measures GPU seconds per correct answer for `marginal_mass` against the original recursive tree. Both use the same Compact checkpoint at update 4,608, seven positions, 31 proposed nodes and the same Qwen verifier. The experiment also measures the parallel control, `greedy`, `greedy_mass`, `marginal`, `path`, `distribution` and serial Qwen. The comparisons within the 64-token pool measure how choosing and normalizing a list interact. The `path` and `distribution` rules estimate a predecessor code before a second projection into the vocabulary.
+
+1. Use the original panel of 32 GSM8K questions and the training directory containing `fixed-4608.pt`. The experiment uses the 24 development questions after the first eight. Verify the inputs and local model on a CPU node.
+
+```bash
+cd "$private/source/bc9b6e6b005d6ea3b9c2e0f25c60fd60ce50ebc8"
+sbatch --parsable --output="$log" training/reuse/pool_gpu_check.sbatch "$panel" "$match"
+```
+
+2. After the CPU check succeeds, submit both timing runs. Each job uses a single card. The scripts record the actual GPU model and device identifier.
+
+```bash
+args=(training/reuse/verified.sbatch pool31 "$panel" "$private" "$match" 24)
+sbatch --parsable --output="$log" --job-name=hpml-pool-dev --time=02:00:00 \
+    --constraint='A6000|l40|l40s' --gres=gpu:1 "${args[@]}"
+sbatch --parsable --output="$log" --job-name=hpml-pool-h --time=01:35:00 \
+    --constraint=h100 --gres=gpu:h100:1 "${args[@]}"
+```
+
+3. In `score.json`, check `controlled_pass` and the two repeats against serial Qwen before interpreting a speedup. The second repeat reverses question and method order. The scorer replays each complete tree path after timing and checks the token IDs, number of rounds and accepted tokens.
+4. Report time per correct answer, number correct, tokens per second and GPU seconds per 1,000 tokens from `totals.csv`. Read the paired results in `comparisons.csv`. Keep the hardware results separate and include the proposed method's accuracy and deviations even if the timing comparison fails.
+5. Use `graphs.csv` to explain timing differences. For each of two warmup prefixes, CUDA events measure 16 blocks per method with 24 draft graph replays per block. Every method occupies each position twice. The check compares graph outputs with direct execution and independently traverses each tree on the CPU. The graph timings exclude Qwen verification, copying inputs into the graph and committing accepted tokens. The complete request measurements include this work.
+
+The original GPU runs, `14457629` and `14457630`, used the same commands with `--dependency=afterok:14457601 --kill-on-invalid-dep=yes`. Slurm releases both jobs when the CPU verification succeeds.
+
+### Test the same shortlist on complete DSpine and Compact answers
+
+1. Use the 24 frozen development answers and the original CPU tables. Stage the transfer release, then submit six CPU tasks. The original array was `14457650`. Each task verifies its input checksums and recomputes Qwen's hidden states from the recorded tokens. It checks every difference between Qwen's CPU prediction and the original A6000 output.
+
+```bash
+math="$private/math-grid/ce64e27fbcdf90ae10d39e65b8b5f479eadbee60"
+cd "$private/source/6cb35ac15474d477c75844a62fa31c0c4bbfc18a"
+sbatch --parsable --constraint=mem1024 --array=0-5%3 --output="$private/logs/%x-%A-%a.log" \
+    training/reuse/pool_math.sbatch "$HPML_REFERENCE" "$panel" "$match" "$math" "$private/pool-math"
+```
+
+2. Compare `marginal_mass` with `original` for DSpine and `recursive` for Compact. Each method has 31 candidate nodes. DSpine predicts up to 31 positions and Compact predicts up to seven. Count the calls each method makes on its own path. Compare `marginal` with `marginal_mass` to test the effect of keeping the original probability of each selected edge.
+3. At the union of starts visited by the methods, check the original candidate IDs and conditional log probabilities against the archived tables. The DSpine runner updates its cache between these starts. The new lists use the same hidden states and the same feature correction as the original model. The `base` control extracts the original 16 tokens from the wider pool. The `widened_rounding` count records changes in the resulting normalized log probabilities.
+4. Keep timing and quality conclusions separate. The replay fixes the answer and measures call counts. Generating new answers on a GPU measures the full cost and checks accuracy.
+
+5. While the array runs, queue the analysis. After all six tasks finish, the analysis verifies their checksums and reconstructs both original paths. The comparison uses the saved trajectories from job 14457259. The replay must reproduce the 454 DSpine calls and 1,895 Compact calls, including each starting position and reason for stopping. Set `array_id` to the number returned by the array submission.
+
+```bash
+cd "$private/source/ff81d0cb44dbc3e11269e4da0c5978aa63f4831c"
+runs="$private/pool-math/6cb35ac15474d477c75844a62fa31c0c4bbfc18a/$array_id"
+paths="$private/recovery-value/f563b797514a99954c2429aeea669297e5a85742/math-14457259-0/trajectories.csv"
+sbatch --parsable --output="$log" --dependency="afterok:$array_id" --kill-on-invalid-dep=yes \
+    training/reuse/pool_math_effects.sbatch "$math" "$runs" "$paths" "$array_id" "$private/pool-math-effects"
+```
+
+6. Read the two primary rows of `comparisons.csv` first. Each row compares the shared selection rule against one drafter's original method. The paired intervals resample questions within length quartiles. The columns `omit_low` and `omit_high` report the range of effects after removing each question in turn. Check `totals.csv` to see whether changes in call count coincide with fewer missing tokens or fewer omitted branches. Each method visits its own set of starting positions.
+
+### Test whether a common prefix leads to the same answer
+
+1. Use the development panel, baseline run and private directories from the [matched comparison](#verify-speed-cost-and-answer-quality-on-matched-requests). Submit the two CPU checks once. For each GPU class, use the corresponding `card` array to run the last command.
+
+```bash
+sbatch --output="$log" training/reuse/cpu_quality.sbatch "$HPML_REFERENCE" "$panel" "$private/cpu-quality"
+sbatch --output="$log" training/reuse/fork_cpu.sbatch "$HPML_REFERENCE" "$panel" "$private/fork-cpu"
+sbatch "${card[@]}" --output="$log" training/reuse/fork_gpu.sbatch "$HPML_REFERENCE" "$panel" "$private/fork"
+```
+
+2. In the first CPU check, compare the first different decisions with preceding agreements and controls from identical answers. On question 4187, force each observed token at positions 14 and 71. Hold all supplied token IDs fixed when comparing cache schedules.
+3. In the second CPU check, run 12 BF16 continuations. The incremental schedule adds the supplied answer one token at a time after the prompt. The combined schedule processes the prompt and supplied answer together. The split schedule processes all except the final supplied token together, then adds that token alone.
+4. Compare the stored keys and values at earlier positions across schedules. The incremental and split schedules both process the last token alone. Differences between these schedules reveal whether the history changes when the last query has the same width. Record the first divergent prediction, score gaps and final grade separately.
+5. On each GPU, ordinary Qwen repeats all 12 interventions at two arithmetic precisions. The second repeat reverses the order. Check all 48 continuations for reproducibility. The FP32 control converts the same BF16 weights to FP32. The experiment measures arithmetic sensitivity within Transformers. Attribution to an individual serving engine also requires its native replay.
+
+6. To isolate prompt width, set `schedules` to the CPU output of job 14455737. Run the seven controls on the same CPU type with 16 threads. After verifying the receipt, set `width` to that output directory. For the recorded data, use the output of job 14455870.
+7. To test whether a single token changes the grade, preserve each incoming state and force both alternatives at position 47. Repeat at position 71 on the same supplied history for all runs. The check reproduces the free decisions through position 46 and both original continuations.
+8. Set `pilot` to the original CPU output from job 14455359. For the eight crossed interventions, set `choices` to the output directory from job 14455926. Export the four [numerical comparisons](../../measurements/results/qwen3-draft-reuse/README.md#what-changed-qwens-answer-on-the-cpu) to a fresh directory.
+
+```bash
+sbatch --output="$log" training/reuse/prompt_width.sbatch "$HPML_REFERENCE" "$panel" "$schedules" "$private/prompt-width"
+sbatch --output="$log" training/reuse/forced_choice.sbatch "$HPML_REFERENCE" "$panel" "$schedules" "$width" "$private/forced-choice"
+mkdir "$private/quality-export"
+python -B -m training.reuse.quality_export "$pilot" "$schedules" "$width" "$private/quality-export" --choices "$choices"
+```
+
+### Separate depth and search on recorded answers
+
+1. To reproduce the two CPU studies of verification depth, follow the [branch comparison](#measure-the-call-savings-of-branch-edits). Use the same arguments with `training/reuse/depth_pairs.sbatch` and a separate output directory. The math study uses the first 7, 15, 23 or 31 rows of each DSpine computation. It measures the effect of restricting search to those rows. Computing each shorter proposal separately requires the P2 timing experiment.
+2. Read `changes-summary.csv` for the effects of alternative branches and longer proposals. The ratio `break_even_ratio` divides reference calls by proposed calls. With equal prompt preparation time, a method that reduces calls by 20% can take up to 1.25 times as long per call before the two methods tie. Use actual mean call times for the entire trajectory, including drafting and verification.
+3. Read `ceilings-summary.csv` for Compact. At any prefix where all seven predictions match, the calculation permits zero through eight additional matches with knowledge of the answer. All shorter matches stay fixed. The `full_tail` row always takes the largest step. The `ideal` row minimizes calls to the end. Both ignore extra computation and competition for tree slots. Changes to the first seven predictions fall outside this bound.
+4. To check all six local chains on the 24 original answers, submit the following CPU array. Each method follows its own verification steps, then makes proposals every 16 positions for a comparison at identical starts. The logged departures count decisions where the CPU version of Qwen prefers another token. Each replay retains the original A6000 answer.
+
+```bash
+mkdir -p "$private/matched-calls"
+sbatch --array=0-5%3 --output="$private/logs/%x-%A-%a.log" \
+    training/reuse/matched_calls.sbatch "$HPML_REFERENCE" "$panel" "$match" "$private/matched-calls"
+```
+
+5. After the six shards complete, set `chains` to the directory containing all six parts. Use the paired analysis to reconstruct every match from the original answers. Compare full-vocabulary chains on their own paths, then inspect the match counts at shared starts. The 15 pairwise comparisons use 10,000 bootstrap draws of whole questions within each length quartile. The intervals describe variation within this development panel.
+6. To check the local models against the DeepSpec evaluator, run the second command on one CPU worker. The check uses the first question in each of the four length quartiles. It includes the released DSpark and DeepSpec DFlash weights as additional controls. Check overlap in visited positions before interpreting differences in token choices.
+
+```bash
+sbatch --output="$log" training/reuse/matched_pairs.sbatch "$HPML_REFERENCE" "$panel" "$match" "$chains" "$private/local-pairs"
+sbatch --output="$log" training/reuse/local_reference.sbatch "$HPML_REFERENCE" "$panel" "$private/local-native"
+```
+
+### Separate DSpine proposal length from the ranking of paths
+
+1. Stage the source releases using the [matched comparison setup](#verify-speed-cost-and-answer-quality-on-matched-requests). Set `mixed` to the directory `offline/9ff888c55b8e7cc5ace44ad09d8cd0fd141329c1/14371660-0` under the original study. Keep the 30 mixed replies and the first 128 tokens of every GSM8K reply fixed across methods. Twenty mixed replies and all 24 math replies reach that limit. Each task computes the 15-position and 31-position proposals separately from the same prefix.
+
+```bash
+grid_rev=00b2fd1ee42d53f1fe26fcfbc34b5bc5f6a2c31c
+cd "$private/source/$grid_rev"
+grid_job=$(sbatch --parsable --array=0-5%3 --output="$private/logs/%x-%A-%a.log" \
+    training/reuse/scale_grid.sbatch "$HPML_REFERENCE" "$mixed" "$private/scale-grid")
+cd "$private/source/c170c177dcd1d2ef0246fac9187126215aed0f5f"
+sbatch --parsable --output="$log" --dependency="afterok:$grid_job" --kill-on-invalid-dep=yes \
+    training/reuse/scale_effects.sbatch "$HPML_REFERENCE" "$mixed" \
+    "$private/scale-grid/$grid_rev/$grid_job" "$private/scale-summary"
+```
+
+2. In `pairs.csv`, the first number gives the number of positions DSpine computes. The second gives the maximum depth that tree search can use. Compare `15-15-original` with `31-15-original` to measure how the longer computation changes the first 15 predictions. Compare `31-15-original` with `31-31-original` to measure how often deeper paths save calls. All trees have 31 candidate nodes. Each chain follows a single path.
+3. At a fixed depth, compare `original` with `half`. The second rule divides the draft logits by two before normalizing each parent's probabilities over its 16 candidates. The change gives competing tokens more weight. The paired intervals resample whole prompts within source or length quartile. The extra mixed intervals resample sources with all three of their prompts together.
+4. On each GPU type, run the following comparison on all 24 complete math questions. The timing experiment uses the same 31-position proposal for the search comparisons. It halves the logits over positions 1 to 15, positions 16 to 31, or both. The direct chains provide separate timing references at lengths 15 and 31.
+
+```bash
+cd "$private/source/a01724e9b9925bf3cb25957a1df64b2b2d389631"
+common=(--parsable --mem=48G --output="$log" --requeue --open-mode=append)
+run=(training/reuse/native.sbatch --verification rank31 depth 24 "$panel")
+sbatch "${common[@]}" --job-name=hpml-rank31-dev --partition=burst --qos=burst \
+    --constraint='A6000|l40|l40s' --time=01:18:00 "${run[@]}"
+sbatch "${common[@]}" --job-name=hpml-rank31-h --partition=short --qos=free \
+    --constraint=h100 --gres=gpu:h100:1 --time=01:08:00 "${run[@]}"
+```
+
+### Select a tree from feedback on the current answer
+
+DSpine's original scores and halved scores produce two trees from one proposal. Each tree has 31 nodes. A serving implementation would send one tree to Qwen and retain the other tree's token IDs and parent links. The CPU study replays that choice at each visited position on a fixed greedy answer. The primary comparisons use DSpine at depth 31 on 30 mixed responses capped at 128 tokens and on 24 complete math answers. We report the two groups separately.
+
+1. Use the [scale study](#separate-dspine-proposal-length-from-the-ranking-of-paths) and the [complete math tables](#replay-complete-answers-and-compare-them-with-short-prefixes). Set `mixed` to the earlier 20 mixed answers and `grid_job` to the completed scale array. Stage the checked source and submit a single CPU analysis. The original scale array was `14456215`.
+
+```bash
+cd "$private/source/f37644cf5344e6a1969c8ddb3e2c8b8bc2a49e00"
+grids="$private/scale-grid/00b2fd1ee42d53f1fe26fcfbc34b5bc5f6a2c31c/$grid_job"
+math="$private/math-grid/ce64e27fbcdf90ae10d39e65b8b5f479eadbee60"
+sbatch --parsable --output="$log" training/reuse/feedback.sbatch \
+    "$panel" "$HPML_REFERENCE" "$mixed" "$grids" "$math" "$private/feedback"
+```
+
+2. Read the `credit` rows against both `original` and `half` in `pairs.csv`. The `credit` policy begins every request with the original ranking. Suppose Qwen accepts two proposed tokens and supplies a third. If the second tree contains all three tokens in order, the second tree could emit at least one more token whenever the reply continues. The rule records this difference immediately. As Qwen emits further tokens, the rule credits each additional match until the second path ends. The final token of an answer contributes zero additional progress because both methods must stop there.
+3. Check the simpler controls. The `vote` rule counts one win per longer path. The `progress` rule favors half scores when the mean advance falls below half the maximum step. The `reverse` rule favors the tree with less accumulated progress. The `half_ties` rule changes only the choice at equal scores. The `credit` rule selects the original tree at a tie and the tree with more cumulative progress otherwise. Every policy resets between requests.
+4. Read `totals.csv` for the frequency of changing rankings and the number of token differences learned in later rounds. After each reply, the analysis independently checks the accumulated progress difference at the visited starts. Each policy can reach a different sequence of starts. For each step, the analysis counts how many calls the original policy needs from both endpoints. The difference after charging one call contributes to `saved` or `added`.
+5. Treat `hindsight` and `stop_early` as lower bounds on calls under two separate restrictions. The first can choose either tree with the full answer known. The second can end each original verification early after at least one token. The `stop_one` control shortens each nonterminal step by one whenever possible. The runtime value of any improvement depends on the cost of building and tracking the second tree. A gain in calls alone supports further timing work.
+
+The paired intervals resample questions within length quartiles and mixed prompts within source. The mixed table also resamples whole sources. The shorter math answers reuse the same prompts as the full answers. These comparisons guide development. The independent evaluation remains separate.
+
 ## Train the dense retrieval pair for a full pass
 
 For a matched test of retrieval, vary the number of training starts and the information available to the drafter. The dense run samples up to 512 starts per reply. Both models use the same trainable parameters. The `same-row` variant reads earlier Qwen states and the `adapter` variant applies the extra parameters to the current query. Compare both with the plain 512-start model and the three corresponding 64-start runs.
@@ -1664,6 +2160,66 @@ done
 
 3. Check the final receipt against 2,304 updates, 7,639,710 starts, 53,198,004 supervised positions and 28,875,903 input tokens. Use `fixed-2304.pt` for both models. The validation-selected weights answer a separate question.
 4. Use one device for all six inference comparisons. Measure retrieval against its parameter control at 512 starts and report how the difference changes at 64 starts. Keep changes in training hardware separate from the inference results.
+
+## Expand Compact from seven to fifteen positions
+
+The seven learned position vectors share information through attention. Adding eight vectors changes that computation even before training starts. The nested mask lets the first seven queries attend to the same history and the same seven queries as before. Positions eight through fifteen can use all fifteen queries. Each mixer applies this rule. The later queries see the committed text and learned vectors. The answer labels enter only during scoring.
+
+### Test the first seven predictions
+
+1. Use the release procedure in [Run and verify](#run-and-verify) to stage revision `5ecbe5a8635c3bd53b53a03cb6f8e2823a205a43`. Set `match` to the completed Compact exposure comparison and `features` to the frozen validation features from job 14371435. Use a private directory for the results.
+
+```bash
+sbatch --output="$log" training/reuse/horizon_probe.sbatch "$match" "$features" "$private/horizon-check"
+```
+
+2. Compare the original seven positions with two 15-position copies. The two copies have identical parameters. One uses unrestricted attention and the other applies the nested mask. Multiply the new position vectors by $-7$ in a third copy to test whether the first seven predictions can depend on those vectors.
+3. From a checkout containing the export utility, reproduce the [paired comparison](../../measurements/results/qwen3-draft-reuse/compact-horizon-14455830.csv). Set `run` to the output directory for job 14455830. The utility verifies the source hashes. The CSV includes every window and omits token IDs and prompt text.
+
+```bash
+python -B -m training.reuse.horizon_export "$run" > "$private/horizon.csv"
+cmp "$private/horizon.csv" measurements/results/qwen3-draft-reuse/compact-horizon-14455830.csv
+python -B -m training.reuse.horizon_export "$private/horizon.csv"
+```
+
+### What the initial comparison establishes
+
+The CPU study uses BF16 and 128 shared validation windows per checkpoint. Each window begins at a fixed location in a reply. A match counts only if every previous token from the same proposal also matches Qwen. Three windows end before the seventh token.
+
+| Checkpoint | Consecutive matches, total | All seven correct out of 125 | Predictions changed by unrestricted expansion | Windows with a change in consecutive matches |
+| --- | ---: | ---: | ---: | ---: |
+| Compact after two passes | 189 | 2 | 42 | 0 |
+| Compact with up to 512 starts per reply | 199 | 1 | 41 | 2 |
+| Retrieval with 64 starts per reply | 178 | 2 | 41 | 2 |
+| Adapter with 64 starts per reply | 150 | 2 | 18 | 0 |
+
+The nested model preserved all 3,584 original token predictions. It also preserved their output vectors, including after perturbation. Unrestricted expansion changed 142 predictions across 48 of the 512 model and window combinations. Only four combinations changed the length of the accepted prefix. Changes after the first mismatch have no effect on a chain during that round.
+
+The probe isolates the mask before training. Later losses can still update shared parameters. Few sampled windows reach the eighth position. Measuring the value of the extra positions requires tracing the starts that a running drafter actually visits. Timing also needs to include the cost of projecting and checking the extra positions.
+
+### Compare two continuations from a single checkpoint
+
+The paired run keeps the training examples and every sampled start identical. Qwen supplies both models with the same hidden states and scores. When several windows include the same position, the program computes its vocabulary scores once. This changes the size of the matrix product relative to the earlier trainer. The two arms share that computation. The baseline for the 15-position model is the continued seven-position model in the same job.
+
+1. In the staged checkout, use a separate directory for the CPU check. Run one update of both models on the first eight training replies. The check reads the same 128 validation windows before and after the update, then saves and reloads both models.
+
+```bash
+sbatch --cpus-per-task=16 --constraint='mem512|mem1024' --output="$log" \
+    training/reuse/horizon_fit.sbatch pilot matched-4608 "$match" "$features" "$private/pilot-horizons"
+```
+
+2. For the 256-update experiment, record the parent selected on development data and the digest of its weights. Set `parent` to that key. For `read-512` and `adapter-512`, supply the directory containing the dense training release as the last argument. For other parents, set `dense` to the private experiment directory. Select the same parent weights for each hardware comparison.
+
+```bash
+sbatch --gres=gpu:1 --constraint='A6000|l40|l40s' --output="$log" \
+    training/reuse/horizon_fit.sbatch pair "$parent" "$match" "$features" "$private/horizons" "$dense"
+sbatch --gres=gpu:h100:1 --constraint=h100 --output="$log" \
+    training/reuse/horizon_fit.sbatch pair "$parent" "$match" "$features" "$private/horizons" "$dense"
+```
+
+3. In each job, check the two models against the same 2,048 distinct training rows. The run samples up to 64 or 512 starts per row according to the parent. Each optimizer starts fresh, clips the gradient norm at one and uses AdamW with coefficients 0.9 and 0.95 and weight decay 0.01. The learning rate increases linearly for 16 steps to the original final rate of $4\times 10^{-5}$ and then stays fixed. Every 32 steps the checkpoint stores both models and optimizer states together. A restart on the same device class resumes the pair.
+4. In `complete.json`, verify the training counts and inspect `position_norms` for the gradient on each learned position before clipping. The `new_weight` field gives the average fraction of the loss weight on positions eight through fifteen after normalizing each reply. The existing loss gives those positions 5.02% when all labels are valid and every preceding prediction by Qwen agrees with the reply. Early disagreements and short replies can reduce that fraction.
+5. For the original seven positions, compare `seven`, `fifteen` and `cropped` on the validation windows. The last two share the longer model’s trained weights. The cropped version keeps only its first seven positions. Compare these same three systems on complete answers with each search policy. A gain for the cropped version measures the effect on inherited predictions. The full version must also recover the cost of computing and verifying the extra positions.
 
 ## Compare Compact with the first DSpark and DFlash runs on H100
 
@@ -1699,6 +2255,59 @@ sbatch --output="$COMPACT_OUT/compact-%j.log" training/reuse/matched_round1.sbat
 3. After training, compare `fixed-4608.pt` with both second-pass reference exports for the matched exposure analysis. The file `fixed-2304.pt` preserves the first pass. The trainer also records the best validation checkpoint as `selected.pt`. Check `trained.json` for its step and both epoch checksums.
 
 4. Measure the Compact chain and branching decoder on the same GPU and prompts as ordinary Qwen and both reference exports. Report output agreement, completed answers, throughput and GPU time per correct answer. Report training time separately.
+
+### Test the effect of update frequency within Compact
+
+The [matched comparison](#compare-compact-with-the-first-dspark-and-dflash-runs-on-h100) gives each model the same replies. Compact makes 64 updates during each group of 512 replies. The original local DSpark and DFlash runs make one. The new control trains the same Compact architecture from its initial seed and accumulates all 512 reply gradients before clipping and updating its weights.
+
+Both schedules use the same input order, 64 sampled starts per reply where available, seven prediction positions, prefix objective and AdamW settings. The learning rate for control update $j$ equals the original rate at update $64j$. The first control update therefore uses 0.0004, the peak rate. The last uses 0.00004. The comparison measures the combined effect of gradient averaging, clipping frequency, optimizer state updates and sampling the rate curve at these endpoints. A result within Compact leaves the causes of poor predictions in other architectures open.
+
+| Replies processed | Original update | Control update |
+| ---: | ---: | ---: |
+| 18,432 | 2,304 | 36 |
+| 36,864 | 4,608 | 72 |
+
+CPU job 14456254 reconstructed the input stream, the per-reply draws and the original update records. They cover 57,695,503 input tokens, 2,334,477 prediction starts and 16,211,186 valid labels. For each original update, the checker compared the input count, first and second position counts, total labels and learning rate. The draw positions come from replaying the seeded sampler. The original logs record counts for each update.
+
+1. Use the [source staging procedure](#run-and-verify) with the full commit IDs below. Set `work` to the private study directory and `match` to the completed two-pass run. Create the private log directory before submission.
+
+```bash
+umask 077
+mkdir -p "$work/logs"
+prepare=2b42a7acb501e8eaca7d81a518340d924deaff6f
+trainer=ef61021fbf927d7d42a912fd4ffdc08bcb6e0716
+cd "$work/source/$prepare"
+sbatch --output="$work/logs/%x-%j.log" training/reuse/update_inputs.sbatch "$match" "$work/update-schedule"
+```
+
+2. After the input check succeeds, set `check_job` to its Slurm ID. From the trainer directory, use the same input receipt for both cards. The commands reproduce the hardware requests from jobs 14456272 and 14456273. Node `ins048` provides the H100 PCIe used for the reference hardware comparison.
+
+```bash
+cd "$work/source/$trainer"
+plan="$work/update-schedule/$prepare/${check_job}-0/inputs.json"
+args=(training/reuse/update_control.sbatch "$plan" "$work/update-control")
+sbatch --constraint=A6000 --output="$work/logs/%x-%j.log" "${args[@]}"
+sbatch --constraint=h100 --gres=gpu:h100:1 --nodelist=ins048 --time=03:20:00 \
+    --output="$work/logs/%x-%j.log" "${args[@]}"
+```
+
+3. For each run, verify the checksums in `trained.json` for `fixed-0036.pt` and `fixed-0072.pt`. Compare the two fixed visits with their matching original checkpoints. Keep the second pass as the primary contrast even if the validation score peaked earlier. Report the physical training cards and elapsed training time separately from inference. Compare the checkpoints in the same inference process and retain the paired request times, complete answers and verification counts.
+
+The trainer checks the fingerprint of the reconstructed groups. Each update must match the expected label counts and learning rate. When Slurm sends a time warning, the trainer saves the last completed step and requests another allocation. It restarts the interrupted group from its first reply.
+
+4. To compare both training schedules, stage commit `0296a54e7d405bbeaddb52fc25bcb1f18e336a22` and set `job` to the training allocation ID. Use the same math panel as P1. The reader reconstructs each of the 72 groups and the progress at each restart. It checks the learning rates, validation records and hashes of both fixed checkpoints.
+
+```bash
+bench=0296a54e7d405bbeaddb52fc25bcb1f18e336a22
+cd "$work/source/$bench"
+control="$work/update-control/$trainer/$job"
+args=(training/reuse/verified.sbatch updates "$panel" "$work" "$match" both "$control")
+sbatch --output="$work/logs/%x-%j.log" --constraint=A6000 "${args[@]}"
+```
+
+For the H100 replication, use the H100 control directory and request `--constraint=h100 --gres=gpu:h100:1 --nodelist=ins048`. Each inference process compares serial Qwen with four checkpoint pairs of chain and tree runs. Each pair uses a seven-position chain and a 31-node tree with the same seven positions. The primary comparison uses the chain at updates 72 and 4,608. The first pass tests when any difference emerges. The tree comparison tests whether branching changes the effect.
+
+The development run compares an A6000-trained control with the original H100-trained Compact. Both checkpoints run on one physical GPU for timing. A difference can reflect training hardware as well as the update schedule. The H100 PCIe replication holds the training GPU model fixed. Each `requests.json` records the training GPU models and both training receipt hashes. The timing record identifies the physical inference GPU.
 
 ## Train Compact to reduce the remaining Qwen calls
 

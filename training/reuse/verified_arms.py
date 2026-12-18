@@ -12,6 +12,8 @@ from .best import audit
 from .diagnostic import read_compact
 from .graphdraft import FRONTIER, GRID_CHAIN, HORIZONS, LINEAR, prepare
 from .pilot import load_model
+from . import rank31
+from . import pool_gpu
 from .retrieval_benchmark import FULL, checkpoint
 from .verify_latency import require_equal
 
@@ -39,7 +41,13 @@ MATCH = {**dict.fromkeys(LOCAL, ("graph-7",)), "matched-2304": ("graph-7",),
          "read-64": ("graph-7", TREE), "plain-512": ("graph-7", TREE)}
 FACTORIAL = {f"{variant}-{n}": ("graph-7", TREE)
              for n in (64, 512) for variant in ("plain", "read", "adapter")}
-COHORTS = {"p1": MATCH, "p2": {"dspine": DSPINE}, "p3": FACTORIAL}
+UPDATES = {key: ("graph-7", TREE) for key in
+           ("matched-2304", "control-36", "matched-4608", "control-72")}
+COHORTS = {"p1": MATCH, "p2": {"dspine": DSPINE}, "p3": FACTORIAL, "updates": UPDATES}
+
+
+COHORTS["rank31"] = {"dspine": rank31.POLICIES}
+COHORTS["pool31"] = pool_gpu.STUDY
 
 
 def names(design):
@@ -52,6 +60,15 @@ def location(args, key):
     if key in LOCAL:
         path, sha = resolve(args.root, key)
         return path, LOCAL[key], sha
+    if key.startswith("control-"):
+        from .update_records import history as check_updates
+        if key not in UPDATES or not args.control:
+            raise ValueError("Supply the complete 72-update run")
+        step = int(key.split("-")[1])
+        receipt = read(args.control/"trained.json")
+        check_updates(args.control, receipt)
+        path = args.control/f"fixed-{step:04d}.pt"
+        return path, f"prefix-control512-{step}", receipt["epoch_files"][str(step)]
     if key.startswith("matched-"):
         step = int(key.split("-")[1])
         receipt = read(args.match/"trained.json")
@@ -124,17 +141,23 @@ def spine_graphs(weights, target, *, capture=True):
     return drafts
 
 
-def grid_checks(drafts, target, warm):
+def check_ranked_ids(ids, expected, candidates):
+    """The independent traversal returns CPU indices, including for CUDA inputs."""
+    require_equal(ids.cpu(), expected.tokens(candidates.cpu()), "ranked proposal IDs")
+
+
+def grid_checks(drafts, target, warm, *, ranking=False):
     checks = []
+    policies = rank31.STUDY if ranking else (GRID_CHAIN | SEARCH)
     for j, (_, prompt) in enumerate(warm):
         n = prompt.size(1)
         pos = target.all_pos[None]
         out = target(prompt, pos[:, :n], target.make_cache(), True, True, logits_to_keep=1)
         tokens = torch.cat([prompt, out.logits[:, -1].argmax(-1, keepdim=True)], 1)
         grids = {}
-        for policy, depth in (GRID_CHAIN | SEARCH).items():
+        for policy, depth in policies.items():
             draft = drafts[policy]
-            width = 31 if policy in CUT else depth
+            width = 31 if ranking or policy in CUT else depth
             draft.begin(tokens, out, pos, n)
             block, _ = draft.propose(tokens, n)
             candidates, scores = draft.refiner.last_grid
@@ -155,10 +178,12 @@ def grid_checks(drafts, target, warm):
                 require_equal(candidates, grids[width][0], "shortlist at a common prefix")
                 require_equal(scores, grids[width][1], "transition scores at a common prefix")
                 actual = draft.refiner.tree
-                expected = audit(actual, scores[:, :depth].float().log_softmax(-1), four=policy in FRONTIER)
-                require_equal(block.ids, expected.tokens(candidates), "ranked proposal IDs")
+                logp = (rank31.reference_scores(policy, scores) if ranking else
+                        scores[:, :depth].float().log_softmax(-1))
+                expected = audit(actual, logp, four=policy in FRONTIER)
+                check_ranked_ids(block.ids, expected, candidates)
                 history.explicit(block.ids, actual)
             checks.append([j, policy, width, depth])
-        if set(grids) != set(HORIZONS):
+        if set(grids) != ({31} if ranking else set(HORIZONS)):
             raise ValueError("Missing chain control")
     return checks

@@ -31,11 +31,11 @@ def minimum(advances, *, allow_stop=False):
     return calls[0]
 
 
-def count(table):
+def count(table, *, cap=128):
     """All offsets have frozen scores. Only the suffix analysis reads the full answer."""
     x, truth, chain = (table[k] for k in ("scores", "target", "chain"))
     n, depth = x.shape[:2]
-    if (not 1 <= n <= 127 or len(chain) != n or truth.shape != (n, depth)
+    if (not 1 <= n < cap or len(chain) != n or truth.shape != (n, depth)
             or truth.min() < -1 or truth.max() > 15):
         raise ValueError("Incompatible target lanes or answer length")
     left = torch.arange(n, 0, -1)

@@ -6,6 +6,8 @@ import re
 
 from ..candidate_retention import sha_file, write_json
 from . import history_benchmark as history
+from . import rank31
+from . import pool_gpu
 from .artifacts import digest, read
 from .graphdraft import GRID_CHAIN
 from .math_panel import grade, verified
@@ -24,14 +26,23 @@ def controlled_checks(data, info, checks):
     if (info["method"] != "controlled" or info["requests"] != digest(data) or info["target"] != target
             or data["arms"] != names(data["design"]) or not 0 < info["timing_peak_bytes"] <= info["memory"]):
         raise ValueError("Unexpected Qwen path, controls or memory")
-    if len(checks["attention"]) != 20 or any(x["exact"] != 32 for x in checks["attention"]):
+    starts = [1, 48, 58, 63, 64, 65, 128, 253, 999, data["capacity"]-32]
+    if ([(x["start"], x["tree"]) for x in checks["attention"]]
+            != [(start, tree) for start in starts for tree in (False, True)]
+            or any(x["exact"] != 32 or not 0 <= x["loss"] <= .007 for x in checks["attention"])):
         raise ValueError("Incomplete shared attention qualification")
     if set(checks["warm"]) != {"0", "1"}:
         raise ValueError("Both warmups are mandatory")
     for results in checks["warm"].values():
         if set(results) != set(data["arms"]) or len({x["ids"] for x in results.values()}) != 1:
             raise ValueError("Changed warmup output")
-    if data["design"] == "p2":
+    if data["design"] == "pool31":
+        pool_gpu.validate(checks["graphs"])
+    elif data["design"] == "rank31":
+        expected = [[j, p, 31, d] for j in (0, 1) for p, d in rank31.STUDY.items()]
+        if checks["grids"] != expected:
+            raise ValueError("Incomplete common-grid ranking check")
+    elif data["design"] == "p2":
         expected = [[j, p, 31 if p in CUT else d, d] for j in (0, 1)
                     for p, d in (GRID_CHAIN | SEARCH).items()]
         if checks["grids"] != expected:
@@ -54,6 +65,8 @@ def validate_row(row, data, rep, i, j, name):
         policy = PADDED.get(policy, policy)
         if name == SERIAL:
             depth = 0
+        elif data["design"] == "rank31":
+            depth = (rank31.STUDY | {"graph-15": 15, "graph-31": 31})[policy]
         elif data["design"] == "p2":
             depth = SEARCH[policy] if policy in SEARCH else int(policy.split("-")[-1])
         else:
@@ -171,7 +184,15 @@ def score(args):
             row["replay_"+field] = paths[key][field] if key in paths else ""
     comparisons = pairs(metrics, draws(data["count"]), scored)
     files = {}
-    for fn, table in (("totals.csv", totals), ("comparisons.csv", comparisons)):
+    tables = [("totals.csv", totals), ("comparisons.csv", comparisons)]
+    if data["design"] == "pool31":
+        result = args.out/"controlled"
+        if sha_file(result/"checks.json") != read(result/"complete.json")["checks"]:
+            raise ValueError("The microtiming data changed")
+        graphs = read(result/"checks.json")["graphs"]
+        pool_gpu.validate(graphs)
+        tables.append(("graphs.csv", graphs))
+    for fn, table in tables:
         path = args.out/fn
         path.write_text(export(table))
         files[fn] = sha_file(path)
