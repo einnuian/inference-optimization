@@ -1,0 +1,31 @@
+# Pinned direct dependencies for the Qwen3-8B results (Python 3.11 or 3.12, CUDA 12.6).
+# training/setup_baseline_runtime.sh builds the same environment on the cluster
+# and also checks out the DeepSpec source, which has no pip package.
+--extra-index-url https://download.pytorch.org/whl/cu126
+
+torch==2.9.1+cu126
+torchvision==0.24.1+cu126
+torchaudio==2.9.1+cu126
+
+# DeepSpec requirements at revision 005e03b
+transformers==5.10.2
+triton==3.5.1
+numpy==2.4.4
+safetensors==0.7.0
+sentencepiece==0.2.1
+datasets==4.8.5
+openai==2.6.1
+PyYAML==6.0.3
+tqdm==4.67.3
+typing_extensions==4.15.0
+tensorboard==2.20.0
+matplotlib==3.10.9
+prettytable==3.17.0
+
+# P-EAGLE trainer
+speculators @ git+https://github.com/vllm-project/speculators.git@3251ed020cfc954717c1d075d83dca8721713f0c
+
+# Corpus preparation and sandboxed code scoring
+ijson==3.4.0.post0
+pyahocorasick==2.2.0
+wasmtime==51.0.0
