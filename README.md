@@ -55,9 +55,10 @@ We optimize single-request **inference** for Qwen3-8B. Ordinary decoding runs th
 ## 3. Baseline, Bottleneck and Optimizations
 
 - **Baseline:** *serial Qwen*, which generates one token per call in our decoder: **42.73 tokens/s** on one L40 (batch size 1, greedy decoding).
-- **Bottleneck:** memory bandwidth, paid once per sequential Qwen call. The baseline makes 3,818 calls after prefill to return 3,834 tokens. The evidence is stage-level timing, not an operator trace:
+- **Bottleneck:** memory bandwidth, paid once per sequential Qwen call. The baseline makes 3,818 calls after prefill to return 3,834 tokens. The evidence is stage-level timing, supported by an operator trace of single Qwen calls on an L4 ([Section 6.5](#65-profiling)):
   - **Qwen dominates the cycle.** In our Qwen3-8B pilot (P-EAGLE drafter, L40S), checking drafts with Qwen took 30.30 of 35.10 ms per cycle (86%). Drafting took 4.29 ms (12%) and other work 0.51 ms (1%). Source: [notebook](peagle_ffn.ipynb), Step 5.
   - **Extra tokens per call are nearly free.** One Qwen call took 23.30 ms for 1 token, 24.25 ms for 16 and 25.00 ms for 32 (L40). If compute were the limit, time would grow with the token count. Source: [job 14389766](measurements/results/qwen3-draft-reuse/l40-14389766.csv), fused cache writes.
+  - **The operator trace shows the same pattern.** On an L4, a 32-token call took 4.6% more GPU time than a 1-token call, and matrix multiplies took 98.2% of kernel time. The trace has one sample per width and does not measure bandwidth directly.
   - **Implication:** confirm more tokens per call. The pilot confirmed only 1.36 per cycle and ran 1.03× as fast as standard decoding.
 
 | Hypothesis | Optimization | Predicted effect | Measured effect |
