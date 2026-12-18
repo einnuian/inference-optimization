@@ -8,9 +8,25 @@ Across [484 shared histories](../../measurements/results/qwen3-draft-reuse/READM
 
 The [original comparison](README.md#compare-compact-with-the-first-dspark-and-dflash-runs-on-h100) matched the input stream. DSpark and DFlash took 72 updates with [two warmup steps](../../measurements/results/qwen3-draft-reuse/optimizer-schedule.csv). Compact took 4,608 updates with 64 warmup steps. Training also differed in the positions each model predicted. The proposed repeat controls all three differences. A separate experiment that changes one setting at a time would identify which change drives any recovery.
 
+### What the historical checkpoints establish
+
+The original H100 PCIe training logs record 57,695,503 input tokens per model. Summing the training steps gives the figures below. Each hour represents one hour on one GPU during an update. Validation, checkpoint writes, startup and waiting time fall outside this measure.
+
+| Local training run | Updates | Active starts | Scored labels | Training GPU hours | Peak allocated GiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Compact | 4,608 | 2,334,477 | 16,211,186 | 2.304 | 19.28 |
+| DSpark | 72 | 15,258,142 | 106,246,070 | 5.398 | 54.99 |
+| DeepSpec DFlash-7 | 72 | 15,258,142 | 106,246,070 | 4.801 | 49.74 |
+
+For Compact, sum `seconds` over the 4,608 training records in the two `curve-*.jsonl` files from jobs `14400679` and `14422813`. The start count comes from the [seeded replay](README.md#test-the-effect-of-update-frequency-within-compact). For each baseline, sum `gpu_training_timing[0].training_step_wall_seconds` across the 72 records in `study-local-round1/{dspark,dflash}-s42/optimizer-work.jsonl`. The active start and label totals come from `training_work`.
+
+The old baselines processed 6.55 times as many labels as Compact. Matching the number of replies alone leaves the projection work and number of weight updates unequal. The new comparison fixes the number of scored labels and updates. Each architecture still determines its own projection work. Each baseline also exceeded 48 GiB of peak allocated memory. Each historical microbatch already contained one reply. To fit a development GPU, first share frozen weight storage and process the vocabulary projection in smaller chunks. Verify that the reduced loss and gradients agree with the original computation.
+
+On the 24-question math panel in job `14454824`, the seven-token Compact chain reached 2.642× the serial Qwen rate on one A6000. The paired 95% interval spans 2.492× to 2.796×. DSpark reached 0.773× and DeepSpec DFlash-7 reached 0.819×. All three produced the same 48 outputs as Qwen across two repetitions. The 30-prompt mixed panel still needs the remaining path checks. These rates describe the historical training procedures.
+
 ## Verify the exact examples
 
-1. From the repository root on Insomnia, run the following commands in a CPU allocation. The first command checks the corpus and all 72 recorded batch totals per reference. The second computes a checksum for the first 512 presentations, including the actual target token IDs.
+1. From the repository root on Insomnia, run the following commands in a CPU allocation. The first command checks the corpus and all 72 recorded batch totals per reference. The second computes a checksum for the first 512 presentations, including the actual target token IDs. Set `limit` to `36864` for the full run.
 
 ```bash
 set -euo pipefail
@@ -28,22 +44,32 @@ from training.reuse.dspark_updates import order
 from training.reuse.overlap import sample_positions
 
 rows = Path(os.environ["HPML_TRAIN_ROOT"]) / "data/local-round1/train.jsonl"
+limit = 512
 records = []
 with closing(RegeneratedRows(rows, split="train", revision=TARGET)) as train:
-    for cursor, index in enumerate(order()[:512]):
+    for cursor, index in enumerate(order()[:limit]):
         row = train[index]
         answer = row["completion_ids"]
         cuts = sample_positions(len(answer), 64, 42, cursor, "assistant")
         labels = [answer[i:i+7] for i in cuts]
         records.append(dict(tokens=len(row["prompt_ids"]) + len(answer), anchors=len(cuts),
                             labels=sum(map(len, labels)), sha256=digest([cursor, row["id"], cuts, labels])))
-print("exposure_sha256", digest([digest(records[i:i+8]) for i in range(0, 512, 8)]))
-print("scored_positions", sum(r["labels"] for r in records))
+print("exposure_sha256", digest([digest(records[i:i+8]) for i in range(0, limit, 8)]))
+print({key: sum(r[key] for r in records) for key in ("tokens", "anchors", "labels")})
 PY
 ```
 
 2. Verify that each model uses 18,432 entries from each permutation of all 18,618 replies, with seeds 42 and 43. The full order contains 36,864 presentations, 18,614 distinct replies and 57,695,503 input tokens. Recomputing the epoch boundary from batches of eight would introduce 368 extra presentations.
 3. At each zero-based presentation index, select up to 64 shared positions with the [assistant rule](overlap.py). Each position follows a confirmed assistant token and starts up to seven predictions. Mask slots beyond the reply. Compare the checksum above with the positions and labels each trainer actually scores. A mismatch invalidates the comparison.
+
+The independent replay on December 18, 2026 gives the expected counts below. Each starting position can supply up to seven target labels. The end of a reply shortens the last few blocks.
+
+| Stage | Reply presentations | Input tokens | Starts | Scored labels |
+| --- | ---: | ---: | ---: | ---: |
+| Pilot | 512 | 795,972 | 32,146 | 222,962 |
+| Two passes | 36,864 | 57,695,503 | 2,333,614 | 16,205,102 |
+
+The pilot exposure hash is `34c5f7f6e2caf95ce388723c2bdc37d9dd53604b1bbb9f9c1cc5a9acfb01b08d`. The full exposure hash is `f06f5ae091cc2e09b612100ae3bda79c69c49cb7eaed3a657fb7e030dd0d83fa`. Both hashes describe the planned targets. Compare each completed training log against the corresponding hash.
 
 ## Run the one-card DSpine pilot
 
