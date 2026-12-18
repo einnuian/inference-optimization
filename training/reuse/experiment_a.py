@@ -1,4 +1,4 @@
-"""Experiment A. Train four local drafters sequentially on one A6000 allocation."""
+"""Experiment A. Train four local drafters sequentially on a single GPU model across resumable allocations."""
 from __future__ import annotations
 
 import argparse
@@ -20,7 +20,7 @@ from ..candidate_retention import write_json
 from ..native_export_contract import TARGET
 from ..regenerated_rows import RegeneratedRows
 from . import matched_compact, matched_deepspec, matched_eval
-from .artifacts import device_info, digest, read, snapshot, target_model
+from .artifacts import GPUS, device_info, digest, read, snapshot, target_model
 from .l40s_spine import DSpine
 from .matched_round1 import STEPS, verify
 from .spine_pilot import BATCH, CFG, ORDER, SEED, Update, example
@@ -35,6 +35,7 @@ CHECKS = {
     STEPS: ((57_695_503, 2_333_614, 16_205_102),
             "f06f5ae091cc2e09b612100ae3bda79c69c49cb7eaed3a657fb7e030dd0d83fa"),
 }
+FEATURES = {"A6000": "A6000", "L40": "l40", "L40S": "l40s"}
 STOP = None
 
 
@@ -93,14 +94,51 @@ def record(progress, work, reference):
         raise ValueError(f"Exposure differs from the independent replay at update {step}")
 
 
-def cpu_copy(x):
-    if isinstance(x, torch.Tensor):
-        return x.detach().to(device="cpu", copy=True)
-    if isinstance(x, dict):
-        return {k: cpu_copy(v) for k, v in x.items()}
-    if isinstance(x, (tuple, list)):
-        return type(x)(cpu_copy(v) for v in x)
-    return x
+def gpu_family(name):
+    for family in FEATURES:
+        if GPUS[family] == name:
+            return family
+    raise ValueError(f"Unexpected accelerator {name}")
+
+
+def continue_run(out, family):
+    """Pin the first continuation to the selected model. Requeue it on later warnings."""
+    job = os.environ["SLURM_JOB_ID"]
+    if job != out.name:
+        subprocess.run(["scontrol", "requeue", job], check=True)
+        return
+    receipt = out / "continuation.json"
+    if receipt.exists():
+        return
+    feature = FEATURES[family]
+    log = Path.cwd().parents[1] / "logs" / "%x-%j.log"
+    result = subprocess.check_output([
+        "sbatch", "--parsable", f"--dependency=afterany:{job}", f"--constraint={feature}",
+        f"--gres=gpu:{feature}:1", f"--output={log}", "training/reuse/experiment_a.sbatch",
+        str(out.parents[1]), out.name], text=True).strip()
+    write_json(receipt, dict(job=result, family=family, after=job))
+    print(f"Training continues in job {result} on {family}", flush=True)
+
+
+def bind_device(out, family, info):
+    path = out / "device.json"
+    if not path.exists():
+        write_json(path, dict(family=family, uuid=info["uuid"]))
+    expected = read(path)["family"]
+    if expected != family:
+        # Slurm can preempt and reassign the first, flexible request.
+        if os.environ["SLURM_JOB_ID"] != out.name:
+            raise RuntimeError("Pinned allocation changed GPU model")
+        continue_run(out, expected)
+        raise SystemExit(0)
+
+
+def warm_complete(folder):
+    resume = folder / "resume.pt"
+    if not resume.exists():
+        return False
+    p = torch.load(resume, weights_only=True, mmap=True, map_location="cpu")["progress"]
+    return p["step"] >= 64 and "64" in p["history"]
 
 
 def state(signature, progress, model, trainer):
@@ -159,7 +197,7 @@ def start_progress():
 
 
 def boundaries(method, root, path, teacher, train, valid, order, longest, ident,
-               out, limit, saved, reference, emit):
+               out, limit, reference, emit):
     folder = out / method
     folder.mkdir(exist_ok=True)
     signature = dict(method=method, **ident)
@@ -168,7 +206,8 @@ def boundaries(method, root, path, teacher, train, valid, order, longest, ident,
         raise ValueError("The teacher must stay frozen")
     trainer = Update(model)
     resume = folder / "resume.pt"
-    if saved is None and resume.exists():
+    saved = None
+    if resume.exists():
         saved = torch.load(resume, weights_only=True, mmap=True, map_location="cpu")
     progress = restore(saved, signature, model, trainer) if saved else start_progress()
     del saved
@@ -179,7 +218,8 @@ def boundaries(method, root, path, teacher, train, valid, order, longest, ident,
          parameters=sum(v.numel() for v in trainer.master.values()))
     while True:
         step = progress["step"]
-        if step in (0, 8, 32, *SAVE) and str(step) not in progress["history"]:
+        dirty = False
+        if not STOP and step in (0, 8, 32, *SAVE) and str(step) not in progress["history"]:
             scores = []
             for n in ((32, 128) if step == 64 else (128,) if step > 64 else (32,)):
                 result = matched_eval.evaluate(model, teacher, valid, propose, count=n)
@@ -187,30 +227,27 @@ def boundaries(method, root, path, teacher, train, valid, order, longest, ident,
                 scores.append(result)
                 emit(method=method, event="validation", step=step, **result)
             progress["history"][str(step)] = scores
+            dirty = True
             if step in SAVE:
                 atomic_save(folder/f"fixed-{step:04d}.pt",
                             dict(signature=signature, step=step, model=model.state_dict(), metrics=scores))
                 write_json(folder/f"progress-{step:04d}.json", progress)
-        if step == STEPS:
+        if step == STEPS and str(STEPS) in progress["history"]:
             write_json(folder/"trained.json", dict(signature=signature, progress=progress))
             resume.unlink(missing_ok=True)
-            return None, progress
-        if step >= limit and not STOP:
-            # Keep warmup optimizer states in host RAM until all four checks have run.
-            return cpu_copy(state(signature, progress, model, trainer)), progress
-        if step > initial and (STOP or (step > 64 and step % 512 == 0)):
+            return progress
+        reached = step >= limit and str(limit) in progress["history"]
+        if (step > initial or dirty) and (STOP or reached or step and step % 256 == 0):
             required = sum(t.numel() for t in trainer.master.values()) * 12 + 2 * 1024**3
             if shutil.disk_usage(folder).free >= required:
                 atomic_save(resume, state(signature, progress, model, trainer))
                 emit(event="resume_saved", method=method, step=step)
-            elif STOP:
+            elif STOP or reached:
                 raise OSError("Insufficient shared space for a safe restart checkpoint")
             else:
                 emit(event="resume_deferred", method=method, step=step)
-        if STOP:
-            if STOP == signal.SIGUSR1 and step > initial:
-                subprocess.run(["scontrol", "requeue", os.environ["SLURM_JOB_ID"]], check=True)
-            raise SystemExit(75)
+        if STOP or reached:
+            return progress
         torch.cuda.synchronize()
         start = time.monotonic()
         work, metrics = update_once(method, model, teacher, trainer, train, order, step+1)
@@ -227,11 +264,17 @@ def boundaries(method, root, path, teacher, train, valid, order, longest, ident,
 
 def train_all(root, out):
     start = time.monotonic()
-    info = device_info("A6000")
+    family = gpu_family(torch.cuda.get_device_name(0))
+    info = device_info(family)
+    bind_device(out, family, info)
+    advanced = False
     restart = int(os.environ.get("SLURM_RESTART_COUNT", 0))
 
     def emit(**values):
-        line = json.dumps(dict(wall_seconds=time.monotonic()-start, restart=restart,
+        nonlocal advanced
+        if values.get("event") in ("update", "validation"):
+            advanced = True
+        line = json.dumps(dict(job=info["slurm"], wall_seconds=time.monotonic()-start, restart=restart,
                                uuid=info["uuid"], peak_bytes=torch.cuda.max_memory_allocated(),
                                **values), allow_nan=False)
         print(line, flush=True)
@@ -255,9 +298,9 @@ def train_all(root, out):
         emit(event="start", identity=ident, device=info, audit=audit)
         path = snapshot(root)
         teacher = target_model(path)
-        warm = {}
         reference = None
         for limit in (64, STEPS):
+            deferred = []
             for method in METHODS:
                 folder = out/method
                 if (folder/"trained.json").exists():
@@ -269,20 +312,31 @@ def train_all(root, out):
                     if method == "dspine":
                         reference = done["progress"]["batches"]
                     continue
-                if limit == 64 and (folder/"resume.pt").exists():
-                    # A prior allocation may already have trained beyond warmup.
-                    if method == "dspine" and (folder/"progress-0064.json").exists():
+                if limit == 64 and warm_complete(folder):
+                    if method == "dspine":
                         reference = read(folder/"progress-0064.json")["batches"]
+                    continue
+                # Reserve room to atomically replace the active optimizer and write
+                # five more fixed checkpoints before freeing that optimizer.
+                if (limit == 64 and method != "dspine" and not (folder/"resume.pt").exists()
+                        and shutil.disk_usage(out).free < (32 if method == "compact" else 46)*1024**3):
+                    deferred.append(method)
+                    emit(event="warmup_deferred", method=method, reason="shared_space")
                     continue
                 gc.collect()
                 torch.cuda.empty_cache()
                 torch.cuda.reset_peak_memory_stats()
-                warm[method], progress = boundaries(
+                progress = boundaries(
                     method, root, path, teacher, train, valid, order, longest, ident, out,
-                    limit, warm.pop(method, None), None if method == "dspine" else reference, emit)
+                    limit, None if method == "dspine" else reference, emit)
                 if method == "dspine":
                     reference = progress["batches"]
-            emit(event="stage_complete", step=limit)
+                if STOP:
+                    if STOP == signal.SIGUSR1 and advanced:
+                        continue_run(out, family)
+                        return
+                    raise SystemExit(75)
+            emit(event="stage_finished", step=limit, deferred=deferred)
         write_json(out/"complete.json", dict(identity=ident, methods=METHODS, steps=STEPS,
                                               exposure=digest(reference), last_device=info))
 
@@ -297,6 +351,8 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     with open(args.out/"lease", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.environ["SLURM_JOB_ID"] == args.out.name and (args.out/"continuation.json").exists():
+            return
         if not (args.out/"complete.json").exists():
             train_all(args.root, args.out)
 

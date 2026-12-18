@@ -5,12 +5,12 @@
 #SBATCH --qos=burst
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --gres=gpu:A6000:1
-#SBATCH --constraint=A6000
-#SBATCH --cpus-per-task=16
-#SBATCH --mem=96G
-#SBATCH --time=3-00:00:00
-#SBATCH --time-min=03:00:00
+#SBATCH --gres=gpu:1
+#SBATCH --constraint="A6000|l40|l40s"
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=48G
+#SBATCH --time=03:00:00
+#SBATCH --time-min=00:35:00
 #SBATCH --signal=B:USR1@420
 #SBATCH --requeue
 #SBATCH --open-mode=append
@@ -27,4 +27,4 @@ echo "Experiment A $REUSE_COMMIT, job $SLURM_JOB_ID on $(hostname) at $(date -Is
 nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv,noheader
 sha256sum --check --quiet release.sha256
 exec "$root/envs/baselines-torch291-cu126/bin/python" -B -u -m training.reuse.experiment_a \
-    --root "$root" --out "$out/$REUSE_COMMIT/$SLURM_JOB_ID"
+    --root "$root" --out "$out/$REUSE_COMMIT/${2:-$SLURM_JOB_ID}"
