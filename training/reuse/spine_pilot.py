@@ -23,16 +23,18 @@ CFG = Preset(slots=8, anchors=64)
 BATCH, SEED, LIMIT = 8, 42, 64
 
 
-def example(row, cursor, device, cfg=CFG):
+def example(row, cursor, device, cfg=CFG, *, rule="assistant"):
     """Record the exact starts and unpadded labels for later cross-model checks."""
     prompt, answer = row["prompt_ids"], row["completion_ids"]
-    cuts = sample_positions(len(answer), cfg.anchors, SEED, cursor, "assistant")
+    cuts = sample_positions(len(answer), cfg.anchors, SEED, cursor, rule)
     starts = torch.tensor(cuts, device=device) + len(prompt) - 1
     labels = [answer[i:i + cfg.slots - 1] for i in cuts]
     ids = torch.tensor([prompt + answer], device=device)
     mask = torch.tensor([row["assistant_loss_mask"]], device=device)
     receipt = dict(tokens=ids.numel(), anchors=len(cuts), labels=sum(map(len, labels)),
                    sha256=digest([cursor, row["id"], cuts, labels]))
+    if rule == "matched":
+        receipt["second"] = sum(len(block) >= 2 for block in labels)
     return ids, mask, starts, receipt
 
 
@@ -70,9 +72,10 @@ class Update:
         return lr, norm.item()
 
 
-def backward(model, teacher, row, cursor, step, divisor):
-    ids, mask, starts, receipt = example(row, cursor, model.head.device, model.cfg)
-    loss = model(teacher, ids, mask, (step - 1) / STEPS, starts=starts) / receipt["labels"]
+def backward(model, teacher, row, cursor, step, divisor, *, rule="assistant"):
+    ids, mask, starts, receipt = example(row, cursor, model.head.device, model.cfg, rule=rule)
+    loss = model(teacher, ids, mask, (step - 1) / STEPS, starts=starts,
+                 allow_boundary=rule == "matched") / receipt["labels"]
     (loss / divisor).backward()
     return loss.detach(), receipt
 

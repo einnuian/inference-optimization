@@ -35,10 +35,15 @@ class Preset:
     top_k: int = 16
 
 
-def blocks(mask, cfg, starts=None):
+def blocks(mask, cfg, starts=None, *, allow_boundary=False):
     """Choose adjacent assistant tokens and end each rollout at its first gap."""
     valid = mask.bool()
     allowed_starts = valid[:-1] & valid[1:]
+    if allow_boundary:
+        if starts is None:
+            raise ValueError("Supply explicit anchors for Compact's sampling rule")
+        # The anchor is context. Only subsequent tokens contribute to the loss.
+        allowed_starts = valid[1:]
     if starts is None:
         starts = allowed_starts.nonzero().flatten()
         if starts.numel() > cfg.anchors:
@@ -55,6 +60,8 @@ def blocks(mask, cfg, starts=None):
     positions = starts[:, None] + slots
     locations = positions.clamp_max(mask.numel() - 1)
     allowed = (positions < mask.numel()) & valid[locations]
+    if allow_boundary:
+        allowed[:, 0] = True
     keep = allowed.long().cumprod(1).bool() & (slots > 0)
     return positions, keep
 
@@ -301,14 +308,14 @@ class DSpine(nn.Module):
         scores = torch.einsum("nh,nkh->nk", refined, self.head[ids]).float()
         return loss_statistics(logits, teacher, labels, weights, scores, ids)
 
-    def forward(self, teacher, ids, mask, progress, *, starts=None):
+    def forward(self, teacher, ids, mask, progress, *, starts=None, allow_boundary=False):
         if ids.ndim != 2 or ids.shape[0] != 1 or ids.shape != mask.shape:
             raise ValueError("Expected a single unpacked sequence and an aligned assistant mask")
         if ids.dtype != torch.long or mask.dtype != torch.long or mask.device != ids.device:
             raise ValueError("The token IDs and assistant mask must be long tensors on the same device")
         probability = replacement_probability(progress) if self.training else 0.
         cfg, device = self.cfg, self.head.device
-        positions, keep = blocks(mask[0].to(device), cfg, starts)
+        positions, keep = blocks(mask[0].to(device), cfg, starts, allow_boundary=allow_boundary)
         labels = ids[0].to(device)[positions.clamp_max(ids.size(1) - 1)]
         noisy = torch.full_like(labels, cfg.mask_id)
         noisy[:, 0] = labels[:, 0]

@@ -79,7 +79,7 @@ def evaluate(model, teacher, valid, count=32):
     width = model.cfg.slots - 1
     if width < 1:
         raise ValueError("Require at least one proposal slot")
-    panel, blocks, events = [], set(), []
+    panel, blocks, events, references = [], set(), [], []
     training, teacher_training = model.training, teacher.training
     try:
         model.eval()
@@ -93,6 +93,7 @@ def evaluate(model, teacher, valid, count=32):
                 raise ValueError("Require history, a confirmed anchor and a continuation")
             panel.append((index, row["id"], cut, digest(prefix), limit))
             proposal, truth = _window(model, teacher, prefix, limit)
+            references.append(truth.tolist())
             blocks.add(tuple(proposal.tolist()))
             events.append(consecutive(proposal, truth))
     finally:
@@ -101,6 +102,6 @@ def evaluate(model, teacher, valid, count=32):
     hits, one, both, pairs, possible = torch.stack(events).sum(0).tolist()
     return dict(windows=count, matched=hits, possible=possible, mean=hits/count,
                 first=[one, count], both=[both, pairs], distinct_blocks=len(blocks),
-                width=width, panel_sha256=digest(panel),
+                width=width, panel_sha256=digest(panel), truth_sha256=digest(references),
                 inference_rule=f"greedy top-{model.cfg.top_k} predecessor refinement",
                 reference="streamed greedy Qwen, capped at remaining response length or EOS")

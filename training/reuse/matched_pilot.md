@@ -1,4 +1,30 @@
-# Compare four local drafters on the same GPU
+# Local DSpine training and four-model comparisons
+
+## Complete the existing H100 PCIe comparison
+
+The existing comparison contains trained Compact, DSpark and DeepSpec DFlash-7 checkpoints. The H100 job adds local DSpine alone. It starts from fresh draft weights and freezes Qwen3-8B. DSpine proposes seven future tokens from one confirmed token. The job uses the same two reply permutations as all three prior runs. It matches Compact's original batch size, learning rate, start positions and end masks. A block may use the final prompt token to predict the first assistant token. The separate four-model protocol below restricts starts to the assistant reply.
+
+The trainer checks the saved Compact receipt from job `14456254`, reconstructs the hash of all prediction starts and verifies each group of eight replies. The expected totals are 36,864 presentations, 57,695,503 input tokens, 2,334,477 starts and 16,211,186 labels. The original DSpark and DeepSpec DFlash-7 runs used a different number of supervised positions and optimizer updates. The comparison measures each complete training procedure.
+
+1. On Insomnia, create a private release directory named after the full commit and stage the committed `training` directory. From the release directory, run the following commands once for the missing DSpine checkpoint.
+
+```bash
+set -euo pipefail
+umask 077
+root=/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203
+work=$HOME/hpml-data/verification-20261216
+plan=$work/update-schedule/2b42a7acb501e8eaca7d81a518340d924deaff6f/14456254-0/inputs.json
+dest=$root/research-reuse-dec12/spine-round1
+mkdir -p "$dest" "$work/logs"
+find training -type f -print0 | sort -z | xargs -0 sha256sum > release.sha256
+sbatch --output="$work/logs/%x-%j.log" training/reuse/spine_round1.sbatch "$plan" "$dest"
+```
+
+2. Check the device name and UUID in the first event. Slurm requests one H100 on `ins048`. The trainer requires an H100 PCIe. The scheduler can assign either physical card on that node. The run records the assigned device on each restart.
+3. Check training loss, gradient norms, agreement with greedy Qwen, consecutive matches and distinct proposals. The first 64 updates form part of the full training run. The trainer saves evaluation weights at updates 64, 256, 1,152, 2,304, 3,456 and 4,608. It also rotates a restart checkpoint containing FP32 weights, AdamW state, the frozen transfer codes and training progress. A time warning triggers requeue after additional training progress.
+4. Before comparing speed, check `trained.json` and the prediction counts. Pair the fixed final checkpoint with the existing three checkpoints and serial Qwen. Evaluate seven-token chains on the same physical GPU with identical prompts, generation settings and stopping rules.
+
+## Proposed four-model retraining study
 
 The experiment asks which training procedure reaches useful inference speedup with the fewest GPU hours. Train Compact, local DSpine, DSpark and DeepSpec DFlash-7 from scratch against the same frozen Qwen3-8B. Each model keeps its own loss, so the result measures the complete training procedure. The read-only data check below works independently of the training jobs. DSpark and DeepSpec DFlash-7 still need training adapters for this protocol.
 
