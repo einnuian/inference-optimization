@@ -160,7 +160,7 @@ python3 -m training.reuse.export_attempts --root "$HPML_TRAIN_ROOT" \
 
 ### 6.5 Profiling
 
-We used stage-level timing with GPU synchronization. We have not recorded an operator-level trace.
+We used stage-level timing with GPU synchronization for the reported results. We also recorded one operator-level trace of the Qwen call on an L4.
 
 | Measurement | Where | How to rerun |
 | --- | --- | --- |
@@ -168,7 +168,19 @@ We used stage-level timing with GPU synchronization. We have not recorded an ope
 | Time per Qwen call at 1, 16 and 32 tokens (L40) | [`l40-14389766.csv`](measurements/results/qwen3-draft-reuse/l40-14389766.csv) | `sbatch --gres=gpu:l40:1 training/reuse/verify_latency.sbatch` |
 | Time and Qwen calls per request | [result CSVs](measurements/results/qwen3-draft-reuse/) | See 6.3 |
 
-To record an operator trace, run the script below on a GPU node (tested only on CPU so far). Open `trace.json` in https://ui.perfetto.dev.
+**Operator trace (NVIDIA L4, 23 GB).** One Qwen3-8B call per width, after three warmup calls per width:
+
+| Tokens per call | GPU time | Change from 1 token |
+| ---: | ---: | ---: |
+| 1 | 67.9 ms | |
+| 16 | 69.3 ms | +2.1% |
+| 32 | 71.0 ms | +4.6% |
+
+The matrix-multiply kernel `_dot` takes 199.5 ms of the 203.2 ms total kernel time (98.2%). No other kernel exceeds 0.5%. The small increase with width is consistent with the memory-bandwidth bottleneck, but the trace does not measure bandwidth directly.
+
+The trace has one sample per width and runs without CUDA graphs, which adds launch overhead. Do not compare these times with the L40 results.
+
+To record the trace, run the script below on a GPU node. `--out` must be a new directory. Open `trace.json` in https://ui.perfetto.dev.
 
 ```bash
 python -m training.reuse.profile_qwen --root "$HPML_TRAIN_ROOT" --out "$HOME/qwen-profile"
