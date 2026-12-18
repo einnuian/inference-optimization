@@ -1,121 +1,257 @@
-# Inference optimization through multi-token prediction with speculative decoding
+# HPML Final Project: Inference Optimization Through Multi-Token Prediction with Speculative Decoding
 
-This Columbia High Performance Machine Learning project investigates reusable architecture and method changes for faster multi-token generation with lower GPU time per output token. The research compares released speculative-decoding methods and develops an intervention that can transfer across target models. Qwen is the next target family, with later transfer studies planned for Inkling and Ergo. The exact Qwen checkpoint and next experimental design remain to be selected.
+> **Course:** COMS 6998 High Performance Machine Learning, Columbia University
+> **Semester:** Fall 2026
+> **Instructor:** Dr. Kaoutar El Maghraoui
 
-The initial Llama evaluation produces 810 timed responses from nine configurations, 30 selected prompts, and three repetitions. DFlash leads six of ten benchmarks in observed throughput and GPU-time efficiency. The 75% and 50% feed-forward-width pilots remain slower than their matching ordinary-generation reference on every benchmark. These measurements provide historical evidence for evaluating the next design. The original compression hypothesis remains part of the research record, and the main intervention remains an open decision.
+---
 
-## Research motivation
+## Team Information
 
-An autoregressive (AR) language model generates one token at a time. Each successive token requires another target-model evaluation. Speculative decoding introduces a smaller drafter that proposes several tokens, which the target verifies together. Acceleration depends on how much progress the target accepts and how much time drafting and verification consume.
+- **Team ID:** 34
+- **Members:**
+  - Ayo Adetayo (aa5886, GitHub: [@ayo-aa](https://github.com/ayo-aa)): controlled decoder, tree search, Compact training, cluster workflows and measurements
+  - Anh Nguyen (ahn2130, GitHub: [@einnuian](https://github.com/einnuian)): Insomnia & GCP setup, P-EAGLE feed-forward notebook, Qwen3-8B pilot run
+  - Pilar Maldonado (pim2109, GitHub: [@pm804](https://github.com/pm804)): single-GPU depth/width evaluation harness
+  - Quang Nguyen (qnn2102, GitHub: [@Quang-N-Nguyen](https://github.com/Quang-N-Nguyen)): P-EAGLE notebook with extended validation
 
-A drafter's feed-forward network transforms each hidden vector within a transformer layer. Reducing its intermediate width reduces matrix sizes while preserving the layer's input and output dimensions. A narrower network can also change proposal quality. The original pilot examines the relationship between the compute saved by compression and the accepted progress produced during verification. The broader study considers which architectural or generation-method changes improve accepted progress per unit of GPU time and transfer across targets.
+### Contribution Statements
 
-## Research questions and hypotheses
+- **Ayo Adetayo:**
+- **Anh Nguyen:** I set up the initial environment on GCP and Insomnia, and ran EAGLE on our own set up. I was responsible for the Qwen3-8B pilot run. I also prepared the README and presentation slides for the project.
+- **Pilar Maldonado:**
+- **Quang Nguyen:**
 
-The current study asks which architecture or generation-method changes improve throughput and GPU time per output token while retaining the required response behavior and task quality. The comparison includes EAGLE-3, DFlash, P-EAGLE, and DSpark, with an ordinary-generation reference for each serving implementation. Transfer across targets is a research objective whose evaluation begins with Qwen.
+## Submission Links
 
-The original compression hypothesis predicts a benefit when reduced drafting time exceeds additional verification work caused by lower acceptance. The Llama pilot supplies an initial test of that hypothesis. Decisions about conditioning, drafter depth, proposal length, feed-forward width, training, and request concurrency follow selection of the next research question and controlled experiment.
+| Item | Link |
+| --- | --- |
+| GitHub repository | https://github.com/einnuian/inference-optimization |
+| Experiment-tracking dashboard (public) | https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines |
+| Final report | **[TODO: add file]** |
+| Final presentation | **[TODO: add file]** |
 
-## Methods and experimental scope
+---
 
-The evaluation separates the released-method comparison from the custom drafter pilot. Each speculative method has an AR reference using the corresponding inference engine. Paired speedup therefore uses the serving implementation associated with that method.
+## 1. Problem Statement
 
-| Method or study | Role in the project | Evaluated implementation |
-|---|---|---|
-| EAGLE-3 | Feature-conditioned speculative decoding provides a released speed reference. | SGLang uses the converted released drafter and its target-only AR reference. |
-| DFlash | Block-diffusion drafting provides a second released speed reference. | SGLang uses the released UltraChat drafter and the same SGLang AR reference. |
-| P-EAGLE | Parallel drafting provides the closest released comparison for the pilot. | The H-Spec authors' Llama reproduction uses vLLM ModelRunnerV1 and a matching AR reference. |
-| DSpark | DSpark belongs to the active released-method comparison. | The existing Llama harness contains a vLLM ModelRunnerV2 configuration and matching AR reference. The initial trial has no DSpark measurements. Qwen compatibility requires qualification. |
-| Pilot FFN 100%, 75%, and 50% | Feed-forward compression tests whether a smaller custom drafter improves efficiency. | A four-layer P-EAGLE-style drafter proposes eight tokens per round and uses a Transformers AR reference. |
+We optimize single-request **inference** for Qwen3-8B. Ordinary decoding runs the full 8B model once for every output token. Speculative decoding lets a small drafter propose several tokens that Qwen checks in one pass. We aim to reduce the number of Qwen calls, and the cost of each call, without changing the output.
 
-The three released methods, three pilot widths, and three AR references form the nine completed configurations. The pilot uses the team's original imported checkpoints, whose weight hashes and available training provenance remain recorded. The supplied training file contains 200 examples. The notebook specifies one epoch and 50 optimizer updates per width. DSpark and its vLLM ModelRunnerV2 reference were deferred during that initial trial. Both return to active comparison scope, with measurement pending.
+---
 
-## Evaluation design
+## 2. Model and Setup
 
-The trial takes the first three prepared prompts from each of ten benchmarks. Each prompt uses one user turn and repeats three times per configuration. The experiment therefore contains 30 unique prompts and 90 timed responses per configuration.
+- **Model:** [Qwen3-8B](https://huggingface.co/Qwen/Qwen3-8B) (frozen, Apache-2.0). The main drafter is Tencent's released [DSpine](https://huggingface.co/tencent/Qwen3-8B-DSpine-b16). We also test released DSpark, DFlash and xPress, and train our own 68M-parameter drafter, **Compact**.
+- **Framework:** PyTorch 2.9.1, Transformers 5.10.2, Triton 3.5.1
+- **Dataset:**
+  - Headline evaluation: 8 development questions from the [GSM8K](https://huggingface.co/datasets/openai/gsm8k) training split (MIT).
+  - Mixed evaluation: 30 prompts, 3 from each of 10 benchmarks ([manifest](benchmarks/manifest.json)).
+  - Compact training: 18,618 Qwen3-8B replies to [Open-PerfectBlend](https://huggingface.co/datasets/mlabonne/open-perfectblend) prompts (Apache-2.0).
+- **Changes from the upstream implementation:** our own Qwen decoder and verifier, tree search over drafter proposals, DSpine drafts extended from 15 to 23 and 31 positions without retraining, a fused attention-cache write kernel, and Compact.
+- **Hardware:** Columbia Insomnia cluster, one GPU per run (NVIDIA L40, L40S or RTX A6000), CUDA 12.6
 
-| Task family | Benchmarks |
-|---|---|
-| Mathematics | GSM8K, MATH-500, and AIME 2025. |
-| Code | HumanEval, MBPP, and LiveCodeBench. |
-| Conversation and instruction following | MT-Bench, Alpaca, and Arena-Hard. |
-| Summarization | CNN/DailyMail. |
+---
 
-Every configuration in the completed first30 trial uses **Meta Llama-3.1-8B-Instruct**, the same prepared input token IDs, greedy decoding at temperature zero, one active request, and a 2,048-token output limit. Each run uses one NVIDIA L40S GPU on Columbia's Insomnia cluster. The benchmark manifest and run records preserve the exact prompts, model revision, checkpoint identities, software settings, and hardware.
+## 3. Baseline, Bottleneck and Optimizations
 
-The completed released-method runs use eager serving: SGLang disables CUDA graphs and overlap scheduling, and vLLM enforces eager execution with compilation disabled. Subsequent changes add an optimized serving mode, capacity flags, and an incremental team text decoder. Those changes have no measured result in this archive. The current client still submits requests sequentially, so increasing server capacity alone does not create concurrent request load.
+- **Baseline:** *serial Qwen*, which generates one token per call in our decoder: **42.73 tokens/s** on one L40 (batch size 1, greedy decoding).
+- **Bottleneck:** memory bandwidth, paid once per sequential Qwen call. The baseline makes 3,818 calls after prefill to return 3,834 tokens. The evidence is stage-level timing, not an operator trace:
+  - **Qwen dominates the cycle.** In our Qwen3-8B pilot (P-EAGLE drafter, L40S), checking drafts with Qwen took 30.30 of 35.10 ms per cycle (86%). Drafting took 4.29 ms (12%) and other work 0.51 ms (1%). Source: [notebook](peagle_ffn.ipynb), Step 5.
+  - **Extra tokens per call are nearly free.** One Qwen call took 23.30 ms for 1 token, 24.25 ms for 16 and 25.00 ms for 32 (L40). If compute were the limit, time would grow with the token count. Source: [job 14389766](measurements/results/qwen3-draft-reuse/l40-14389766.csv), fused cache writes.
+  - **Implication:** confirm more tokens per call. The pilot confirmed only 1.36 per cycle and ran 1.03× as fast as standard decoding.
 
-The measurement client runs on the compute node and records submission and streamed arrivals with a monotonic clock. Each timed benchmark block contains three sequential requests. Tables report the mean, sample standard deviation, and eligible repetition count. Repeated execution of the same prompts estimates timing variation. A larger prompt sample is required to evaluate generalization across a benchmark.
+| Hypothesis | Optimization | Predicted effect | Measured effect |
+| --- | --- | --- | --- |
+| Checking several tokens per call removes most calls | DSpine chain of 15 | Not recorded | 8.18× throughput over the baseline (L40) |
+| Alternative tokens recover from an early wrong guess | Tree of 31 candidates, depth 15 | Not recorded | 10.96% less GPU time than the chain (L40) |
+| Many drafts are fully accepted, so longer paths save calls | Depth 15 → 23, same 31 candidates | 17.81% fewer calls (CPU replay) | 16.44% fewer calls, 14.61% less GPU time (L40) |
+| Separate normalize, rotate and store steps add cost to every call | Fused cache writes | Not recorded | 2.66% less GPU time (L40, tree with halved scores) |
+| A smaller drafter trained from scratch can also cut calls | Compact with a 15-candidate tree | Not recorded | 1.82× throughput over serial Qwen (A6000) |
 
-### Primary measurements
+---
 
-| Metric | Definition | Research purpose |
-|---|---|---|
-| Output tokens per second (OTPS) | Delivered output tokens divided by the complete benchmark-block interval. | Higher OTPS indicates faster output delivery. |
-| Paired speedup over AR | A method's OTPS divided by its matching AR OTPS for the same benchmark and repetition. | Values above one indicate acceleration over ordinary generation. |
-| Allocated GPU time per million output tokens | Benchmark-block seconds multiplied by the allocated GPU count, divided by delivered tokens, and multiplied by one million. | Lower values indicate lower compute cost per unit of generated output. |
-| Mean acceptance length, τ | Committed draft and target tokens divided by verification rounds, before final output trimming. | Larger values indicate more generation progress per verification round. |
+## 4. Results Summary
 
-Supporting measurements include time to first token, completion and streaming latency, draft acceptance, exact output agreement, GPU memory, and allocation totals. Exact agreement requires identical output token IDs, output lengths, and stopping reasons. Task-specific accuracy requires separate scoring of mathematics answers, code tests, summaries, and conversational responses.
+Baseline is serial Qwen. Optimized is DSpine with 31 candidates and depth 31. Both use fused cache writes on the same L40.
 
-Compute cost means GPU time per output token. The timed interval includes client gaps within each benchmark block. Whole-job accounting records model startup, warmups, and other allocation time separately. Acceptance fractions retain each method's proposal structure: EAGLE-3 counts candidate tree nodes, while the linear methods count proposed sequence positions.
+| Metric | Baseline | Optimized | Change | Source |
+| --- | --- | --- | --- | --- |
+| Correct answers (GSM8K) | 16/16 | 16/16 | None | [job 14392293](measurements/results/qwen3-draft-reuse/l40-14392293.csv) |
+| Latency per request (p50) | 5.347 s | 0.481 s | −91.0% | same file |
+| Throughput | 42.73 tok/s | 466.67 tok/s | **10.92×** | same file |
+| GPU time per correct answer | 5.607 s | 0.513 s | −90.8% | same file |
+| Qwen calls after prefill | 3,818 | 240 | −93.7% | same file |
+| Throughput, 30 mixed prompts (A6000, depth 15) | 41.55 tok/s | 180.06 tok/s | **4.33×** | [job 14373871](measurements/results/qwen3-draft-reuse/a6000-14373871.csv) |
 
-## Initial findings
+**Measurement method:** two runs per prompt, with prompt and method order reversed in the second. Each method is warmed up first, and timing ends after the GPU finishes. Times include prefill and drafting but exclude model loading and tokenization.
 
-### Released-method comparison
+**Headline result:** Tree-based speculative decoding with longer DSpine drafts raised Qwen3-8B throughput from 42.73 to 466.67 tokens/s (10.92×) on one L40, with identical output tokens on eight GSM8K development questions.
 
-DFlash has the highest observed mean OTPS and lowest mean GPU time per output token on six benchmarks. P-EAGLE and EAGLE-3 each lead on two. The category results identify where each implementation performs best under the recorded procedure.
+---
 
-| Task family | Observed speed and GPU-time leaders |
-|---|---|
-| Mathematics | DFlash leads GSM8K. P-EAGLE leads MATH-500 and AIME 2025. |
-| Code | DFlash leads HumanEval, MBPP, and LiveCodeBench. |
-| Conversation and instruction following | EAGLE-3 leads MT-Bench. DFlash leads Alpaca and Arena-Hard. |
-| Summarization | EAGLE-3 leads CNN/DailyMail. |
+## 5. Repository Structure
 
-These rankings describe the selected prompts and recorded responses. The complete report preserves each benchmark's measured values, uncertainty, matching reference, and evidence.
+```
+.
+├── README.md
+├── training/
+│   ├── reuse/              # decoders, tree search, Compact, benchmarks, Slurm scripts
+│   ├── cluster/            # data, checkpoint and runtime setup jobs
+│   └── *.py                # corpus preparation and the earlier reserve-state drafter
+├── measurements/
+│   ├── results/            # per-request CSVs and analysis
+│   └── report/             # midpoint report and slides
+├── benchmarks/             # evaluation prompts, sources and licenses
+├── baselines/              # serving-engine setup (SGLang, vLLM)
+├── tests/                  # unit and parity tests
+├── tools/                  # job-definition builders
+├── peagle_ffn.ipynb        # P-EAGLE feed-forward pilot
+├── requirements.txt        # pinned versions used for the reported results
+├── LICENSE                 # [TODO: add]
+└── deliverables/           # final report and presentation [TODO: add files]
+```
 
-### Feed-forward compression pilot
+`training/reuse/` holds the code, configurations and scripts that the course template places in `src/`, `configs/` and `scripts/`.
 
-The 75% pilot achieves **0.798–0.971×** its matching AR throughput, and the 50% pilot achieves **0.807–0.936×**. Both narrowed pilots therefore require more GPU time per output token than AR on all ten benchmarks. Within the comparison of the two narrowed widths on the same GPU, 75% has higher throughput on seven benchmarks.
+---
 
-Across the observed width means, 100% leads on six benchmarks and 75% leads on four. The full-width run uses a different physical L40S, which limits conclusions about small width effects. The current observations show no consistent speed or compute-cost advantage from narrowing.
+## 6. How to Reproduce
 
-Pilot acceptance length remains approximately **1.1–1.25 tokens per verification round**, despite eight draft proposals. Accepted drafts therefore add limited progress beyond the retained target token. This result motivates experiments that improve proposal acceptance and measure whether the improvement compensates for drafting and verification time.
+### 6.1 Environment
 
-## Interpretation and limitations
+```bash
+git clone https://github.com/einnuian/inference-optimization.git
+cd inference-optimization
+# Pass absolute paths. Installs pinned PyTorch, Transformers and drafter sources.
+bash training/setup_baseline_runtime.sh "$HPML_TRAIN_ROOT" "$(command -v python3.12)"
+```
 
-The completed evaluation establishes baseline measurements and a first compression result. The published catalogue contains 2,056 measured cells, and the saved records preserve all 810 timed responses. The pilot identifies low accepted progress and substantial execution cost as questions for the next design review. Its results leave the next intervention open.
+**Requirements:** Python 3.11 or 3.12, CUDA 12.6, Slurm, and one L40, L40S or A6000 (48 GB each).
 
-**Response preservation remains unresolved.** EAGLE-3 matches its AR reference on 11 of 30 unique prompts, DFlash on 13, and P-EAGLE on 14. Each narrowed pilot matches its reference on 12. Outputs remain stable within each configuration across the three repetitions, while response lengths and stopping can differ between configurations. The speed measurements therefore describe the observed responses. An exact-preservation claim requires resolving those differences, and task accuracy remains unmeasured.
+The GPU scripts target Insomnia. First follow the [cluster setup](baselines/insomnia.md), then [stage a release](training/reuse/README.md#run-and-verify). Run the commands in 6.2 to 6.4 from that release directory.
 
-The sample contains three prompts per benchmark. The five initial configurations and the full-width pilot run on one physical L40S. The narrowed pilots and their complete AR reference run on another physical L40S. The full-width pilot's paired speedup and agreement cells remain empty. The original training seed and complete training history remain unresolved. Partial memory and diagnostic coverage also limit resource comparisons, and unavailable measurements remain empty in the tables.
+### 6.2 Data
 
-## Next research decisions
+```bash
+sbatch training/reuse/peers.sbatch    # DSpine and xPress checkpoints
+```
 
-1. Select the central architecture or generation-method hypothesis and explain how it follows from the original proposal, the pilot evidence, and the released methods.
-2. Choose the Qwen checkpoint and qualify the corresponding tokenizer, serving runtime, and available drafters.
-3. Define matched comparisons against AR, EAGLE-3, DFlash, P-EAGLE, and DSpark, recording any target-specific compatibility gaps.
-4. Specify response-preservation checks and task scoring before interpreting faster output as a research improvement.
-5. Define a transfer evaluation for Inkling and Ergo after establishing the intervention and target compatibility.
+Datasets and checkpoints are not committed. `training/cluster/acquire_teacher.sbatch` and `acquire_released.sbatch` fetch Qwen3-8B and the other drafters. `training/reuse/math_panel.sbatch` builds the frozen GSM8K panel.
 
-The selected design determines any training, width ablations, prompt expansion, or concurrency study. A successful optimization requires measured throughput and GPU-time gains together with the chosen response-preservation and task-quality evidence.
+### 6.3 Baseline and Optimized Runs
 
-## Reproducibility
+One job measures the baseline and every DSpine depth on the same GPU. Set `study` as in the release instructions and `panel` to the directory containing `panel.json`.
 
-The repository preserves the evaluation code, exact selected prompts, tokenized inputs, metric definitions, configuration summaries, allocation records, and report source. New protocol records distinguish the current sequential procedure from the legacy archive and prevent incompatible results from silently satisfying a resumed run. The [benchmark manifest](benchmarks/manifest.json) records input hashes and source attribution.
+```bash
+sbatch --gres=gpu:l40:1 --output="$study/logs/%x-%j.log" \
+    training/reuse/native.sbatch depth 8 "$panel"
+```
 
-The full response archive is available in the Team-visible W&B project. The compact results and report files are included in this repository. Model weights and runtime environments retain their own storage and access requirements.
+The reported run used revision `81b3732`.
 
-## Project resources
+### 6.4 Evaluation
 
-| Resource | Contents |
-|---|---|
-| [Evaluation report](measurements/report/report.pdf) | The paper presents the research objective, evaluation procedure, complete results, interpretation, and limitations. |
-| [Presentation](measurements/report/HPML_Midpoint_Report_All_Categories.pptx) | The eleven-slide presentation includes result excerpts for mathematics, code, conversation, and summarization. |
-| [Report source](measurements/report/report.tex) | The editable LaTeX source includes generated measurement tables. |
-| [Compact measured results](measurements/results/trial-first30-20261122/) | The exports preserve measured cells, evidence hashes, configuration summaries, allocations, and provenance. |
-| [Final W&B run](https://wandb.ai/ayoadetayo-columbia-university/hpml-first30-trial-2026-11-22/runs/48b0a0ffa383382fa011) | The Team-visible run preserves the complete recording archive and report artifacts. |
-| [W&B project](https://wandb.ai/ayoadetayo-columbia-university/hpml-first30-trial-2026-11-22) | The Team-visible project preserves individual configuration runs and earlier evidence versions. |
-| [Baseline implementation records](baselines/README.md) | The technical records describe source revisions, runtime preparation, and implementation boundaries. |
-| [Pilot implementation](peagle_ffn.ipynb) | The notebook contains the team's original custom drafter and width experiment. |
+The job scores its own answers. Compare `gpu_s_per_correct` and `tokens_s` in `totals.csv`. To export per-request results:
+
+```bash
+python3 -m training.reuse.export_attempts --root "$HPML_TRAIN_ROOT" \
+    --study "$panel" --folder "$folder" --out attempts.csv
+```
+
+### 6.5 Profiling
+
+We used stage-level timing with GPU synchronization. We have not recorded an operator-level trace.
+
+| Measurement | Where | How to rerun |
+| --- | --- | --- |
+| Draft, check and other time per cycle (L40S, 4 MT-Bench prompts) | [`peagle_ffn.ipynb`](peagle_ffn.ipynb), Step 5 | Run the notebook with `PILOT = True` ([setup](SETUP_NOTEBOOK.md)) |
+| Time per Qwen call at 1, 16 and 32 tokens (L40) | [`l40-14389766.csv`](measurements/results/qwen3-draft-reuse/l40-14389766.csv) | `sbatch --gres=gpu:l40:1 training/reuse/verify_latency.sbatch` |
+| Time and Qwen calls per request | [result CSVs](measurements/results/qwen3-draft-reuse/) | See 6.3 |
+
+To record an operator trace, run the script below on a GPU node (tested only on CPU so far). Open `trace.json` in https://ui.perfetto.dev.
+
+```bash
+python -m training.reuse.profile_qwen --root "$HPML_TRAIN_ROOT" --out "$HOME/qwen-profile"
+```
+
+### 6.6 Quickstart: Headline Result
+
+This recomputes the headline from the recorded measurements in seconds, without a GPU. To measure it again, use 6.3.
+
+```bash
+python3 - <<'PY'
+import csv
+rows = list(csv.DictReader(open("measurements/results/qwen3-draft-reuse/l40-14392293.csv")))
+def total(method):
+    r = [x for x in rows if x["method"] == method]
+    return sum(float(x["seconds"]) for x in r), sum(int(x["output_tokens"]) for x in r)
+bs, bt = total("target/serial")
+fs, ft = total("dspine/graph-tree-best31-d31-first31-flex-shared")
+print(f"baseline {bt/bs:.2f} tok/s, optimized {ft/fs:.2f} tok/s, speedup {bs/fs:.2f}x")
+PY
+# baseline 42.73 tok/s, optimized 466.67 tok/s, speedup 10.92x
+```
+
+**Checkpoints:** [Qwen3-8B](https://huggingface.co/Qwen/Qwen3-8B) and [DSpine](https://huggingface.co/tencent/Qwen3-8B-DSpine-b16). **[TODO: link Compact weights if released]**
+
+---
+
+## 7. Experiment Tracking
+
+- **Dashboard:** https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines
+- **Platform:** Weights & Biases
+- **Run tags:** **[TODO: no runs are tagged yet; add `baseline` and `optimized`]**
+- **Report or saved view:** **[TODO: add a baseline vs. optimized view]**
+
+The dashboard holds drafter training and setup runs. The speed results in Section 4 are stored as [CSV files](measurements/results/qwen3-draft-reuse/). **[TODO: log them to the dashboard]**
+
+---
+
+## 8. Correctness, Trade-offs and Observations
+
+**Correctness or quality check:** we compared every output token with serial Qwen, with zero tolerance. All 192 attempts in the L40 job matched and were graded correct. On the 30 mixed prompts, DSpine and DSpark also matched serial Qwen on every attempt. They matched standard Transformers on 44 of 60, because a different floating-point order can change near-tied tokens.
+
+**Observations:**
+
+- **Longer drafts:** depth 23 used 14.61% less GPU time than depth 15 (95% interval 11.67% to 17.30%), because more tokens were accepted per call. Depth 31 added only 1.45%, and that interval includes zero.
+- **Branching:** on mixed prompts, a 31-candidate tree saved 12.08% of GPU time for DSpine and 8.75% for DSpark, because it removed Qwen calls.
+- **Trade-offs:** the drafter adds a 2.5 GB checkpoint, and each extra candidate adds work to every call. A tree that saves no calls is slightly slower: one L40S question took 2.29% longer.
+- **What did not work:** our local DSpark and DFlash models, trained for only 72 updates, ran slower than serial Qwen (31.82 and 33.11 vs. 41.06 tok/s on an L40). The authors' code gave nearly the same acceptance, which points to the trained weights rather than our decoder.
+- **Limits:** the headline uses eight development questions, batch size 1 and our own decoder as baseline. It is not a comparison with a production engine such as SGLang or vLLM.
+
+**[TODO: add 1 or 2 figures]**
+
+---
+
+## 9. AI Use Disclosure
+
+**Did your team use any AI tool in this project?**
+
+- [ ] No, we did not use any AI tool.
+- [x] Yes, as described below.
+
+| Tool | What we used it for | Files or sections affected | How we checked the result |
+| --- | --- | --- | --- |
+| Claude (Claude Code) | Explained the codebase, branches and reports to a team member | None | [TODO] |
+| Claude (Claude Code) | Drafted this README from our reports, code and result files | `README.md`, all sections except the contribution statements | [TODO] |
+| [TODO: every other AI tool used by any member] | [TODO] | [TODO] | [TODO] |
+
+By submitting, the team confirms that the analysis, interpretations, and conclusions are our own and that all AI assistance is disclosed above.
+
+---
+
+## 10. License and Citation
+
+**[TODO: choose a license and add `LICENSE`. The course recommends MIT, Apache-2.0 or BSD.]**
+
+```bibtex
+@misc{team342026hpml,
+  title  = {Inference Optimization Through Multi-Token Prediction with Speculative Decoding},
+  author = {Adetayo, Ayo and Nguyen, Anh and Maldonado, Pilar and Nguyen, Quang},
+  year   = {2026},
+  note   = {HPML Fall 2026 Final Project, Columbia University},
+  url    = {https://github.com/einnuian/inference-optimization}
+}
+```
+
+**Contact:** open a GitHub Issue.
