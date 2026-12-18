@@ -35,15 +35,22 @@ class Preset:
     top_k: int = 16
 
 
-def blocks(mask, cfg):
+def blocks(mask, cfg, starts=None):
     """Choose adjacent assistant tokens and end each rollout at its first gap."""
     valid = mask.bool()
-    starts = (valid[:-1] & valid[1:]).nonzero().flatten()
+    allowed_starts = valid[:-1] & valid[1:]
+    if starts is None:
+        starts = allowed_starts.nonzero().flatten()
+        if starts.numel() > cfg.anchors:
+            order = torch.randperm(starts.numel(), device=mask.device)
+            starts = starts[order[:cfg.anchors]].sort().values
+    elif (starts.ndim != 1 or starts.dtype != torch.long or starts.device != mask.device
+          or starts.numel() > cfg.anchors or starts.unique().numel() != starts.numel()
+          or not ((starts >= 0) & (starts < len(allowed_starts))).all()
+          or not allowed_starts[starts].all()):
+        raise ValueError("Invalid explicit DSpine anchors")
     if not starts.numel():
         raise ValueError("DSpine requires two consecutive supervised tokens")
-    if starts.numel() > cfg.anchors:
-        order = torch.randperm(starts.numel(), device=mask.device)
-        starts = starts[order[:cfg.anchors]].sort().values
     slots = torch.arange(cfg.slots, device=mask.device)
     positions = starts[:, None] + slots
     locations = positions.clamp_max(mask.numel() - 1)
@@ -253,15 +260,15 @@ def objective_loss(stats, weights, alignment, progress):
 
 
 class DSpine(nn.Module):
-    def __init__(self, teacher, device, cfg=Preset(), chunk=256):
+    def __init__(self, teacher, device, cfg=Preset(), chunk=256, *, share_frozen=False):
         super().__init__()
         self.cfg, self.chunk = cfg, chunk
         emb = teacher.get_input_embeddings().weight.detach()
         head = teacher.get_output_embeddings().weight.detach()
         if emb.shape != (cfg.vocab, cfg.width) or head.shape != emb.shape or emb.dtype != head.dtype:
             raise ValueError("Expected matching Qwen vocabulary and embedding dimensions")
-        self.register_buffer("embeddings", emb.to(device, copy=True), persistent=False)
-        self.register_buffer("head", head.to(device, copy=True), persistent=False)
+        self.register_buffer("embeddings", emb.to(device, copy=not share_frozen), persistent=False)
+        self.register_buffer("head", head.to(device, copy=not share_frozen), persistent=False)
         with torch.device(device):
             self.fc = nn.Linear(len(cfg.taps) * cfg.width, cfg.width, bias=False)
             self.hidden_norm = RMS(cfg.width)
@@ -294,14 +301,14 @@ class DSpine(nn.Module):
         scores = torch.einsum("nh,nkh->nk", refined, self.head[ids]).float()
         return loss_statistics(logits, teacher, labels, weights, scores, ids)
 
-    def forward(self, teacher, ids, mask, progress):
+    def forward(self, teacher, ids, mask, progress, *, starts=None):
         if ids.ndim != 2 or ids.shape[0] != 1 or ids.shape != mask.shape:
             raise ValueError("Expected a single unpacked sequence and an aligned assistant mask")
         if ids.dtype != torch.long or mask.dtype != torch.long or mask.device != ids.device:
             raise ValueError("The token IDs and assistant mask must be long tensors on the same device")
         probability = replacement_probability(progress) if self.training else 0.
         cfg, device = self.cfg, self.head.device
-        positions, keep = blocks(mask[0].to(device), cfg)
+        positions, keep = blocks(mask[0].to(device), cfg, starts)
         labels = ids[0].to(device)[positions.clamp_max(ids.size(1) - 1)]
         noisy = torch.full_like(labels, cfg.mask_id)
         noisy[:, 0] = labels[:, 0]
