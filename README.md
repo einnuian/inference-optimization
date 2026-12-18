@@ -12,7 +12,7 @@
 - **Members:**
   - Ayo Adetayo (aa5886, GitHub: [@ayo-aa](https://github.com/ayo-aa)): controlled decoder, tree search, Compact training, cluster workflows and measurements
   - Anh Nguyen (ahn2130, GitHub: [@einnuian](https://github.com/einnuian)): Insomnia & GCP setup, P-EAGLE feed-forward notebook, Qwen3-8B pilot run
-  - Pilar Maldonado (pim2109, GitHub: [@pm804](https://github.com/pm804)): single-GPU depth/width evaluation harness
+  - Pilar Maldonado (pim2109, GitHub: [@pm804](https://github.com/pm804)): single-GPU depth/width evaluation harness, T4 drafter cost benchmark
   - Quang Nguyen (qnn2102, GitHub: [@Quang-N-Nguyen](https://github.com/Quang-N-Nguyen)): P-EAGLE notebook with extended validation
 
 ### Contribution Statements
@@ -29,7 +29,7 @@
 | GitHub repository | https://github.com/einnuian/inference-optimization |
 | Experiment-tracking dashboard (public) | https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines |
 | Final report | **[TODO: add file]** |
-| Final presentation | **[TODO: add file]** |
+| Final presentation | [Team34_HPML_Final_Presentation.pptx](deliverables/Team34_HPML_Final_Presentation.pptx) |
 
 ---
 
@@ -107,9 +107,10 @@ Baseline is serial Qwen. Optimized is DSpine with 31 candidates and depth 31. Bo
 ├── tests/                  # unit and parity tests
 ├── tools/                  # job-definition builders
 ├── peagle_ffn.ipynb        # P-EAGLE feed-forward pilot
+├── peagle_ffn_t4_cost_bench.ipynb  # drafter cost by feed-forward width (T4)
 ├── requirements.txt        # pinned versions used for the reported results
 ├── LICENSE                 # [TODO: add]
-└── deliverables/           # final report and presentation [TODO: add files]
+└── deliverables/           # final presentation; final report [TODO: add file]
 ```
 
 `training/reuse/` holds the code, configurations and scripts that the course template places in `src/`, `configs/` and `scripts/`.
@@ -168,16 +169,17 @@ We used stage-level timing with GPU synchronization for the reported results. We
 | Draft, check and other time per cycle (L40S, 4 MT-Bench prompts) | [`peagle_ffn.ipynb`](peagle_ffn.ipynb), Step 5 | Run the notebook with `PILOT = True` ([setup](SETUP_NOTEBOOK.md)) |
 | Time per Qwen call at 1, 16 and 32 tokens (L40) | [`l40-14389766.csv`](measurements/results/qwen3-draft-reuse/l40-14389766.csv) | `sbatch --gres=gpu:l40:1 training/reuse/verify_latency.sbatch` |
 | Time and Qwen calls per request | [result CSVs](measurements/results/qwen3-draft-reuse/) | See 6.3 |
+| Drafter cost at 100%, 75% and 50% feed-forward width (T4) | [`peagle_ffn_t4_cost_bench.ipynb`](peagle_ffn_t4_cost_bench.ipynb) | Run all cells on a T4 |
 
 **Operator trace (NVIDIA L4, 23 GB).** One Qwen3-8B call per width, after three warmup calls per width. Files: [operator summary](measurements/results/qwen3-l4-trace/profile.txt) and [full trace](measurements/results/qwen3-l4-trace/trace.json).
 
-| Tokens per call | GPU time | Change from 1 token |
-| ---: | ---: | ---: |
-| 1 | 67.9 ms | |
-| 16 | 69.3 ms | +2.1% |
-| 32 | 71.0 ms | +4.6% |
+| Tokens per call | GPU time | Change from 1 token | Kernels running | Gaps |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 67.9 ms | | 66.1 ms (97.4%) | 1.7 ms |
+| 16 | 69.3 ms | +2.1% | 67.7 ms (97.8%) | 1.6 ms |
+| 32 | 71.0 ms | +4.6% | 69.4 ms (97.8%) | 1.6 ms |
 
-The matrix-multiply kernel `_dot` takes 199.5 ms of the 203.2 ms total kernel time (98.2%). No other kernel exceeds 0.5%. The small increase with width is consistent with the memory-bandwidth bottleneck, but the trace does not measure bandwidth directly.
+The matrix-multiply kernel `_dot` takes 199.5 ms of the 203.2 ms total kernel time (98.2%). No other kernel exceeds 0.5%. The small increase with width is consistent with the memory-bandwidth bottleneck, but the trace does not measure bandwidth directly. Gaps between kernels take under 3% of each call, so launch delays are not the limit within a call.
 
 The trace has one sample per width and runs without CUDA graphs, which adds launch overhead. Do not compare these times with the L40 results.
 
@@ -186,6 +188,8 @@ To record the trace, run the script below on a GPU node. `--out` must be a new d
 ```bash
 python -m training.reuse.profile_qwen --root "$HPML_TRAIN_ROOT" --out "$HOME/qwen-profile"
 ```
+
+**Drafter cost (Tesla T4).** Halving the P-EAGLE drafter's feed-forward width removes 39% of its weights but only 7% to 20% of its time per step. This benchmark uses random weights and Llama-3.1-8B layer sizes, so it measures cost, not acceptance or speedup.
 
 ### 6.6 Quickstart: Headline Result
 
