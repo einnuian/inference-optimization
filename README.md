@@ -55,7 +55,10 @@ We optimize single-request **inference** for Qwen3-8B. Ordinary decoding runs th
 ## 3. Baseline, Bottleneck and Optimizations
 
 - **Baseline:** *serial Qwen*, which generates one token per call in our decoder: **42.73 tokens/s** on one L40 (batch size 1, greedy decoding).
-- **Bottleneck:** the number of sequential Qwen calls. The baseline makes 3,818 calls after prefill to return 3,834 tokens, at 23.4 ms per token. This comes from call counts and synchronized timings. **[TODO: classify as compute or memory bandwidth, with profiler evidence]**
+- **Bottleneck:** memory bandwidth, paid once per sequential Qwen call. The baseline makes 3,818 calls after prefill to return 3,834 tokens. The evidence is stage-level timing, not an operator trace:
+  - **Qwen dominates the cycle.** In our Qwen3-8B pilot (P-EAGLE drafter, L40S), checking drafts with Qwen took 30.30 of 35.10 ms per cycle (86%). Drafting took 4.29 ms (12%) and other work 0.51 ms (1%). Source: [notebook](peagle_ffn.ipynb), Step 5.
+  - **Extra tokens per call are nearly free.** One Qwen call took 23.30 ms for 1 token, 24.25 ms for 16 and 25.00 ms for 32 (L40). If compute were the limit, time would grow with the token count. Source: [job 14389766](measurements/results/qwen3-draft-reuse/l40-14389766.csv), fused cache writes.
+  - **Implication:** confirm more tokens per call. The pilot confirmed only 1.36 per cycle and ran 1.03× as fast as standard decoding.
 
 | Hypothesis | Optimization | Predicted effect | Measured effect |
 | --- | --- | --- | --- |
@@ -157,7 +160,19 @@ python3 -m training.reuse.export_attempts --root "$HPML_TRAIN_ROOT" \
 
 ### 6.5 Profiling
 
-Per-request timings and Qwen call counts are in the [result CSVs](measurements/results/qwen3-draft-reuse/). **[TODO: add a profiler trace and its command]**
+We used stage-level timing with GPU synchronization. We have not recorded an operator-level trace.
+
+| Measurement | Where | How to rerun |
+| --- | --- | --- |
+| Draft, check and other time per cycle (L40S, 4 MT-Bench prompts) | [`peagle_ffn.ipynb`](peagle_ffn.ipynb), Step 5 | Run the notebook with `PILOT = True` ([setup](SETUP_NOTEBOOK.md)) |
+| Time per Qwen call at 1, 16 and 32 tokens (L40) | [`l40-14389766.csv`](measurements/results/qwen3-draft-reuse/l40-14389766.csv) | `sbatch --gres=gpu:l40:1 training/reuse/verify_latency.sbatch` |
+| Time and Qwen calls per request | [result CSVs](measurements/results/qwen3-draft-reuse/) | See 6.3 |
+
+To record an operator trace, run the script below on a GPU node (tested only on CPU so far). Open `trace.json` in https://ui.perfetto.dev.
+
+```bash
+python -m training.reuse.profile_qwen --root "$HPML_TRAIN_ROOT" --out "$HOME/qwen-profile"
+```
 
 ### 6.6 Quickstart: Headline Result
 
