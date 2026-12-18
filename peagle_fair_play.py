@@ -416,7 +416,7 @@ class FairPlayExperiment:
                 if len(prompts) == n_rows:
                     break
 
-            batch = 32
+            batch = 4
             for i in range(len(existing), len(prompts), batch):
                 chunk = prompts[i:i + batch]
                 w = max(len(p) for p in chunk)
@@ -518,10 +518,10 @@ class FairPlayExperiment:
             stats = Counter()
             for micro in range(self.args.accum):
                 k_idx = update * self.args.accum + micro
-                row = self.data[orders[k_idx // len(self.data)][k_idx % len(self.data)]]
+                row_idx = orders[k_idx // len(self.data)][k_idx % len(self.data)]
+                row = self.data[row_idx]
                 ids = torch.tensor(row["prompt"] + row["answer"], device=self.dev)
-                with torch.no_grad():
-                    features = self.target.model(input_ids=ids[None], use_cache=False).last_hidden_state[0]
+                features = self.load_cached_features(row_idx)
                 anchors = self.anchors_for(len(ids), len(row["prompt"]), seed=k_idx)
                 with torch.autocast(self.dev, dtype=torch.bfloat16, enabled=(self.dev == "cuda")):
                     logits, labels = training_view(
@@ -568,9 +568,100 @@ class FairPlayExperiment:
         del drafter, opt
         torch.cuda.empty_cache()
 
+    def ensure_feature_cache(self):
+        import json
+        bin_path = os.path.join(self.out_dir, "train_features.bf16")
+        meta_path = os.path.join(self.out_dir, "train_features_meta.json")
+        total_tokens = sum(len(r["prompt"]) + len(r["answer"]) for r in self.data)
+        dtype_map = {
+            "torch.bfloat16": torch.bfloat16,
+            "torch.float16": torch.float16,
+            "torch.float32": torch.float32,
+        }
+
+        if os.path.exists(bin_path) and os.path.exists(meta_path):
+            with open(meta_path) as mf:
+                meta = json.load(mf)
+            if meta.get("n_rows") == len(self.data) and meta.get("total_tokens") == total_tokens:
+                self._feat_index = meta["index"]
+                self._feat_dim = meta["dim"]
+                self._feat_dtype = dtype_map[meta["dtype"]]
+                self._feat_fh = open(bin_path, "rb")
+                print(f"[cache] Reusing {bin_path} ({meta['n_rows']} rows, {total_tokens} tokens, dim={self._feat_dim})")
+                return
+
+        tmp_bin = bin_path + ".tmp"
+        tmp_meta = meta_path + ".tmp"
+        self.target.lm_head.cpu()
+        torch.cuda.empty_cache()
+        index = []
+        offset = 0
+        dim = None
+        orig_dtype = None
+        t0 = time.time()
+        print(f"[cache] Computing last_hidden_state once for {len(self.data)} rows ({total_tokens} tokens)...")
+        try:
+            with open(tmp_bin, "wb") as bf:
+                for i, row in enumerate(self.data):
+                    ids = torch.tensor(row["prompt"] + row["answer"], device=self.dev)
+                    with torch.no_grad():
+                        feats = self.target.model(input_ids=ids[None], use_cache=False).last_hidden_state[0]
+                    if orig_dtype is None:
+                        orig_dtype = str(feats.dtype)
+                        dim = int(feats.shape[1])
+                        print(f"[cache] Feature dtype={orig_dtype}, dim={dim}")
+                    raw = feats.detach().to(device="cpu", dtype=torch.bfloat16).reshape(-1).view(torch.uint8).numpy()
+                    bf.write(memoryview(raw))
+                    nbytes = int(raw.nbytes)
+                    index.append([offset, int(feats.shape[0])])
+                    offset += nbytes
+                    if (i + 1) % 200 == 0 or (i + 1) == len(self.data):
+                        el = time.time() - t0
+                        eta = el / (i + 1) * (len(self.data) - (i + 1))
+                        print(f"[cache] {i + 1}/{len(self.data)} | {offset / 1e9:.2f} GB | {el:.0f}s elapsed | ETA {eta:.0f}s")
+            meta = {
+                "n_rows": len(self.data),
+                "total_tokens": total_tokens,
+                "dim": dim,
+                "dtype": orig_dtype,
+                "index": index,
+            }
+            with open(tmp_meta, "w") as mf:
+                json.dump(meta, mf)
+            os.replace(tmp_bin, bin_path)
+            os.replace(tmp_meta, meta_path)
+        finally:
+            self.target.lm_head.to(self.dev)
+
+        self._feat_index = index
+        self._feat_dim = dim
+        self._feat_dtype = dtype_map[orig_dtype]
+        self._feat_fh = open(bin_path, "rb")
+        print(f"[cache] Saved {bin_path} ({offset / 1e9:.2f} GB)")
+
+    def load_cached_features(self, row_idx: int):
+        offset, length = self._feat_index[row_idx]
+        buf = bytearray(length * self._feat_dim * 2)
+        self._feat_fh.seek(offset)
+        nread = self._feat_fh.readinto(buf)
+        assert nread == len(buf), f"Short read for row {row_idx}: {nread} != {len(buf)}"
+        return torch.frombuffer(buf, dtype=torch.bfloat16).view(length, self._feat_dim).to(self.dev, dtype=self._feat_dtype)
+
     def train_all(self):
-        for num_layers, width in self.configs:
-            self.train_config(num_layers, width)
+        self.ensure_feature_cache()
+        self.target.cpu()
+        torch.cuda.empty_cache()
+        alloc = torch.cuda.memory_allocated() / 1e9 if self.dev == "cuda" else 0.0
+        print(f"[train] Offloaded target to CPU. GPU allocated before training: {alloc:.2f} GB")
+        try:
+            for num_layers, width in self.configs:
+                self.train_config(num_layers, width)
+        finally:
+            if getattr(self, "_feat_fh", None) is not None:
+                self._feat_fh.close()
+                self._feat_fh = None
+            if self.args.mode != "train":
+                self.target.to(self.dev)
 
     # -----------------------------------------------------------------------
     # Step 4: Consistency & Losslessness Checks
