@@ -2308,3 +2308,119 @@ sbatch --output="$work/logs/%x-%j.log" --constraint=A6000 "${args[@]}"
 For the H100 replication, use the H100 control directory and request `--constraint=h100 --gres=gpu:h100:1 --nodelist=ins048`. Each inference process compares serial Qwen with four checkpoint pairs of chain and tree runs. Each pair uses a seven-position chain and a 31-node tree with the same seven positions. The primary comparison uses the chain at updates 72 and 4,608. The first pass tests when any difference emerges. The tree comparison tests whether branching changes the effect.
 
 The development run compares an A6000-trained control with the original H100-trained Compact. Both checkpoints run on one physical GPU for timing. A difference can reflect training hardware as well as the update schedule. The H100 PCIe replication holds the training GPU model fixed. Each `requests.json` records the training GPU models and both training receipt hashes. The timing record identifies the physical inference GPU.
+
+## Train Compact to reduce the remaining Qwen calls
+
+A correct extra token changes the point at which the next proposal starts. That change can skip a long, easy continuation. The experiment tests whether the expected cost of the remaining reply helps a drafter choose which errors to correct during training. The deployed model keeps the same architecture, seven prediction positions, recursive shortlist of 16 tokens and 31-node tree.
+
+### Training signal
+
+Let $i$ index the current token in a frozen Qwen reply. Compact and the verifier advance by $a_i$ tokens, including Qwen's correction. Let $j=i+a_i$. When a proposed path misses the next token, one additional correct edge can move the next start from $j$ to $j+1$. A miss can occur when the shortlist omits a token or when the tree omits an available branch. Exclude the last correction and any position that already reaches the model's full depth.
+
+Consider a controlled change that recovers one extra token with independent probability $p_i$. Set $p_i=0.25$ at every eligible miss and zero elsewhere. The value 0.25 specifies a sensitivity experiment. The actual trained model can make larger changes, introduce errors and alter many predictions at once.
+
+Count one unit of work per Qwen call. The expected number of remaining calls follows the recurrence below, with zero work at the end of the reply.
+
+$$V(i)=1+(1-p_i)V(j)+p_i V(j+1).$$
+
+Use only the first successor at ineligible positions. Start at the first generated token with reach probability $q_0=1$. Each position sends $q_i(1-p_i)$ to the original successor and $q_i p_i$ to the following position when eligible. The negative derivative below gives the expected saving per unit increase in the recovery probability at one eligible position.
+
+$$-\frac{\partial V(0)}{\partial p_i}=q_i [V(j)-V(j+1)].$$
+
+The expression can be negative. The training rule uses the positive part so the optimizer always learns to predict a correct token. A zero weight removes only the extra emphasis on a missed edge. The ordinary token loss still trains that position.
+
+### Comparison fixed before training
+
+Start four copies of the FP32 Compact weights from update 4,608. Each copy has its own fresh AdamW optimizer. Set the learning rate to 0.00004, weight decay to 0.01 and moment coefficients to 0.9 and 0.95. Clip the gradient norm at one. Each model receives the same 512 replies in seed 42 order, eight at a time. Keep the weights after exactly 64 updates. All 63,309 eligible starts receive supervision. Qwen supplies the first generated token and its stored answer supplies the hard labels. The training loss assigns a coefficient of 0.75 to the Kullback-Leibler divergence from Qwen to Compact. The negative log probability of the stored token and the cosine distance from Qwen's hidden state each receive a coefficient of 0.25.
+
+| Method | How the training loss distributes weight within each reply |
+| --- | --- |
+| Prefix | The original early-position rule assigns all weight. |
+| Immediate | The prefix rule assigns half. The first missed positions share the other half in proportion to their reach probabilities. |
+| Future | The prefix rule assigns half. The first missed positions share the other half in proportion to their positive expected savings. |
+| Rotated | The future weights rotate by half a group within each reply, prediction position and type of miss among reachable positions. |
+
+If a reply has no positive saving, all four methods use the prefix rule. The prefix component stays fixed. The rotation preserves the distribution of the extra weights within each group. It changes which start receives each weight, including the correspondence with its reach probability. The immediate rule controls for reach. Each reply contributes one unit of total weight.
+
+**Primary comparison.** On the 128 separate development replies, compare the total number of Qwen calls for future and immediate weighting with a 31-node tree. Replay the original and trained models on the same device. Follow each model's own sequence of starts. Estimate uncertainty by resampling whole replies in pairs. The 128 replies have informed earlier experiments, so an independent test is necessary for a publication claim.
+
+**Interpretation.** Report the unchanged checkpoint, the prefix continuation and the rotated control alongside the primary comparison. Check a 15-node tree and the seven-position chain separately. A reduction in calls supports further timing work. A speed or cost claim requires identical inputs, matched GPU measurements, output checks and a separate account of the additional training work. The sensitivity calculation uses the recorded answers only during training and offline analysis.
+
+### Verify the sources and run a CPU pilot
+
+1. In the private verification directory, stage each registered revision under `source` with its full commit hash as the directory name. Include `training`, `tests` and `tools` in the archive. Generate `release.sha256` over the extracted contents. Set `private` to the verification directory and `match` to the original Compact run containing `trained.json` and `fixed-4608.pt`.
+
+2. In the first source directory, reconstruct the training labels. The program checks the eight capture receipts, eight grid receipts and all 512 training replies. It checks the split metadata and skips the validation tensors. The private schedule contains only training records.
+
+```bash
+states="$private/greedy/cca46cebe54b5748b71cad52b0ba65ab2b4d0ae9"
+grids="$private/grids/3c24f5edb87e320ceff642f80f758a6807a2d427/matched-4608"
+log="$private/logs/%x-%j.log"
+cd "$private/source/e9358096cd8c25c4ad8deade892ebb0851d24d41"
+sbatch --parsable --output="$log" training/reuse/recovery_source.sbatch \
+    "$states" "$grids" "$private/recovery-source"
+```
+
+3. Run the independent one-update pilot. The pilot uses the first training reply from each shard. It verifies that all four optimizers receive gradients and produce distinct finite weights. The pilot discards those weights.
+
+```bash
+cd "$private/source/0924fab9a5598f845f8757f3ea31941b8ea0978e"
+sbatch --parsable --output="$log" training/reuse/recovery_pilot.sbatch \
+    "$states" "$grids" "$match"
+```
+
+### Run the four continuations on the same inputs
+
+The CPU pilot in job `14457314` verified 68,254,720 trainable parameters. Every model changed after the update. The recomputed Qwen prediction matched all 1,016 stored labels in the pilot. The training schedule from job `14457307` agrees at all 63,309 starts with both the advance and the type of miss from analysis job `14457260`. Both reconstructions use the same tree reference.
+
+1. Stage the cache and training releases as above. Set `project` to a private scratch directory and keep the original `states`, `match` and `log` variables. Build separate archives for training and validation. Each file inside an archive must match its original capture checksum.
+
+```bash
+cache_rev=0a25d5890f6818bd92782501827b641f8aaefe3f
+cd "$private/source/$cache_rev"
+sbatch --parsable --output="$log" training/reuse/recovery_cache.sbatch "$states" "$project/cache"
+```
+
+2. After checking both archives, set `cache_job` to the successful job number. Job `14457366` prepared the original pair. The registered schedule has SHA-256 `49cc4720f364ea043187f9af3b1243ce7f0b8b1f5c567be020e81bfd3c75c493`. The training script checks the schedule, original inputs, weight files and membership before the first update.
+
+```bash
+schedule="$private/recovery-source/e9358096cd8c25c4ad8deade892ebb0851d24d41/14457307-0/schedule.json"
+archives="$project/cache/$cache_rev/$cache_job-0"
+cd "$private/source/2e70921ee02b6e47c1801e340945f39fb645c00e"
+fit=training/reuse/recovery_train.sbatch
+inputs=("$states" "$match" "$schedule" "$archives" "$project/fit")
+sbatch --parsable --output="$log" --time=06:30:00 --cpus-per-task=16 --mem=64G \
+    --constraint='mem512|mem1024' "$fit" cpu "${inputs[@]}"
+sbatch --parsable --output="$log" --time=01:40:00 --constraint='A6000|l40|l40s' \
+    --gres=gpu:1 "$fit" dev "${inputs[@]}"
+sbatch --parsable --output="$log" --time=01:40:00 --constraint=h100 \
+    --gres=gpu:h100:1 "$fit" h100 "${inputs[@]}"
+```
+
+3. In the run directory, inspect `concentration.json` for the largest weight and effective number of weighted labels per reply. The latter equals the inverse sum of squared weights. The records in `complete.json` give the gradient norm and clipping factor at every step. Steps 1, 32 and 64 also record cosine similarities for every model pair. These values show how closely the gradients align and how closely the resulting parameter changes align.
+
+4. If a run pauses before completion, check `resume.json` against `resume.pt`. Append the previous run directory as the final argument to the matching command. Use the same release and device type. The trainer restores all four optimizers and continues in a new directory.
+
+5. After training, check `development.json` against the completed training receipt. The evaluator reopens the four fixed checkpoints. It compares each model with the frozen parent on all 128 development replies. GPU runs compare every 31-node tree with the reference and check the first and last proposals on each reply against direct execution. These outputs measure verification calls along recorded Qwen replies. The physical training time includes shared operations and diagnostics across the four models. Report that time separately from generation.
+
+The original CPU, development GPU and H100 jobs are `14457411`, `14457412` and `14457413`. The original CPU pilot, cache and training runs use node `ins042`. The archive and training checks preserve the original byte contents even when the cluster assigns a different node.
+
+### Check how each training objective changes the work
+
+1. After a training run finishes, set `run` to its output directory. The example uses the first CPU job. Use the matching device and job directory for each subsequent run. Stage the analysis release under the private source directory.
+
+```bash
+run="$project/fit/2e70921ee02b6e47c1801e340945f39fb645c00e/cpu-14457411-0"
+paths="$private/recovery-value/f563b797514a99954c2429aeea669297e5a85742/compact-14457260-0/trajectories.csv"
+cd "$private/source/64377ba7dd22ab0e4d4faa545cb7996913ab5421"
+sbatch --parsable --output="$log" training/reuse/recovery_export.sbatch \
+    "$run" "$states" "$schedule" "$paths" "$private/recovery-results"
+```
+
+2. Check `reference.csv` for agreement with the independent CPU replay of the original checkpoint at 15,495 starts. The 15-node and 31-node trees originally required 5,820 and 5,471 calls respectively. The exporter rejects a changed advance on the CPU. For each GPU run it reports any differences. Compare all five models on the same device.
+
+3. Read the row labeled `primary=1` in `comparisons.csv` first. A positive saving means that future weighting takes fewer Qwen calls than immediate weighting. The interval uses 10,000 paired samples of whole replies with replacement within each source. The two `omit` columns give the range when dropping one reply at a time. The remaining comparisons show how the result changes with the control or the search method.
+
+4. Use `changes.csv` to trace the difference. At each start reached by the new model, measure the remaining calls under the control after each model's advance. Subtract the count after the new advance from the count after the control advance. The sum over the new model's path equals the total calls saved. The exporter checks this identity. A longer advance can increase the remaining calls when it skips a position where the control would have made more progress.
+
+5. Check `levels.csv` for the number of capped replies and `concentration.csv` and `directions.csv` for optimizer behavior. The training comparison measures verification work on fixed replies. A separate generation experiment must measure speed and answer quality.
