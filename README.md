@@ -31,7 +31,7 @@
 | Experiment-tracking dashboard (public) | https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines |
 | Technical blog post | https://quang-n-nguyen.github.io/inference-optimization |
 | Technical blog post (bonus) | https://quang-n-nguyen.github.io/inference-optimization |
-| Final report | [`deliverables/Team34_HPML_Final_Report.pdf`](deliverables/Team34_HPML_Final_Report.pdf) ([source](deliverables/Golem-Compact.tex)) |
+| Final report | [`deliverables/Team34_HPML_Final_Report.pdf`](deliverables/Team34_HPML_Final_Report.pdf) ([source](deliverables/Team34_HPML_Final_Report.tex)) |
 | Final presentation | [`deliverables/Team34_HPML_Final_Presentation.pptx`](deliverables/Team34_HPML_Final_Presentation.pptx) |
 
 The report and presentation in `deliverables/` are identical to the files uploaded to CourseWorks.
@@ -150,7 +150,7 @@ We compare `Qwen AR`, `Chain 15`, `Chain 31`, and `Tree 31` on unseen GSM8K test
 │   │   └── qwen3-concurrent-a100/   # concurrent A100 serving panel
 │   └── report/                      # midpoint report and slides
 ├── reports/                         # auxiliary LaTeX benchmark report
-└── deliverables/                    # Team34_HPML_Final_Report.pdf, Golem-Compact.tex, Team34_HPML_Final_Presentation.pptx
+└── deliverables/                    # Team34_HPML_Final_Report.pdf, Team34_HPML_Final_Report.tex, Team34_HPML_Final_Presentation.pptx
 ```
 
 `training/reuse/` holds the code, configs, and scripts corresponding to `src/`, `configs/`, and `scripts/` in the generic course template.
