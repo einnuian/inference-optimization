@@ -1,0 +1,1657 @@
+% Standalone manuscript for the HPML Project. Compile with pdfLaTeX.
+% All figures are editable TikZ. Tables I onward use in-house measurements.
+% The bibliography contains the primary papers and software revisions.
+\documentclass[conference]{IEEEtran}
+\usepackage{iftex}
+\ifPDFTeX\usepackage[T1]{fontenc}\fi
+\usepackage{cite,amsmath,amssymb,booktabs,array}
+\usepackage{xcolor,tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,shapes.geometric}
+\usepackage{url}
+\usepackage{fontawesome5}
+\definecolor{wandbgold}{HTML}{FFBE00}
+\definecolor{wandbbg}{HTML}{1D1F21}
+\newcommand{\wandbicon}{%
+  \tikz[baseline=1.8pt,scale=0.30]{%
+    \fill[wandbbg,rounded corners=1.4pt] (0,0) rectangle (1,1);
+    \foreach \x/\y in {0.19/0.68,0.50/0.68,0.81/0.68,0.27/0.49,0.42/0.49,0.58/0.49,0.73/0.49,0.34/0.30,0.66/0.30}{%
+      \fill[wandbgold] (\x,\y) circle (0.068);
+    }%
+  }%
+}
+\usepackage[hidelinks,bookmarksnumbered=true]{hyperref}
+\urlstyle{same}
+\hypersetup{pdftitle={Draft Depth and Branching in Speculative Decoding with Golem and Compact},
+pdfauthor={Ayo Adetayo, Anh Nguyen, Pilar Maldonado and Quang Nguyen}}
+\definecolor{ink}{HTML}{142E43}
+\definecolor{draft}{HTML}{22558B}
+\definecolor{pathgreen}{HTML}{006858}
+\definecolor{branch}{HTML}{9C4B18}
+\definecolor{teacher}{HTML}{5B428F}
+\definecolor{smoke}{HTML}{536674}
+\definecolor{linegray}{HTML}{ACBCC6}
+% Draw every diagram and data plot with TikZ. Inherit the IEEEtran body typeface.
+\tikzset{every picture/.style={>=Stealth,font=\normalfont\rmfamily\footnotesize},
+flow/.style={-{Stealth[length=1.7mm,width=1.18mm]},line width=.72pt,draw=ink},
+link/.style={line width=.75pt,draw=smoke},
+yes/.style={line width=1.45pt,draw=pathgreen},
+token/.style={circle,minimum size=4.7mm,inner sep=.6pt,font=\rmfamily\bfseries\footnotesize,draw=draft,fill=draft!7,text=draft},
+kept/.style={token,fill=pathgreen!12,draw=pathgreen,text=pathgreen,line width=.9pt},
+box/.style={rectangle,rounded corners=1.1mm,align=center,draw=draft,fill=draft!5,text=ink,
+inner xsep=3pt,inner ysep=4pt,line width=.65pt,font=\rmfamily\footnotesize},
+qbox/.style={box,draw=teacher,fill=teacher!6},
+gbox/.style={box,draw=pathgreen,fill=pathgreen!6},
+obox/.style={box,draw=branch,fill=branch!6},
+anno/.style={align=center,inner sep=1.5pt,font=\rmfamily\scriptsize,text=smoke},
+panel/.style={anchor=west,inner sep=0pt,font=\rmfamily\bfseries\footnotesize,text=ink}}
+\newcommand{\mc}[2]{\multicolumn{#1}{c}{#2}}
+\newcommand{\gr}[2]{\multicolumn{#1}{@{}l}{\emph{#2}}\\[1pt]}
+\newcommand{\base}[1]{\underline{#1}}
+\newcommand{\best}[1]{{\bfseries\boldmath #1}}
+\newcommand{\speed}[1]{#1\ensuremath{\times}}
+\newcommand{\missing}{\textcolor{smoke}{\textrm{x}}}
+\newcommand{\tn}[1]{\par\smallskip\begin{minipage}{\linewidth}\footnotesize
+\raggedright\textit{Note.} #1\end{minipage}\par}
+\newcommand{\tablefmt}{\centering\footnotesize\setlength{\tabcolsep}{2.4pt}\renewcommand{\arraystretch}{1.1}}
+\newcommand{\OT}{\ensuremath{\tau_{\mathrm{out}}}}
+\newcommand{\AR}{\mathrm{AR}}
+\newcommand{\ax}[1]{\href{https://arxiv.org/abs/#1}{arXiv:#1}}
+\newcommand{\pub}[2]{\href{#1}{\textit{#2}}}
+\hyphenation{spec-u-la-tive de-cod-ing ver-i-fi-ca-tion data-sets through-put}
+\begin{document}
+\raggedbottom
+\title{Draft Depth and Branching in Speculative Decoding\\with Golem and Compact}
+\author{\IEEEauthorblockN{Ayo Adetayo, Anh Nguyen, Pilar Maldonado, and Quang Nguyen}
+\IEEEauthorblockA{Columbia University, New York, NY, USA\\[2pt]
+\small\href{https://github.com/einnuian/inference-optimization}{\raisebox{-0.05em}{\faGithub}\;\textbf{Code}}%
+\qquad
+\href{https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines}{\wandbicon\;\textbf{Dashboard}}}}
+\maketitle
+
+\begin{abstract}
+In speculative decoding, each target verification pass can check one longer draft
+path or several alternative continuations. We show that the better choice depends
+on both workload and GPU headroom. We present \emph{Golem}, a controlled verifier
+and tree-search procedure that scores candidate paths in parallel from a single
+draft pass. Extending frozen DSpine from 15 to 31 future positions yields large
+speedups over greedy Qwen3-8B while matching every output token on both
+development panels (L40S) and 192 unseen official prompts (A100). On the L40S,
+Golem cuts GPU time per correct math answer by nearly a quarter relative to native
+DSpine in SGLang. A two-factor Shapley split explains the mechanism: on unseen
+data, depth and branching contribute evenly on math, branching dominates on code,
+and extending depth beyond 15 slows open-ended chat. The same method transfers
+without retraining to \emph{Compact}, a 68-million-parameter drafter we train
+from scratch, lifting its speedup substantially while cutting matched early
+training time relative to local DSpine. Under four-slot concurrency, adding the
+missing 15-position chain control reveals a hardware crossover: chains edge trees
+on an RTX A6000, whereas the depth-31 tree leads across every load tested on an
+A100.
+\end{abstract}
+\begin{IEEEkeywords}
+speculative decoding, multi-token prediction, tree verification, inference
+acceleration, knowledge distillation
+\end{IEEEkeywords}
+
+\section{Introduction}
+Ordinary autoregressive (AR) decoding runs all layers of a large language model
+once per generated token. Speculative decoding avoids most of those passes by
+letting a lightweight drafter propose several candidate tokens that the target
+model checks together in one parallel pass \cite{leviathan,chen}. When the target
+checks a fixed number of candidate rows, every alternative branch occupies a row
+that could instead extend the leading path farther ahead. The best allocation of
+those rows depends on where the drafter disagrees with the target.
+
+Figure~\ref{fig:walk} illustrates why branching can save a verification call.
+Given the prompt asking for six plus two, the drafter predicts $6+3=9$. Qwen3-8B
+accepts $+$ and corrects 3 to 2, ending the round. A tree that also retains the
+branch through 2 and $=$ lets Qwen reach 8 in the same single pass.
+
+We follow an eight-step performance workflow throughout: (1) establish a
+reproducible serial Qwen3-8B baseline, (2) measure cycle time, (3) profile and
+diagnose a memory-bandwidth bottleneck, (4) hypothesize that deeper paths and
+competing branches will amortize each target call, (5) optimize drafting and
+verification via \emph{Golem} and \emph{Compact}, (6) re-measure on controlled and
+native stacks, (7) validate exact token equivalence and task accuracy, and (8)
+explain workload and concurrency trade-offs.
+
+\noindent\textbf{Contributions.}
+(1)~\emph{Depth vs.\ branching:} We extend frozen DSpine \cite{dspine} from 15
+to 31 future positions without retraining inside a single controlled verifier,
+separating depth and branching via a two-factor Shapley split
+(Section~\ref{sec:res_dev}, Fig.~\ref{fig:opening}).
+(2)~\emph{Unseen generalization and concurrency:} We evaluate the exact same
+factorial on 192 unseen official prompts (GSM8K test, HumanEval, MT-Bench) on an
+NVIDIA A100 and supply the missing 15-position chain control under four-slot
+concurrency (Sections~\ref{sec:res_heldout}, \ref{sec:res_concur}).
+(3)~\emph{Transfer to a trained drafter:} We train \emph{Compact} from scratch
+with a rank-128 conditional correction compatible with Golem, improving speedup at
+fixed depth while reducing matched early training time against local DSpine
+(Section~\ref{sec:res_compact}).
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+  bit/.style={rectangle,minimum size=.50cm,inner sep=0pt,rounded corners=.65mm,
+    text=ink,font=\rmfamily\bfseries\small,draw=ink!65,fill=ink!4},
+  ok/.style={bit,draw=pathgreen,text=pathgreen,fill=pathgreen!11,line width=.85pt},
+  qtoken/.style={bit,draw=teacher,fill=teacher!9,text=teacher,line width=.8pt},
+  miss/.style={bit,dashed,draw=branch,text=branch,fill=branch!6},
+  drafttail/.style={bit,draw=linegray,fill=black!3,text=smoke},
+  overviewcap/.style={font=\rmfamily\bfseries\footnotesize,text=ink,anchor=west,inner sep=0pt},
+  strip/.style={box,inner sep=1.2pt,minimum width=3.28cm,minimum height=.51cm},
+  mini/.style={font=\rmfamily\scriptsize,text=smoke,inner sep=0pt}]
+\node[overviewcap] at (0,6.13) {Prompt};
+\node[font=\rmfamily\footnotesize,text=ink,anchor=west,inner sep=0pt] at (1.24,6.13) {Write the sum of six and two as an equation.};
+\node[mini,anchor=east] at (17.46,6.13) {The prefix ends at 6. Each symbol stands for one token.};
+\node[overviewcap] at (0,5.37) {Qwen alone};
+\node[mini,anchor=west] at (0,4.98) {Four successive calls};
+\node[bit] (ref0) at (3.80,5.23) {6};
+\foreach \x/\i/\last/\tok in {6.60/1/0/{+},9.40/2/1/{2},12.20/3/2/{=},15.00/4/3/{8}}{
+\node[qtoken] (ref\i) at (\x,5.23) {\tok};
+\draw[flow,draw=teacher] (ref\last)--node[midway,above=.6mm,mini,text=teacher]{Qwen \i}(ref\i);}
+\draw[linegray] (0,4.68)--(17.46,4.68);
+\node[overviewcap] at (0,4.31) {Method};
+\node[overviewcap] at (3.46,4.31) {Draft computation};
+\node[overviewcap] at (7.80,4.31) {Five candidate nodes};
+\node[overviewcap] at (13.13,4.31) {One Qwen call returns};
+\foreach \y in {3.97,2.83,1.68} \draw[linegray!64] (0,\y)--(17.46,\y);
+\node[overviewcap] at (0,3.60) {(a) Standard};
+\node[mini,anchor=west] at (0,3.19) {Sequential drafting};
+\foreach \i in {1,...,5}{
+\node[bit,draw=draft,text=draft,fill=draft!6,minimum size=.405cm,font=\rmfamily\scriptsize] (d\i) at ({3.70+(\i-1)*.795},3.58) {$d_{\i}$};
+\ifnum\i>1
+\pgfmathtruncatemacro{\prev}{\i-1}
+\draw[-{Stealth[length=1.05mm]},draft,line width=.58pt] (d\prev)--(d\i);
+\fi}
+\node[mini] at (5.29,3.11) {Five draft steps};
+\node[overviewcap] at (0,2.44) {(b) Golem chain};
+\node[mini,anchor=west] at (0,2.03) {One continuation};
+\node[overviewcap] at (0,1.06) {(c) Golem tree};
+\node[mini,anchor=west] at (0,.65) {Two continuations};
+\foreach \y/\a in {2.43/{Follow one path},1.04/{Keep both continuations}}{
+\node[strip] at (5.30,\y) {One parallel draft pass};
+\node[mini] at (5.30,\y-.46) {\a};}
+\foreach \y in {3.42,2.27}{
+\node[bit] (r) at (8.05,\y) {6};
+\node[ok] (a) at (8.88,\y) {+};
+\node[miss] (b) at (9.71,\y) {3};
+\node[drafttail] (c) at (10.54,\y) {=};
+\node[drafttail] (d) at (11.37,\y) {9};
+\node[drafttail] (e) at (12.20,\y) {.};
+\draw[yes] (r)--(a);
+\draw[link] (a)--(b) (b)--(c) (c)--(d) (d)--(e);
+\node[ok] at (13.43,\y+.17) {+};
+\node[qtoken] at (14.06,\y+.17) {2};
+\node[mini,anchor=west] at (13.15,\y-.31) {Qwen chooses 2 after $+$.};}
+\node[bit] (r) at (8.05,.84) {6};
+\node[ok] (a) at (8.88,.84) {+};
+\node[miss] (b) at (10.05,1.22) {3};
+\node[drafttail] (c) at (11.22,1.22) {=};
+\node[ok] (d) at (10.05,.46) {2};
+\node[ok] (e) at (11.22,.46) {=};
+\draw[link] (a)--(b) (b)--(c);
+\draw[yes] (r)--(a) (a)--(d) (d)--(e);
+\foreach \x/\t in {13.43/{+},14.06/{2},14.69/{=}}\node[ok] at (\x,1.03) {\t};
+\node[qtoken] at (15.32,1.03) {8};
+\node[mini,anchor=west] at (13.15,.49) {Qwen supplies 8 after $=$.};
+\end{tikzpicture}
+\caption{One greedy verification round for the prompt shown above. Green marks accepted draft tokens, dashed borders mark disagreements and violet marks tokens supplied by Qwen. (a) The sequential drafter and (b) the parallel drafter propose the same chain. Both return $+$ and 2. (c) The tree uses two of its five nodes for the branch through 2 and the equals sign. Qwen follows that branch and supplies 8, returning four tokens in one call. Appendix~\ref{app:eval} details the sequential case. These token counts illustrate the algorithm.}
+\label{fig:walk}
+\end{figure*}
+
+\section{Literature Review}
+\emph{Parallel prediction and conditional dependence.}
+Multi-token prediction trains heads to forecast several future tokens from one
+shared prefix \cite{mtp}. Speculative decoding repurposes those forecasts for
+verification by the target model. EAGLE predicts draft features conditioned on
+sampled tokens, and EAGLE-3 fuses multi-layer target features \cite{eagle,eagle3}.
+P-EAGLE parallelizes drafting across positions \cite{peagle}, while DFlash uses
+block diffusion conditioned on target states \cite{dflash}. Because the preceding
+token shifts the preferred next token, DSpark \cite{dspark}, XPress \cite{xpress},
+Wavefront \cite{wave}, and DSpine \cite{dspine} inject causal transitions across
+draft positions. We reuse DSpine's transition mechanism to score multiple
+predecessors simultaneously; Compact learns a smaller additive correction that
+exposes the same interface.
+
+\emph{Draft trees and training efficiency.}
+SpecInfer packs multiple candidate paths into tree attention \cite{specinfer},
+EAGLE-2 adapts trees to confidence \cite{eagle2}, Sequoia accounts for target
+verification cost \cite{sequoia}, and OPT-Tree maximizes expected accepted length
+under a node budget \cite{opt}. Recent work explores parent-conditioned drafting
+and load-adaptive trees \cite{parent,treespark,tsload}. Training studies examine
+parallel adaptation (PARD) \cite{pard}, draft width (NarrowSpec) \cite{narrow},
+modular design (LEGOSpec) \cite{lego}, and acceptance-aware or regenerated
+targets \cite{accept,regen}. Unlike prior work that bundles deeper drafts, wider
+trees, and new weights, we isolate depth from branching at fixed weights and
+measure how workload and GPU load shift the winner.
+
+\section{Methodology}\label{sec:method}
+\subsection{Baseline, Profiling, and Bottleneck Diagnosis}
+Our baseline is greedy serial Qwen3-8B \cite{qwen} (temperature zero, thinking
+mode disabled, 16-bit brain floating point [BF16]) executing one token per
+target call inside our controlled decoder: 42.73 output tokens per second (OTPS)
+on L40, 42.87 OTPS on L40S, 43.76 OTPS on RTX A6000, and 75.62 OTPS on A100.
+Stage-level timing of a Qwen3-8B P-EAGLE pilot on L40S shows target verification
+dominates each cycle (30.30 of 35.10~ms, 86\%), compared with 4.29~ms (12\%) for
+drafting and 0.51~ms (1\%) for overhead. An NVIDIA L4 operator trace
+(Appendix~\ref{app:serving}) confirms matrix multiplies (\texttt{\_dot}) consume
+98.2\% of kernel time (199.5 of 203.2~ms), inter-kernel gaps stay under 3\%, and
+widening one call from 1 to 32 tokens raises GPU time by only 4.6\% (67.9 to
+71.0~ms). With fused attention-cache writes on L40, mean median call times are
+23.30, 24.25, and 25.00~ms for 1, 16, and 32 rows (Table~\ref{tab:profile} shows
+the same flat profile on RTX A6000). This diagnoses a memory-bandwidth bottleneck
+paid once per sequential call: extra candidate rows are nearly free.
+
+This diagnosis motivates five testable hypotheses: (1) checking a 15-position
+parallel chain removes most serial Qwen calls; (2) retaining competing branches
+inside a 31-candidate tree recovers early draft mistakes; (3) extending DSpine's
+horizon from 15 to 23 or 31 positions avoids extra calls when long drafts match;
+(4) fusing attention-cache writes trims per-call overhead (saving 2.66\% on the
+L40 pilot); and (5) a lightweight drafter trained from scratch with conditional
+readout (Compact) can cut both serial calls and early training time.
+
+\subsection{Golem: Depth Extension and Tree Verification}
+Let $x_{<a}$ ($a\ge1$) be the prefix in Qwen's key--value (KV) cache and $x_a$
+the confirmed next token (the \emph{anchor}). We distinguish three shape
+parameters: computed horizon $d\ge1$ (future positions scored), maximum search
+depth $k$ ($1\le k\le d$), and target verification rows $w\ge2$ (including the
+anchor). For frozen DSpine \cite{dspine,spineweights}, we extend its draft input
+from 15 to 23 or 31 masked future positions in one pass using existing weights and
+causal mask (Fig.~\ref{fig:block}, Appendix~\ref{app:eval}).
+
+At each offset $j\in\{1,\ldots,d\}$, let $\mathcal{S}_j$ hold the 16 tokens with
+the largest base logits, with $\mathcal{S}_0=\{x_a\}$. Evaluating DSpine's
+transition score $s_j(u,v)$ for all pairs $(u,v)\in\mathcal{S}_{j-1}\times
+\mathcal{S}_j$, we define conditional probabilities with temperature $\theta>0$
+($\theta=1$ default) and path score $\ell(p)\le0$ for $p=(v_1,\ldots,v_j)$
+($v_0=x_a$):
+\begin{align}\label{eq:score}
+ q_j(v\mid u)&=\frac{\exp(s_j(u,v)/\theta)}{\sum_{b\in\mathcal{S}_j}\exp(s_j(u,b)/\theta)},\\
+ \ell(p)&=\sum_{i=1}^{j}\log q_i(v_i\mid v_{i-1}).
+\end{align}
+Global best-first search (a Triton kernel \cite{triton}) repeatedly expands the
+pending path with largest $\ell(p)$ up to depth $k$ until $w-1$ candidate nodes
+are chosen. Because each $q_j\le1$, parents always outrank descendants, so this
+greedy rule maximizes expected visited draft nodes $J(\mathcal{T})$
+(summing $\exp\ell(p)$ over non-root paths $p\in\mathcal{T}$)
+on the fixed shortlist table \cite{opt}. A four-parent control caps expansions per
+level. Qwen checks all $w$ rows in one pass using tree-aware attention masks and
+rotary position $a+h_i$ for row $i$ at depth $h_i\in\{0,\ldots,k\}$
+(Fig.~\ref{fig:worked}, Appendix~\ref{app:eval}). Walking Qwen's greedy choices
+advances along matching children and emits Qwen's token as the next anchor on
+first disagreement, preserving greedy equivalence up to BF16 kernel rounding.
+
+\subsection{Compact: Lightweight Trained Drafter}
+To test whether Golem transfers to a small model trained from scratch, Compact
+(68.25M trainable parameters; Fig.~\ref{fig:compact}, Appendix~\ref{app:training})
+projects concatenated, normalized features from Qwen blocks 1, 17, and 33 over
+the last 32 prefix tokens ($12{,}288\to1{,}024$). Two 16-head mixer layers
+update seven learned future slots conditioned on the anchor embedding. Sharing
+Qwen's frozen vocabulary head $W\in\mathbb{R}^{151936\times4096}$ and input
+embedding $E$, trainable matrices $A\in\mathbb{R}^{128\times4096}$ and
+$B\in\mathbb{R}^{151936\times128}$ add a rank-128 predecessor correction:
+\begin{equation}\label{eq:compact}
+ s_j(u,\cdot)=Wh_j+B\rho\!\left(A\rho(E(u))\right),
+\end{equation}
+where $\rho$ denotes root-mean-square normalization and $h_j$ is the normalized
+slot state. We train on recorded Qwen replies to Open-PerfectBlend prompts
+\cite{opb} (18,618 train, 2,098 validation) with a weighted combination of
+Kullback--Leibler divergence, cross-entropy on Qwen's greedy token, and hidden
+cosine alignment (Appendix~\ref{app:training}). At inference, we optionally add
+\emph{suffix} and \emph{branch lookup} \cite{lookup}, copying up to four tokens
+following repeated n-grams (matching the current suffix or the first four draft
+paths) without exceeding $w=32$ target rows (Fig.~\ref{fig:lookup}).
+
+\subsection{Workloads, Timing, and Evaluation Metrics}
+Development panels (L40S/L40/A6000) cover 24 length-stratified GSM8K training
+questions \cite{gsm} (exact final boxed number, screened against training data;
+first eight used as L40 pilot) and 30 prompts across ten benchmarks \cite{gsm,math,aime,he,mbpp,lcb,mt,alpaca,arena,cnn}.
+Unseen confirmation (A100) uses 96 GSM8K official test questions, 48 HumanEval
+tasks (isolated Python execution, 48/48 canonical control), and 48 MT-Bench first
+turns (6 per category, unjudged). Main runs allow 2,048 new tokens with two
+reversed repeats per prompt; prompt/method orders reverse on repeat two. Timing
+uses synchronized host walls around prefill, drafting, verification, and cache
+updates (excluding tokenization and graph capture).
+
+For $N$ requests, $L$ delivered tokens, $V$ post-prefill verifier calls, elapsed
+time $T$ in GPU-seconds (GPU-s; 3,600~GPU-s $=1$~GPU-hour [GPU-h]), and $Q$
+correct answers, we report OTPS $R=L/T$, speedup $S=R/R_{\AR}$, returned tokens
+per call $\OT=(L-N)/V$, cost per 1,000 tokens (s/1k $=1000T/L$), and cost per
+correct answer (s/correct $=T/Q$). At identical outputs, speedup between baseline
+$b$ and method $m$ factors into call reduction times amortized call cost:
+\begin{equation}\label{eq:factor}
+ \frac{R_m}{R_b}=\frac{T_b}{T_m}
+ =\frac{V_b}{V_m}\frac{T_b/V_b}{T_m/V_m}.
+\end{equation}
+For the $2\times2$ factorial of chain ($C_j$) and global tree ($T_j$) elapsed
+times at depth $j\in\{15,31\}$, we attribute $\Delta=C_{15}-T_{31}$ via the
+two-factor Shapley split \cite{shapley}:
+\begin{align}\label{eq:share}
+ D&=\tfrac12[(C_{15}-C_{31})+(T_{15}-T_{31})],\\
+ B&=\tfrac12[(C_{15}-T_{15})+(C_{31}-T_{31})],
+\end{align}
+so $D+B=\Delta$. We compute 95\% intervals using 10,000 stratified paired
+bootstrap resamples over whole prompts. Concurrency (Section~\ref{sec:res_concur})
+also reports mean time to first token (TTFT, ms), mean time per output token
+(TPOT, ms), and 95th-percentile completion latency (P95, s).
+
+\section{Experimental Results}\label{sec:results}
+\subsection{Development Throughput and Workload Split (L40S)}\label{sec:res_dev}
+Table~\ref{tab:system} compares native DSpine in SGLang \cite{sglang,plugin} and
+our controlled verifier on one L40S. On the 24 GSM8K development questions,
+Golem's depth-31 global tree reaches \speed{11.285} over controlled AR, cutting
+GPU time by 23.74\% [21.29, 26.49] relative to the 15-position chain
+(\speed{1.311} incremental speedup). Against native DSpine in SGLang (same
+46/48 correct; 15,164 vs.\ 15,448 tokens), cost falls by 23.27\% [18.42, 27.96]
+from 0.905 to 0.694~s/correct. Cross-runtime token identity explains why we keep
+paired baselines: native DSpine matches its own AR engine on 22/48 math attempts
+(14/48 against Golem), whereas our controlled verifier matches all 48/48 math and
+60/60 mixed AR outputs.
+
+\begin{table*}[!t]
+\caption{Throughput and GPU cost on one L40S with a 2,048-token limit. The 24-question and 30-prompt panels use separate inputs.}
+\label{tab:system}
+\tablefmt\renewcommand{\arraystretch}{0.96}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr rrr@{}}
+\toprule
+&\mc{7}{Scored GSM8K, 48 attempts}&\mc{3}{Ten benchmarks, 60 attempts}\\
+\cmidrule(lr){2-8}\cmidrule(l){9-11}
+Method & OTPS & Speedup & GPU-s & s/1k & s/correct & Correct & Exact & OTPS & Speedup & Exact\\
+\midrule
+\gr{11}{SGLang with the native DSpine plugin}
+Qwen3-8B & \base{46.63} & \speed{1.000} & 325.636 & 21.443 & 7.079 & 46/48 & 48/48 & \base{46.34} & \speed{1.000} & 60/60\\
+DSpine & \best{364.41} & \best{\speed{7.814}} & \best{41.613} & \best{2.744} & \best{0.905} & 46/48 & 22/48 & \best{210.93} & \best{\speed{4.552}} & 30/60\\
+\midrule
+\gr{11}{Common verifier with fixed Qwen and DSpine weights}
+Qwen3-8B & \base{42.87} & \speed{1.000} & 360.323 & 23.325 & 7.833 & 46/48 & 48/48 & \base{42.65} & \speed{1.000} & 60/60\\
+DSpine, chain 15 & 368.96 & \speed{8.606} & 41.869 & 2.710 & 0.910 & 46/48 & 48/48 & 200.22 & \speed{4.695} & 60/60\\
+Golem, chain 31 & 449.89 & \speed{10.494} & 34.337 & 2.223 & 0.746 & 46/48 & 48/48 & 203.66 & \speed{4.775} & 60/60\\
+Golem, tree 23 (four) & 482.10 & \speed{11.245} & 32.043 & 2.074 & 0.697 & 46/48 & 48/48 & \best{240.72} & \best{\speed{5.644}} & 60/60\\
+Golem, tree 31 (global) & \best{483.81} & \best{\speed{11.285}} & \best{31.930} & \best{2.067} & \best{0.694} & 46/48 & 48/48 & 240.41 & \speed{5.637} & 60/60\\
+\bottomrule
+\end{tabular*}
+\tn{Exact counts complete token sequences identical to the underlined Qwen reference within each runtime. The two cost columns divide elapsed GPU-seconds by thousands of generated tokens and by correct responses, respectively. Four limits the search to four parents per level. Global searches all retained edges. Both trees use 31 candidate nodes. Bold identifies the best observed throughput or cost within each group.}
+\end{table*}
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[panel] at (0,2.02) {GSM8K \normalfont\rmfamily\footnotesize\quad 24 questions};
+\node[anno,anchor=east,text=ink] at (8.31,2.02) {9.94 GPU-s saved};
+\fill[draft] (0,1.27) rectangle (5.568,1.78);
+\fill[branch] (5.568,1.27) rectangle (8.30,1.78);
+\node[font=\rmfamily\bfseries\footnotesize,text=white] at (2.784,1.525) {Depth\enspace 67.1\%};
+\node[font=\rmfamily\bfseries\footnotesize,text=white] at (6.934,1.525) {Branches\enspace 32.9\%};
+\node[panel] at (0,.82) {Ten benchmarks \normalfont\rmfamily\footnotesize\quad 30 prompts};
+\node[anno,anchor=east,text=ink] at (8.31,.82) {19.55 GPU-s saved};
+\fill[draft] (0,.07) rectangle (1.206,.58);
+\fill[branch] (1.206,.07) rectangle (8.3,.58);
+\node[font=\rmfamily\bfseries\footnotesize,text=white] at (.603,.325) {14.5\%};
+\node[font=\rmfamily\bfseries\footnotesize,text=white] at (4.75,.325) {Branches\enspace 85.5\%};
+\end{tikzpicture}
+\caption{Where Golem saves time with frozen DSpine on one L40S. Each bar divides the GPU-seconds (GPU-s) saved over the 15-position chain between extending the draft (blue) and adding branches (orange), averaged over both orderings of the two changes. Paired 95\% bootstrap intervals are 58.4--76.4\% for the depth share on GSM8K and 76.5--92.8\% for the branching share on the mixed panel.}
+\label{fig:opening}
+\end{figure}
+
+Applying (\ref{eq:share}) to Table~\ref{tab:call} (Appendix~\ref{app:eval})
+reveals opposite drivers on the two panels (Fig.~\ref{fig:opening}): depth
+accounts for 67.1\% [58.4, 76.4] of the saving on GSM8K (leading on 21/24
+questions), while branching accounts for 85.5\% [76.5, 92.8] on the ten-benchmark
+panel (leading on 22/30 prompts; pooled \speed{5.637}, geometric mean
+\speed{4.986}). These shares persist under shared-score and 32-row padded
+controls (65.3\% and 81.0\%; Table~\ref{tab:sweep}). Raw acceptance rates would
+mislead selection: on GSM8K, chain 31 accepts 44.32\% vs.\ 71.11\% for chain 15
+yet raises $\OT$ from 11.63 to 14.69 and avoids 276 calls. On the first pass of
+the global tree, 24.81\% of accepted math tokens lie beyond position 15 (vs.\
+11.57\% mixed), whereas non-first children rescue 33.31\% of mixed rounds (vs.\
+26.35\% math). Four-parent search nearly matches global search (within 0.06\%,
+Table~\ref{tab:sweep}), showing that keeping branches matters far more than
+searching all parents.
+
+\subsection{Unseen Test Confirmation (A100)}\label{sec:res_heldout}
+Because the development panels informed design choices, Table~\ref{tab:heldout192}
+and Fig.~\ref{fig:heldout_shapley} report the exact five-arm Shapley factorial
+on 192 unseen official prompts using one NVIDIA A100-SXM4-40GB (zero dev overlap;
+separate from L40S speeds). Every speculative attempt (1,536/1,536) matches A100
+AR token for token with zero repeat drift and identical task accuracy (HumanEval
+canonical control 48/48; raw syntax errors reflect markdown fences around Python).
+
+\begin{table*}[!t]
+\caption{Unseen test confirmation on one NVIDIA A100-SXM4-40GB (2,048-token cap, greedy BF16, two reversed repeats). All 1,920 attempts stopped naturally and matched A100 AR token for token with zero repeat drift.}
+\label{tab:heldout192}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrrrrrr@{}}
+\toprule
+Task (attempts, tokens) & Arm & Exact & Quality & OTPS & Speedup & Calls & \OT & p50 (s) & p95 (s) & s/1k\\
+\midrule
+GSM8K test (192, 56,860) & AR ($k=0,w=1$) & 192/192 & 164/192 (85.4\%) & \base{75.62} & \speed{1.00} & 56,668 & 1.00 & 3.620 & 6.603 & 13.224\\
+GSM8K test (192, 56,860) & $C_{15}$ ($k=15,w=16$) & 192/192 & 164/192 (85.4\%) & 470.08 & \speed{6.22} & 5,848 & 9.69 & 0.575 & 1.159 & 2.127\\
+GSM8K test (192, 56,860) & $C_{31}$ ($k=31,w=32$) & 192/192 & 164/192 (85.4\%) & 519.69 & \speed{6.87} & 4,996 & 11.34 & 0.490 & 1.090 & 1.924\\
+GSM8K test (192, 56,860) & $T_{15}$ ($k=15,w=32$) & 192/192 & 164/192 (85.4\%) & 522.75 & \speed{6.91} & 4,910 & 11.54 & 0.518 & 0.991 & 1.913\\
+GSM8K test (192, 56,860) & $T_{31}$ ($k=31,w=32$) & 192/192 & 164/192 (85.4\%) & \best{584.80} & \best{\speed{7.73}} & \best{4,302} & \best{13.17} & \best{0.452} & \best{0.957} & \best{1.710}\\
+\midrule
+HumanEval (96, 6,538) & AR ($k=0,w=1$) & 96/96 & 48/96 (78/96*) & \base{72.90} & \speed{1.00} & 6,442 & 1.00 & 0.820 & 1.733 & 13.718\\
+HumanEval (96, 6,538) & $C_{15}$ ($k=15,w=16$) & 96/96 & 48/96 (78/96*) & 324.36 & \speed{4.45} & 778 & 8.28 & 0.190 & 0.340 & 3.083\\
+HumanEval (96, 6,538) & $C_{31}$ ($k=31,w=32$) & 96/96 & 48/96 (78/96*) & 327.21 & \speed{4.49} & 734 & 8.78 & 0.195 & 0.335 & 3.056\\
+HumanEval (96, 6,538) & $T_{15}$ ($k=15,w=32$) & 96/96 & 48/96 (78/96*) & 338.65 & \speed{4.65} & 694 & 9.28 & \best{0.178} & \best{0.316} & 2.953\\
+HumanEval (96, 6,538) & $T_{31}$ ($k=31,w=32$) & 96/96 & 48/96 (78/96*) & \best{342.63} & \best{\speed{4.70}} & \best{680} & \best{9.47} & 0.187 & 0.337 & \best{2.919}\\
+\midrule
+MT-Bench (96, 41,990) & AR ($k=0,w=1$) & 96/96 & unjudged & \base{75.73} & \speed{1.00} & 41,894 & 1.00 & 4.385 & 14.841 & 13.204\\
+MT-Bench (96, 41,990) & $C_{15}$ ($k=15,w=16$) & 96/96 & unjudged & 212.37 & \speed{2.80} & 10,186 & 4.11 & 1.421 & 6.813 & 4.709\\
+MT-Bench (96, 41,990) & $C_{31}$ ($k=31,w=32$) & 96/96 & unjudged & 204.57 & \speed{2.70} & 10,078 & 4.16 & 1.461 & 7.216 & 4.888\\
+MT-Bench (96, 41,990) & $T_{15}$ ($k=15,w=32$) & 96/96 & unjudged & \best{246.96} & \best{\speed{3.26}} & 8,216 & 5.10 & 1.249 & \best{5.701} & \best{4.049}\\
+MT-Bench (96, 41,990) & $T_{31}$ ($k=31,w=32$) & 96/96 & unjudged & 245.57 & \speed{3.24} & \best{8,208} & \best{5.10} & \best{1.228} & 5.748 & 4.072\\
+\bottomrule
+\end{tabular*}
+\tn{All arms run inside the same controlled verifier with frozen Qwen3-8B and DSpine weights. Quality reports exact-box accuracy on GSM8K (164 correct, 22 wrong, 6 invalid box) and pass@1 on HumanEval (*after stripping markdown code fences; raw outputs contain 44 fence-induced syntax errors, 2 fails, and 2 runtime errors). Canonical HumanEval solutions pass 48/48 in the isolated grader control. MT-Bench first turns are unjudged for quality. Bold marks the best speculative arm per task; s/1k is GPU-s per 1,000 tokens; p50/p95 are median and 95th-percentile request times.}
+\end{table*}
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+% Scale: x in [-20, 116] shifted so x=0 sits at 1.95 cm and 1% = 0.052 cm
+\def\zx{1.95}
+\def\sc{0.052}
+\draw[linegray!70,thin] ({\zx-20*\sc},0.20)--({\zx-20*\sc},2.70);
+\draw[linegray!70,thin] ({\zx+50*\sc},0.20)--({\zx+50*\sc},2.70);
+\draw[linegray!70,thin] ({\zx+100*\sc},0.20)--({\zx+100*\sc},2.70);
+\draw[smoke,line width=.55pt] (\zx,0.20)--(\zx,2.70);
+% GSM8K: D = 48.7%, B = 51.3%
+\node[panel,fill=white,inner xsep=1pt,inner ysep=0.6pt] at (0,2.82) {GSM8K test \normalfont\rmfamily\scriptsize (96 prompts, $\Delta=23.73$ GPU-s)};
+\fill[draft] (\zx,2.24) rectangle ({\zx+48.65*\sc},2.61);
+\fill[branch] ({\zx+48.65*\sc},2.24) rectangle ({\zx+100*\sc},2.61);
+\node[font=\rmfamily\bfseries\scriptsize,text=white] at ({\zx+24.3*\sc},2.425) {48.7\%};
+\node[font=\rmfamily\bfseries\scriptsize,text=white] at ({\zx+74.3*\sc},2.425) {51.3\%};
+% HumanEval: D = 18.6%, B = 81.4%
+\node[panel,fill=white,inner xsep=1pt,inner ysep=0.6pt] at (0,1.96) {HumanEval \normalfont\rmfamily\scriptsize (48 prompts, $\Delta=1.07$ GPU-s)};
+\fill[draft] (\zx,1.38) rectangle ({\zx+18.59*\sc},1.75);
+\fill[branch] ({\zx+18.59*\sc},1.38) rectangle ({\zx+100*\sc},1.75);
+\node[font=\rmfamily\bfseries\scriptsize,text=white] at ({\zx+9.3*\sc},1.565) {18.6\%};
+\node[font=\rmfamily\bfseries\scriptsize,text=white] at ({\zx+59.3*\sc},1.565) {Branches 81.4\%};
+% MT-Bench: D = -15.9%, B = 115.9%
+\node[panel,fill=white,inner xsep=1pt,inner ysep=0.6pt] at (0,1.10) {MT-Bench \normalfont\rmfamily\scriptsize (48 prompts, $\Delta=26.74$ GPU-s)};
+\fill[draft] ({\zx-15.89*\sc},0.52) rectangle (\zx,0.89);
+\fill[branch] (\zx,0.52) rectangle ({\zx+115.89*\sc},0.89);
+\node[font=\rmfamily\bfseries\scriptsize,text=white] at ({\zx+57.9*\sc},0.705) {Branches 115.9\%};
+\node[anno,text=draft,anchor=east] at ({\zx-16.8*\sc},0.705) {$-$15.9\%};
+% Axis ticks
+\foreach \v/\lbl in {-20/$-20$,0/0,50/50,100/100}
+  \node[anno,anchor=north,text=ink] at ({\zx+\v*\sc},0.17) {\lbl\%};
+% Legend
+\fill[draft] (2.05,-0.34) rectangle (2.35,-0.14);
+\node[anno,anchor=west,text=ink] at (2.42,-0.24) {Depth ($D/\Delta$)};
+\fill[branch] (4.75,-0.34) rectangle (5.05,-0.14);
+\node[anno,anchor=west,text=ink] at (5.12,-0.24) {Branching ($B/\Delta$)};
+\end{tikzpicture}
+\caption{Two-factor Shapley split (\ref{eq:share}) of GPU time saved from $C_{15}$ to $T_{31}$ across 192 unseen prompts on one A100. Bars sum to 100\% per task; negative shares denote slowdowns from extending depth beyond 15. Paired 95\% bootstrap intervals for depth share are 42.5--54.6\% (GSM8K), $-$27.2--51.9\% (HumanEval), and $-$19.3 to $-$12.6\% (MT-Bench). Branching drives code and chat gains, while depth and branching split math evenly.}
+\label{fig:heldout_shapley}
+\end{figure}
+
+The larger unseen panel sharpens three findings. First, on GSM8K test, $T_{31}$
+beats $C_{15}$ on all 96 questions (19.62\% [18.58, 20.69] saved), but depth
+and branching contribute almost equally (48.7\% vs.\ 51.3\%; depth leads on
+54/96), tempering the 67.1\% dev split. Second, on shorter HumanEval completions
+(mean 68.1 tokens), branching saves 4.22\% [2.25, 6.18] while depth past 15 has
+95\% intervals crossing zero. Third, on MT-Bench first turns, branching saves
+14.01\% [12.99, 14.99] (45/48 wins; positive in all eight categories), whereas
+extending depth past 15 \emph{slows} pooled chat speed by 3.81\% [$-$4.32,
+$-$3.22]—slowing all six prose categories (3.0\%--5.3\%) while helping math
+(+6.8\%) and tying coding (+0.2\%). A preliminary 32+32 A100 run showed the same
+math-vs.-code saturation (\speed{8.12} GSM8K, \speed{4.06} HumanEval, 640/640
+exact match).
+
+\subsection{Training and Accelerating Compact}\label{sec:res_compact}
+In H100 equal-exposure training (36,864 reply presentations; Table~\ref{tab:train}
+and Fig.~\ref{fig:eff}, Appendix~\ref{app:training}), Compact's seven-token
+chain crosses \speed{2} by its first timed checkpoint (\speed{2.327} at
+1.566~GPU-h) and reaches \speed{2.642} at 2.304~GPU-h—cutting step time 57.31\%
+below local DSpark and 52.00\% below local DFlash-7 because it samples roughly one
+sixth as many labels (16.21M vs.\ 106.25M). Both larger local controls stalled
+near $\OT\approx1.05$ after 72 updates of batch 512 (vs.\ 4,608 updates for
+Compact); probing 484 starts confirmed collapsed outputs rather than verifier
+errors, whereas released DSpark/DFlash checkpoints accelerate Qwen cleanly
+(Table~\ref{tab:bench}). On L40S Experiment A, matching the first 64 updates
+byte-for-byte across local DSpine and Compact (Table~\ref{tab:matched}), Compact
+uses 49.14\% less total time (40.73\% excluding step~1), halves peak memory
+(36.71 to 19.36~GiB), and raises consecutive matched validation tokens from 22 to
+50.
+
+\begin{table}[!t]
+\caption{Golem with a fixed Compact checkpoint on the RTX A6000}
+\label{tab:transfer}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Policy & OTPS & Speedup & \OT & Calls & s/correct\\
+\midrule
+Qwen AR & \base{43.76} & \speed{1.000} & 1.00 & 15,114 & 7.875\\
+Chain 7 & 115.61 & \speed{2.642} & 3.03 & 4,996 & 2.981\\
+Tree 7 & 142.18 & \speed{3.249} & 3.98 & 3,800 & 2.424\\
++ Suffix & 146.77 & \speed{3.354} & 4.26 & 3,544 & 2.348\\
++ Branch & \best{153.38} & \best{\speed{3.505}} & \best{4.32} & \best{3,496} & \best{2.247}\\
+\bottomrule
+\end{tabular*}
+\tn{Both lookup policies extend the same tree. Each method scores 44/48 on GSM8K and exactly reproduces the local AR responses. All Compact rows use the H100-trained checkpoint at update 4,608.}
+\end{table}
+
+\begin{table*}[!t]
+\caption{Concurrent serving with the missing 15-position chain control on one A100-SXM4-40GB (24 unseen GSM8K test questions, two reversed repeats, 13,336 output tokens per arm). All 576 request evaluations match A100 AR token for token and solve 44/48 attempts.}
+\label{tab:concur_a100}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrrrrrr@{}}
+\toprule
+Arrival mode & Method & OTPS & Speedup & Calls & ms/call & TTFT (ms) & TPOT (ms) & P95 (s) & s/correct & Exact\\
+\midrule
+Single ($C=1$) & Qwen AR & \base{74.66} & \speed{1.00} & 13,288 & 13.44 & 55.2 & 13.24 & 5.503 & 4.060 & 48/48\\
+Single ($C=1$) & Chain 15 & 485.91 & \speed{6.51} & 1,318 & 20.82 & 55.1 & 1.85 & 0.806 & 0.624 & 48/48\\
+Single ($C=1$) & Chain 31 & 533.47 & \speed{7.15} & 1,134 & 22.04 & \best{55.0} & 1.67 & 0.724 & 0.568 & 48/48\\
+Single ($C=1$) & Tree 31 & \best{596.23} & \best{\speed{7.99}} & \best{984} & 22.73 & 55.1 & \best{1.47} & \best{0.675} & \best{0.508} & 48/48\\
+\midrule
+Grouped ($6\times4$) & Qwen AR & \base{201.40} & \speed{1.00} & 4,434 & 14.93 & \best{136.5} & 15.03 & 6.137 & 1.505 & 48/48\\
+Grouped ($6\times4$) & Chain 15 & 806.67 & \speed{4.01} & 470 & \best{35.17} & 140.8 & 3.66 & 1.501 & 0.376 & 48/48\\
+Grouped ($6\times4$) & Chain 31 & 807.59 & \speed{4.01} & 412 & 40.08 & 140.0 & 3.67 & 1.496 & 0.375 & 48/48\\
+Grouped ($6\times4$) & Tree 31 & \best{887.40} & \best{\speed{4.41}} & \best{358} & 41.98 & 140.2 & \best{3.33} & \best{1.373} & \best{0.342} & 48/48\\
+\midrule
+Refill ($1\times24$) & Qwen AR & \base{247.42} & \speed{1.00} & 3,450 & 15.62 & 10,363.9 & 15.45 & 26.927 & 1.225 & 48/48\\
+Refill ($1\times24$) & Chain 15 & 883.88 & \speed{3.57} & 356 & \best{42.38} & 3,055.9 & 4.08 & 7.356 & 0.343 & 48/48\\
+Refill ($1\times24$) & Chain 31 & 864.56 & \speed{3.49} & 312 & 49.44 & 3,108.2 & 4.15 & 7.460 & 0.351 & 48/48\\
+Refill ($1\times24$) & Tree 31 & \best{953.98} & \best{\speed{3.86}} & \best{264} & 52.95 & \best{2,851.9} & \best{3.77} & \best{6.852} & \best{0.318} & 48/48\\
+\bottomrule
+\end{tabular*}
+\tn{All runs use the shared four-slot paired verifier (21.66 GiB peak GPU memory, 15 product checks, 112 group checks). Calls count batched verification passes. TTFT is mean time to first token (including queue wait in $1\times24$, which averages 2.80--3.05 s for DSpine arms and 10.31 s for AR), TPOT is mean time per output token, and P95 is 95th-percentile completion latency. Bold marks the best speculative arm per mode.}
+\end{table*}
+
+Table~\ref{tab:transfer} shows Golem transferring directly to the fixed Compact
+checkpoint (update 4,608) on RTX A6000 without extending its seven-token horizon.
+Tree verification saves 18.69\% [16.72, 20.50] over the chain; adding branch
+lookup saves a further 7.30\% [4.56, 10.39] (combined 24.62\% [22.86, 26.31],
+24/24 wins), though one repetitive question accounts for 72\% of branch lookup's
+edge over suffix lookup. Separately, marginalizing over predecessor uncertainty
+inside a 64-token shortlist pool on L40S saves 3.03\% [2.10, 3.84] over recursive
+shortlist selection (Table~\ref{tab:pool}, Appendix~\ref{app:serving}).
+
+\subsection{Concurrent Serving and Hardware Trade-Offs}\label{sec:res_concur}
+On a small four-question RTX A6000 test (Fig.~\ref{fig:concur},
+Table~\ref{tab:latency}), trees lead at $C=1$, yet chains lead at $C=4$ for both
+DSpine (663.33 vs.\ 648.71~OTPS) and Compact (272.83 vs.\ 241.77~OTPS). By
+(\ref{eq:factor}), DSpine's tree avoids 21.7\% of batched calls at $C=4$ while
+amortized call cost jumps 30.7\% (57.7 to 75.4~ms), missing break-even.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[panel] at (0,4.76) {(a) DSpine \normalfont\rmfamily\scriptsize (tokens/s)};
+\node[panel] at (4.41,4.76) {(b) Compact \normalfont\rmfamily\scriptsize (tokens/s)};
+\foreach \o/\rescale/\hi/\one/\two/\three/\four/\low/\high in
+{0/.006/800/345.05/442.58/663.33/648.71/400/800,
+4.41/.014/320/115.46/143.28/272.83/241.77/160/320}{
+\begin{scope}[shift={(\o,0)}]
+\pgfmathsetmacro\factor{3.02/\hi}
+\foreach \y in {0,\low,\high}{
+ \draw[linegray!75] (.61,{1.02+\factor*\y})--(3.94,{1.02+\factor*\y});
+ \node[anno,anchor=east] at (.57,{1.02+\factor*\y}) {\y};}
+\foreach \x/\n/\m in {1.42/\one/\two,3.13/\three/\four}{
+\fill[draft!88] (\x-.67,1.02) rectangle (\x-.035,{1.02+\factor*\n});
+\fill[branch!88] (\x+.035,1.02) rectangle (\x+.67,{1.02+\factor*\m});
+\pgfmathtruncatemacro{\chainrate}{round(\n)}
+\pgfmathtruncatemacro{\treerate}{round(\m)}
+\node[anno,text=ink,anchor=south] at (\x-.36,{1.02+\factor*\n}) {\chainrate};
+\node[anno,text=ink,anchor=south] at (\x+.36,{1.02+\factor*\m}) {\treerate};}
+\node[anno,text=ink] at (1.42,.77) {$C=1$};
+\node[anno,text=ink] at (3.13,.77) {$C=4$};
+\end{scope}}
+\fill[draft!88] (1.02,.05) rectangle (1.34,.31);
+\node[anno,anchor=west,text=ink] at (1.4,.18) {Chain (15 or 7)};
+\fill[branch!88] (4.47,.05) rectangle (4.79,.31);
+\node[anno,anchor=west,text=ink] at (4.85,.18) {Tree (31 nodes)};
+\end{tikzpicture}
+\caption{Aggregate output tokens per second at concurrency $C$ on an RTX A6000. DSpine uses a 15-position chain and a depth-31 tree. Compact uses depth seven for both. Each panel starts at zero and has its own scale. At four active requests the chain delivers more tokens per second for both models.}
+\label{fig:concur}
+\end{figure}
+
+Because the 15-position chain was missing from the earlier L40S four-slot sweep
+(Table~\ref{tab:group}), Table~\ref{tab:concur_a100} evaluates all four arms
+on the first 24 unseen GSM8K test questions on A100 (576/576 exact match, 44/48
+correct). On this higher-bandwidth GPU, tree 31 cuts batched calls by 23.8\%
+($6\times4$) and 25.8\% ($1\times24$) while ms/call grows only 19.3\% and
+24.9\%—so tree 31 \emph{wins at every load} ($-$18.50\% GPU time vs.\ chain 15
+at $C=1$, $-$9.10\% in $6\times4$, and +7.9\% OTPS in $1\times24$, also lowering
+queue-dominated TTFT and P95). By contrast, chain 31 ties chain 15 in $6\times4$
+(0.11\% [$-$2.49, 1.91]) and trails under continuous refill, showing that depth
+alone fails to repay wider batches once slots stay full.
+
+\section{Discussion}\label{sec:discussion}
+\emph{What worked and what did not.}
+Separating proposal shape from target weights revealed clear wins and clear
+non-wins: (i) extending DSpine depth and adding lightweight best-first trees pay
+off on structured math without retraining; (ii) branch lookup accelerates
+Compact at fixed horizon, though gains concentrate on repetitive prompts;
+(iii) extending depth past 15 \emph{failed} on open-ended MT-Bench prose, where
+low late-token acceptance wastes row compute; (iv) Chain~31 stalled under
+continuous refill; and (v) our 72-update local DSpark/DFlash-7 runs collapsed
+around $\OT\approx1.05$ due to far fewer optimizer steps.
+
+\emph{Trade-offs and limitations.}
+Speculative decoding trades draft memory (e.g., 2.5~GB for DSpine) and extra
+verification rows per call for fewer serial Qwen passes; (\ref{eq:factor}) shows
+when wider batches backfire (RTX A6000 at $C=4$). Our main limits are threefold.
+First, MT-Bench outputs are unjudged for quality (exact token match guarantees
+parity with greedy AR), and greedy decoding excludes sampling, which requires a
+distribution-preserving rule \cite{leviathan,chen}. Second, our measurements cover
+one target size (Qwen3-8B) and custom BF16 kernels; post-verification match
+statistics cannot directly drive a runtime shape selector without cheap
+pre-verification predictors. Third, completing the remaining missing entries
+(\missing{}) in Tables~\ref{tab:train} and \ref{tab:matched} requires the
+private 18,618-reply regenerated corpus and roughly 15--20 GPU-hours, so we leave
+them marked missing rather than mixing corpora or budgets.
+
+\emph{Future work.}
+Key next steps include training load- and confidence-aware dynamic depth and
+branch predictors from pre-verification logits, running multi-seed
+matched-budget training across all four drafters, validating stochastic
+speculative sampling, and testing larger targets inside production serving
+engines such as SGLang and vLLM.
+
+\section{Conclusion}
+We diagnosed a memory-bandwidth bottleneck in serial Qwen3-8B decoding and built
+\emph{Golem} and \emph{Compact} to verify deeper paths and competing branches
+in one target pass. Golem preserves exact greedy token agreement on both L40S
+development panels and 192 unseen A100 official prompts, lowers GPU cost per
+correct math answer relative to native DSpine in SGLang, and accelerates Compact
+at fixed depth. Workload and hardware govern the winning shape: branching drives
+code and chat gains, while GPU headroom determines whether trees beat chains
+under concurrency.
+
+\clearpage
+\begin{thebibliography}{99}
+\raggedright
+\setlength{\itemsep}{0pt}
+\interlinepenalty=10000
+\bibitem{leviathan}
+Y. Leviathan, M. Kalman, and Y. Matias, ``Fast inference from transformers via speculative decoding,'' in \pub{https://proceedings.mlr.press/v202/leviathan23a.html}{Proc. ICML}, vol. 202, 2023, pp. 19274--19286.
+
+\bibitem{chen}
+C. Chen, S. Borgeaud, G. Irving, J.-B. Lespiau, L. Sifre, and J. Jumper, ``Accelerating large language model decoding with speculative sampling,'' \ax{2302.01318}, 2023.
+
+\bibitem{mtp}
+F. Gloeckle, B. Youbi Idrissi, B. Rozi\`ere, D. Lopez-Paz, and G. Synnaeve, ``Better \& faster large language models via multi-token prediction,'' in \pub{https://proceedings.mlr.press/v235/gloeckle24a.html}{Proc. ICML}, vol. 235, 2024, pp. 15706--15734.
+
+\bibitem{peagle}
+M. Hui \emph{et al.}, ``P-EAGLE: Parallel-drafting EAGLE with scalable training,'' \ax{2602.01469}, 2026.
+
+\bibitem{dflash}
+J. Chen, Y. Liang, and Z. Liu, ``DFlash: Block diffusion for flash speculative decoding,'' \ax{2602.06036}, 2026.
+
+\bibitem{specinfer}
+X. Miao \emph{et al.}, ``SpecInfer: Accelerating generative large language model serving with tree-based speculative inference and verification,'' in \pub{https://arxiv.org/abs/2305.09781}{Proc. ASPLOS}, 2024.
+
+\bibitem{eagle2}
+Y. Li, F. Wei, C. Zhang, and H. Zhang, ``EAGLE-2: Faster inference of language models with dynamic draft trees,'' \ax{2406.16858}, 2024.
+
+\bibitem{dspine}
+H. Zhang \emph{et al.}, ``Draft in parallel, condition through depth: Adjacent causal injection for speculative decoding,'' \ax{2609.36173}, 2026.
+
+\bibitem{eagle}
+Y. Li, F. Wei, C. Zhang, and H. Zhang, ``EAGLE: Speculative sampling requires rethinking feature uncertainty,'' in \pub{https://proceedings.mlr.press/v235/li24bt.html}{Proc. ICML}, vol. 235, 2024, pp. 28935--28948.
+
+\bibitem{eagle3}
+Y. Li, F. Wei, C. Zhang, and H. Zhang, ``EAGLE-3: Scaling up inference acceleration of large language models via training-time test,'' in \pub{https://proceedings.neurips.cc/paper_files/paper/2025/hash/c7b5a35ea98b62512a869c19ea7b03cb-Abstract-Conference.html}{Advances in Neural Information Processing Systems}, vol. 38, 2025.
+
+\bibitem{dspark}
+X. Cheng \emph{et al.}, ``DSpark: Confidence-scheduled speculative decoding with semi-autoregressive generation,'' \ax{2607.05147}, 2026.
+
+\bibitem{xpress}
+Z. Wang \emph{et al.}, ``XPress: Parallel refinement for diffusion drafters in speculative decoding,'' \ax{2608.02438}, 2026.
+
+\bibitem{wave}
+H. H. Nguyen and X. Huang, ``Wavefront: Low-rank drafting with parallel causal refinement for speculative decoding,'' \ax{2611.31638}, 2026.
+
+\bibitem{sequoia}
+Z. Chen \emph{et al.}, ``Sequoia: Scalable, robust, and hardware-aware speculative decoding,'' \ax{2402.12374}, 2024.
+
+\bibitem{opt}
+J. Wang \emph{et al.}, ``OPT-Tree: Speculative decoding with adaptive draft tree structure,'' \pub{https://aclanthology.org/2025.tacl-1.8/}{Trans. Assoc. Comput. Linguist.}, vol. 13, pp. 188--199, 2025, doi: \href{https://doi.org/10.1162/tacl_a_00735}{10.1162/tacl\_a\_00735}.
+
+\bibitem{parent}
+Z. Li, T. Li, C. Xie, X. Song, and H. Lu, ``From chains to trees: Parent-conditioned drafting for semi-autoregressive speculative decoding,'' \ax{2608.02123}, 2026.
+
+\bibitem{treespark}
+J. Zhao \emph{et al.}, ``TreeSpark: Learning to draft the trees you verify for speculative decoding,'' \ax{2610.20175}, 2026.
+
+\bibitem{tsload}
+H. Zhou, H. Wang, and X. Wang, ``TreeSpark: Calibrated, load-adaptive draft trees for semi-autoregressive speculative decoding,'' \ax{2609.22098}, 2026.
+
+\bibitem{pard}
+Z. An, H. Bai, Z. Liu, D. Li, and E. Barsoum, ``PARD: Accelerating LLM inference with low-cost parallel draft model adaptation,'' \ax{2504.18583}, 2025.
+
+\bibitem{narrow}
+A. Valliappan, A. More, D. Mudigere, and J. Mitra, ``NarrowSpec: Draft hidden width need not match the target in speculative decoding,'' \ax{2611.23835}, 2026.
+
+\bibitem{lego}
+H. Wang, J. Xu, and G. Dai, ``LEGOSpec: A composable and efficient framework for speculative draft design and training,'' \ax{2611.33004}, 2026.
+
+\bibitem{accept}
+T. Xia, M. Ganesan, Y. Feng, H. Wang, M. Egger, and S. Q. Zhang, ``Acceptance-aware draft model training for speculative decoding,'' \ax{2609.24150}, 2026.
+
+\bibitem{regen}
+J. Lee, H. Seong, E. Choi, and S. Eo, ``Target regeneration shrinks the gains of draft-training objectives in speculative decoding,'' \ax{2610.29013}, 2026.
+
+\bibitem{spineweights}
+Tencent, ``Qwen3-8B-DSpine-b16,'' model checkpoint, rev. \href{https://huggingface.co/tencent/Qwen3-8B-DSpine-b16/tree/3b1e69d0354f9281fd6d9e3ca0cbf39c8185db63}{\texttt{3b1e69d}}, 2026.
+
+\bibitem{plugin}
+Tencent, ``DSpine,'' model code, rev. \href{https://github.com/Tencent/DSpine/tree/75cade7ab0307fc2daac8eda95337705226b217e}{\texttt{75cade7}}, and SGLang plugin, rev. \href{https://github.com/Tencent/DSpine/tree/07f326a047f1d6c2f2a10451d80799499dad1406}{\texttt{07f326a}}, 2026.
+
+\bibitem{triton}
+P. Tillet, H. T. Kung, and D. Cox, ``Triton: An intermediate language and compiler for tiled neural network computations,'' in \pub{https://doi.org/10.1145/3315508.3329973}{Proc. MAPL}, 2019, pp. 10--19.
+
+\bibitem{lookup}
+A. Saxena, ``Prompt lookup decoding,'' software, 2023. [Online]. Available: \url{https://github.com/apoorvumang/prompt-lookup-decoding}
+
+\bibitem{qwen}
+A. Yang \emph{et al.}, ``Qwen3 technical report,'' \ax{2505.09388}, 2025.
+
+\bibitem{gsm}
+K. Cobbe \emph{et al.}, ``Training verifiers to solve math word problems,'' \ax{2110.14168}, 2021.
+
+\bibitem{math}
+D. Hendrycks \emph{et al.}, ``Measuring mathematical problem solving with the MATH dataset,'' \ax{2103.03874}, 2021. Split: \href{https://github.com/openai/prm800k\#math-splits}{OpenAI MATH-500}.
+
+\bibitem{aime}
+Mathematical Association of America, ``American Invitational Mathematics Examination I and II,'' 2025. \href{https://huggingface.co/datasets/MathArena/aime_2025/tree/c94da77eb22bbd6439e62a323bec18493a421302}{MathArena transcription, rev. \texttt{c94da77}}.
+
+\bibitem{he}
+M. Chen \emph{et al.}, ``Evaluating large language models trained on code,'' \ax{2107.03374}, 2021.
+
+\bibitem{mbpp}
+J. Austin \emph{et al.}, ``Program synthesis with large language models,'' \ax{2108.07732}, 2021.
+
+\bibitem{lcb}
+N. Jain \emph{et al.}, ``LiveCodeBench: Holistic and contamination free evaluation of large language models for code,'' \ax{2403.07974}, 2024.
+
+\bibitem{mt}
+L. Zheng \emph{et al.}, ``Judging LLM-as-a-judge with MT-Bench and Chatbot Arena,'' \ax{2306.05685}, 2023.
+
+\bibitem{alpaca}
+R. Taori \emph{et al.}, ``Stanford Alpaca: An instruction-following LLaMA model,'' 2023. [Online]. Available: \url{https://github.com/tatsu-lab/stanford_alpaca}
+
+\bibitem{arena}
+T. Li \emph{et al.}, ``From crowdsourced data to high-quality benchmarks: Arena-Hard and BenchBuilder pipeline,'' \ax{2406.11939}, 2024. \href{https://github.com/lmarena/arena-hard-auto}{Arena-Hard v2 data}.
+
+\bibitem{cnn}
+K. M. Hermann \emph{et al.}, ``Teaching machines to read and comprehend,'' \ax{1506.03340}, 2015. \href{https://huggingface.co/datasets/abisee/cnn_dailymail}{CNN/DailyMail dataset}.
+
+\bibitem{sglang}
+L. Zheng \emph{et al.}, ``SGLang: Efficient execution of structured language model programs,'' \ax{2312.07104}, 2023.
+
+\bibitem{shapley}
+L. S. Shapley, ``A value for n-person games,'' in \pub{https://doi.org/10.1515/9781400881970-018}{Contributions to the Theory of Games}, vol. II, H. W. Kuhn and A. W. Tucker, Eds. Princeton, NJ, USA: Princeton University Press, 1953, pp. 307--318.
+
+\bibitem{opb}
+M. Labonne, ``Open-PerfectBlend,'' dataset, rev. \href{https://huggingface.co/datasets/mlabonne/open-perfectblend/tree/af60f3c18201652a83a93f46fcfee1b646ba3df7}{\texttt{af60f3c}}.
+
+\bibitem{deepspec}
+DeepSeek-AI, ``DeepSpec,'' training implementation and \href{https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/config/dspark/dspark_qwen3_8b.py}{Qwen3-8B DSpark configuration}, rev. \texttt{005e03b}, 2026.
+
+\bibitem{serve}
+A. Agrawal \emph{et al.}, ``On evaluating performance of LLM inference systems,'' \ax{2507.09019}, 2025.
+
+\bibitem{qwenmodel}
+Qwen Team, ``Qwen3-8B,'' model checkpoint, rev. \href{https://huggingface.co/Qwen/Qwen3-8B/tree/b968826d9c46dd6066d109eabc6255188de91218}{\texttt{b968826}}, 2025.
+
+\bibitem{project}
+A. Adetayo, A. Nguyen, P. Maldonado, and Q. Nguyen, ``Inference optimization,'' project repository, \href{https://github.com/einnuian/inference-optimization/tree/a672d23bfcec79a7d6f2cd0bf6cddbcb1112a97d/training/reuse}{evaluation revision \texttt{a672d23}} and \href{https://github.com/einnuian/inference-optimization/tree/0598c90e35acacad17c8a3d5f1ed88abfaf1b036/training/reuse}{matched training revision \texttt{0598c90}}, 2026.
+
+\bibitem{vllm}
+W. Kwon \emph{et al.}, ``Efficient memory management for large language model serving with PagedAttention,'' \ax{2309.06180}, 2023.
+
+\bibitem{hspec}
+W. Jiang \emph{et al.}, ``H-Spec: Parallel speculative decoding without a drafter-side KV cache,'' \ax{2609.24197}, 2026.
+
+\bibitem{gsmdata}
+OpenAI, ``Grade school math,'' GSM8K training questions and reference solutions, rev. \href{https://github.com/openai/grade-school-math/blob/3101c7d5072418e28b9008a6636bde82a006892c/grade_school_math/data/train.jsonl}{\texttt{3101c7d}}, 2021.
+
+\bibitem{adamw}
+I. Loshchilov and F. Hutter, ``Decoupled weight decay regularization,'' in \pub{https://arxiv.org/abs/1711.05101}{Proc. ICLR}, 2019.
+\end{thebibliography}
+
+\appendices
+\section{Reproducing the Evaluation and Extended DSpine Results}\label{app:eval}
+\subsection{Standard Round, Architecture Diagrams, and Provenance}
+Greedy verification compares each draft token with the target model's choice for
+the same prefix \cite{leviathan,chen}. In Fig.~\ref{fig:standard}, Qwen accepts
+$+$ after 6 and chooses 2 after $6+$. Even the proposed equals sign depends on 3,
+so the decoder must score it again after $6+2$. Generation ends at a stop token or
+the length limit. Figs.~\ref{fig:block} and \ref{fig:worked} detail the
+32-row DSpine block and packed tree attention masks.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+ std/.style={token,rectangle,minimum size=5mm,rounded corners=.8mm},
+ sg/.style={std,draw=pathgreen,fill=pathgreen!10,text=pathgreen},
+ sq/.style={std,draw=teacher,fill=teacher!9,text=teacher},
+ dimtok/.style={std,draw=linegray,fill=black!3,text=smoke}]
+\node[panel] at (0,5.92) {Prompt};
+\node[anchor=west,inner sep=0pt,text=ink] at (1.25,5.92) {Write the sum of six and two as an equation.};
+\node[panel] at (0,5.40) {1. Draft five tokens in sequence};
+\node[anno,anchor=west] at (0,4.89) {Prefix};
+\node[std,draw=ink,fill=ink!5,text=ink] (d0) at (2.03,4.87) {6};
+\foreach \i/\p/\t in {1/0/+,2/1/3,3/2/=,4/3/9,5/4/.}{
+ \node[std] (d\i) at ({2.03+1.16*\i},4.87) {\t};
+ \draw[flow] (d\p)--(d\i);}
+\foreach \i in {0,...,5}\draw[flow,draw=teacher] (d\i.south)--({2.03+1.16*\i},4.13);
+\node[qbox,minimum width=6.48cm,minimum height=.62cm,inner sep=0pt] at (4.93,3.80) {Qwen scores all six rows in one pass};
+\node[panel] at (0,3.79) {2. Check};
+\node[panel] at (0,3.00) {3. Stop at the first disagreement};
+\node[anno,anchor=west] at (0,2.38) {Proposed};
+\node[anno,anchor=west] at (0,1.63) {Emitted};
+\foreach \x/\t in {4.35/=,5.51/9,6.67/.}
+ \node[dimtok] at (\x,2.38) {\t};
+\node[anno,anchor=west,align=left] at (4.02,1.63) {The gray tokens depend on 3.\\The decoder discards them.};
+\node[sg] at (2.03,2.38) {+};
+\node[sg] at (2.03,1.63) {+};
+\node[std,dashed,draw=branch,text=branch,fill=branch!5] at (3.19,2.38) {3};
+\node[sq] at (3.19,1.63) {2};
+\draw[branch,line width=.7pt] (3.77,2.71)--(3.77,1.29);
+\node[panel] at (0,.51) {4. Restart};
+\node[std,draw=ink,fill=ink!5,text=ink] at (2.03,.51) {6};
+\node[sg] at (2.88,.51) {+};
+\node[sq] at (3.73,.51) {2};
+\node[anno,anchor=west,text=teacher] at (4.32,.51) {New anchor at 2};
+\end{tikzpicture}
+\caption{One round of standard speculative decoding. The equation $6+3=9$ is valid for a different pair of operands. Qwen accepts the plus sign (green) and supplies 2 (violet). One call thus adds two tokens, leaving $6+2$ for the next round.}
+\label{fig:standard}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+ stage/.style={font=\rmfamily\bfseries\footnotesize,anchor=west,inner sep=0pt,text=ink},
+ sm/.style={font=\rmfamily\scriptsize,inner sep=.3pt,text=smoke}]
+\node[stage] at (0,6.67) {1. Score 31 future positions in one DSpine pass};
+\node[sm,anchor=west] at (0,6.21) {Anchor};
+\node[sm,text=draft] at (2.82,6.21) {15 original positions};
+\node[sm,text=branch] at (6.50,6.21) {16 added positions};
+\node[qbox,minimum width=.47cm,minimum height=.45cm,inner sep=0pt] at (.44,5.76) {$x_a$};
+\foreach \i in {1,...,31}{
+\pgfmathsetmacro{\xx}{.93+.235*\i}
+\ifnum\i<16
+\filldraw[fill=draft!20,draw=draft,line width=.38pt] (\xx-.095,5.54) rectangle (\xx+.095,5.98);
+\else
+\filldraw[fill=branch!14,draw=branch,line width=.38pt] (\xx-.095,5.54) rectangle (\xx+.095,5.98);
+\fi}
+\node[sm,anchor=west] at (.03,5.18) {Keep the 16 highest base scores at each position.};
+\draw[linegray](0,4.90)--(8.38,4.90);
+\node[stage] at (0,4.56) {2. Multiply conditional probabilities along each path};
+\foreach \xx/\vv in {.98/{Path},3.02/{First token},4.58/{Second},6.02/{Third},7.68/{Mass}}
+ \node[sm,text=ink] at (\xx,4.08) {\vv};
+\foreach \y/\v/\a/\b/\pr/\cc in {3.56/3/0.55/0.92/0.496/draft,2.88/2/0.45/0.96/0.423/pathgreen}{
+ \foreach \xx/\vv in {.37/{+},.99/{\v},1.61/{=}}
+  \node[token,minimum size=.48cm,inner sep=0pt,draw=\cc,fill=\cc!7,text=\cc] at (\xx,\y) {\vv};
+ \foreach \xx/\vv in {3.02/0.98,4.58/\a,6.02/\b,7.68/\pr}
+  \node[font=\rmfamily\footnotesize,inner sep=0pt,text=\cc] at (\xx,\y) {\vv};
+ \foreach \xx/\vv in {3.80/{\times},5.30/{\times},6.83/{\simeq}}
+  \node[sm,text=ink] at (\xx,\y) {$\vv$};}
+\draw[linegray] (0,2.30)--(8.38,2.30);
+\node[stage] at (0,1.99) {3. Choose 31 nodes for one Qwen pass};
+\node[box,minimum width=3.93cm,minimum height=.85cm] (s) at (2.00,1.27) {\textbf{Chain}\\Best child at each step};
+\node[obox,minimum width=3.93cm,minimum height=.85cm] (m) at (6.35,1.27) {\textbf{Tree}\\Highest path masses};
+\node[qbox,minimum width=8.28cm,minimum height=.57cm] (ver) at (4.18,.13) {One anchor $+$ 31 candidate rows $=$ 32 target rows};
+\draw[flow] (s.south)--(s.south |- ver.north);
+\draw[flow] (m.south)--(m.south |- ver.north);
+\end{tikzpicture}
+\caption{Golem with frozen DSpine. The model scores 31 future positions with the same weights it uses for 15. The middle panel illustrates how the score for the equals sign depends on its predecessor in Fig.~\ref{fig:walk}. The last panel gives the row counts at depth 31 when both policies use the same score table.}
+\label{fig:block}
+\end{figure}
+
+\begin{figure*}[!p]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+  ex/.style={font=\rmfamily\footnotesize,text=ink,inner sep=0pt,anchor=west},
+  subex/.style={font=\rmfamily\scriptsize,text=smoke,inner sep=0pt,anchor=west},
+  core/.style={token,minimum size=5.6mm,draw=ink!72,text=ink,fill=ink!5},
+  alt/.style={token,minimum size=5.6mm,draw=draft,text=draft,fill=draft!7},
+  matched/.style={kept,minimum size=5.6mm},
+  eqout/.style={token,minimum size=5.6mm,draw=teacher,text=teacher,fill=teacher!10},
+  hl/.style={font=\rmfamily\bfseries\scriptsize,text=ink,inner sep=0pt}]
+\node[panel] at (0,7.28) {1. Select five candidate nodes};
+\node[panel] at (7.13,7.28) {2. Mask attention};
+\node[panel] at (10.90,7.28) {3. Follow Qwen's predictions};
+\draw[linegray] (0,7)--(17.56,7);
+\draw[linegray] (0,3.54)--(17.56,3.54);
+\foreach \x in {6.91,10.67} \draw[linegray] (\x,.13)--(\x,6.91);
+% The mask uses physical row order, including the anchor.
+\foreach \oy/\which in {6.26/0,2.80/1}{
+\begin{scope}[shift={(7.98,\oy)},x=.415cm,y=-.415cm]
+\foreach \i in {0,...,5}{
+ \foreach \j in {0,...,5} \fill[black!5] (\i-.45,\j-.45) rectangle (\i+.45,\j+.45);}
+\ifnum\which=0
+ \foreach \i/\v in {0/{6},1/{+},2/{3},3/{=},4/{9},5/{.}}{
+ \node[hl] at (\i,-.92) {\v}; \node[hl] at (-1,\i) {\v};
+ \foreach \j in {0,...,\i}{
+  \ifnum\i<2 \fill[pathgreen] (\j-.45,\i-.45) rectangle (\j+.45,\i+.45);
+  \else \fill[draft!86] (\j-.45,\i-.45) rectangle (\j+.45,\i+.45);\fi}}
+\else
+ \foreach \i/\v in {0/{6},1/{+},2/{3},3/{$=_{3}$},4/{2},5/{$=_{2}$}}{
+ \node[hl] at (\i,-.92) {\v}; \node[hl] at (-1.06,\i) {\v};}
+ \foreach \i/\j in {2/0,2/1,2/2,3/0,3/1,3/2,3/3}
+ \fill[draft!86] (\j-.45,\i-.45) rectangle (\j+.45,\i+.45);
+ \foreach \i/\j in {0/0,1/0,1/1,4/0,4/1,4/4,5/0,5/1,5/4,5/5}
+ \fill[pathgreen] (\j-.45,\i-.45) rectangle (\j+.45,\i+.45);
+ \draw[ink,very thick] (-.49,4.505) rectangle (5.49,5.495);
+\fi
+\end{scope}}
+\node[panel,text=draft] at (0,6.61) {(a) Chain};
+\node[subex] at (1.85,6.61) {Choose the best token at each step.};
+\node[core] (cr) at (.37,5.36) {6};
+\node[matched] (cp) at (1.55,5.36) {+};
+\foreach \x/\id/\v in {2.73/c3/3,3.91/ce/=,5.09/c9/9,6.27/cs/.}
+ \node[alt] (\id) at (\x,5.36) {\v};
+\draw[yes] (cr)--(cp);
+\draw[link] (cp)--(c3) (c3)--(ce) (ce)--(c9) (c9)--(cs);
+\foreach \id/\m in {cp/.980,c3/.539,ce/.496,c9/.347,cs/.312}
+ \node[anno,above=1pt of \id] {\m};
+\node[subex] at (0,4.40) {The chain follows the path through 3.};
+\node[subex] at (0,4.00) {The equals sign has the history $6+3$.};
+\node[ex] at (10.95,6.56) {Qwen accepts $+$ and predicts 2.};
+\node[ex] at (10.95,6.03) {The only proposed child is 3.};
+\node[matched] (co1) at (11.29,5.29) {+};
+\node[eqout] (co2) at (12.13,5.29) {2};
+\node[ex,text=teacher] at (12.70,5.29) {2 becomes the next anchor.};
+\node[subex] at (10.95,4.40) {Keep the cache entries for 6 and $+$.};
+\node[subex] at (10.95,4.00) {Start the next round from $6+2$.};
+\node[panel,text=pathgreen] at (0,3.14) {(b) Tree};
+\node[subex] at (1.85,3.14) {Keep the five most likely prefixes.};
+\node[core] (tr0) at (.37,1.75) {6};
+\node[matched] (tp) at (1.55,1.75) {+};
+\node[alt] (t3) at (3.25,2.30) {3};
+\node[alt] (te3) at (5.24,2.30) {$=_{3}$};
+\node[matched] (t2) at (3.25,1.10) {2};
+\node[matched] (te2) at (5.24,1.10) {$=_{2}$};
+\draw[link] (tp)--(t3) (t3)--(te3);
+\draw[yes] (tr0)--(tp) (tp)--(t2) (t2)--(te2);
+\foreach \id/\m in {tp/.980,t3/.539,te3/.496,t2/.441,te2/.423}
+ \node[anno,above=0pt of \id] {\m};
+\node[subex] at (0,.26) {Each equals sign has its own history.};
+\node[ex] at (10.95,3.10) {Qwen follows $+$, then 2, then $=_{2}$.};
+\node[ex] at (10.95,2.57) {The row for $=_{2}$ predicts 8.};
+\node[matched] at (11.29,1.83) {+};
+\node[matched] at (12.13,1.83) {2};
+\node[matched] at (12.97,1.83) {=};
+\node[eqout] at (13.81,1.83) {8};
+\node[ex,text=teacher] at (14.36,1.83) {Next anchor};
+\node[subex] at (10.95,.94) {Keep the entries for 6, $+$, 2 and $=_{2}$.};
+\node[subex] at (10.95,.45) {Start the next round from $6+2=8$.};
+\end{tikzpicture}
+\caption{For the sum of six and two, both proposals use six verifier rows, including the confirmed 6. The numbers above the nodes are path probabilities $\exp\ell(p)$ from (\ref{eq:score}). The tree replaces the last two chain nodes (0.347 and 0.312) with two more likely prefixes through 2 (0.441 and 0.423). Each filled cell lets a row attend to the indicated column. All rows can also see the cached prefix. The subscripts identify the operand before each equals sign. The outlined row predicts 8 after the equals sign on the branch through 2. Green cells identify the rows that enter the cache. Violet identifies the new anchor.}
+\label{fig:worked}
+\end{figure*}
+
+\subsection{Model and runtime configuration}
+We use Qwen3-8B revision \texttt{b968826} \cite{qwenmodel} with its chat template,
+generation stop IDs and tokenizer. The DSpine checkpoint is \texttt{3b1e69d}
+\cite{spineweights}. The core comparison uses evaluation revision \texttt{a672d23}
+\cite{project}. The controlled process uses PyTorch 2.9.1 with CUDA 12.6 and Transformers
+5.10.2. The native DSpine process uses SGLang 0.5.20, plugin 0.1.0 at revision
+\texttt{07f326a}, FlashInfer 0.6.18, PyTorch 2.13.0 with CUDA 12.9 and Transformers 5.12.1.
+Both processes run on the same L40S in job 14454822. The native engine uses the FlashInfer
+attention backend, a context limit of 8,192, page size one, seed 42 and disabled radix
+caching. The harness submits one request at a time. The controlled runs allocate 2,304
+positions for math and 3,328 for the mixed panel.
+
+The short screen uses job 14404328. We run SGLang, vLLM \cite{vllm}, DeepSpec in
+Transformers and the common verifier. Native means the checkpoint runs through its own
+serving implementation. A common-verifier row runs the same target code as its paired serial
+baseline. A changed DSpark mask or horizon is an explicit variant. The earlier
+Llama-3.1-8B-Instruct study used EAGLE-3, DFlash and an H-Spec reproduction of P-EAGLE
+\cite{hspec}. Its different target and client timing protocol exclude those measurements
+from the Qwen ratios.
+
+\subsection{Prompt selection and measurement}
+The GSM8K study starts from the training file at revision \texttt{3101c7d} \cite{gsmdata}.
+We sort questions by character count, break ties by source index and split into quartiles.
+Within each quartile we rank the zero-based row index $i$ by SHA-256 of
+\texttt{hpml-math-v1/}$i$. We test normalized text and 12-word spans against earlier
+development prompts, local prompts and completions and a supplemental corpus. We replace
+overlaps from the same quartile. We interleave the four strata in the resulting order.
+
+The 24 rows after the initial eight are 1805, 1788, 2389, 4907, 1311, 742, 5846, 362, 2960,
+3441, 1371, 216, 2527, 5869, 4628, 3388, 2927, 6769, 6402, 1822, 260, 4187, 4909 and 4299.
+We append two newlines and the exact instruction \emph{Show your reasoning. Put your final answer inside \texttt{\textbackslash boxed\{\}}.}
+A correct answer must end generation normally and give the reference value in the last box.
+The mixed inputs come from \texttt{released\_dev32.json} (SHA-256 prefix
+\texttt{4afe1c6d3858}). We use 30 cases and two warm-ups. We seed the bootstrap with
+20261212 for GSM8K and 20261213 for the mixed panel.
+
+\subsection{Implementation controls}
+Table~\ref{tab:sweep} separates the cost of computing a longer draft, searching it, and
+verifying more rows. Our optimized chains use DSpine's fused successor selection
+(\texttt{graph-15} and \texttt{graph-31} in \texttt{training/reuse}), whereas the
+shared-score chain follows the best child using the trees' 32-bit floating-point (FP32)
+transition table (\texttt{graph-grid}). Padding masks surplus rows in a 32-row target call.
+
+
+\subsection{Extended Released-Drafter Tables and Controls}
+Tables~\ref{tab:bench}, \ref{tab:call}, \ref{tab:effects}, and
+\ref{tab:sweep} and Fig.~\ref{fig:scatter} supply the full per-benchmark
+speedups, call/time breakdowns, paired bootstrap intervals, per-prompt scatter,
+and padded/shared-score controls summarized in Section~\ref{sec:res_dev}.
+
+\begin{table*}[!t]
+\caption{Speedup by benchmark with released drafters on Qwen3-8B. Each runtime uses its own AR reference.}
+\label{tab:bench}
+\tablefmt\renewcommand{\arraystretch}{0.95}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}l*{11}{r}@{}}
+\toprule
+ & \mc{3}{\textsc{Math}} & \mc{3}{\textsc{Code}} & \mc{3}{\textsc{Chat}} & \mc{1}{\textsc{News}} & \mc{1}{\textit{Pooled}}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}\cmidrule(lr){11-11}\cmidrule(l){12-12}
+Drafter and policy & GSM8K & MATH & AIME & HEval & MBPP & LCB & MT & Alpaca & Arena & CNN & All\\
+\midrule
+\gr{12}{\textbf{A. One L40S, 2,048 new tokens, greedy decoding, one active request}}
+\gr{12}{SGLang $\cdot$ native DSpine}
+Qwen3-8B & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.000}}\\
+DSpine, native & \best{\speed{6.54}} & \best{\speed{8.15}} & \best{\speed{7.07}} & \best{\speed{4.60}} & \best{\speed{2.31}} & \best{\speed{5.28}} & \best{\speed{2.31}} & \best{\speed{3.06}} & \best{\speed{3.61}} & \best{\speed{2.16}} & \best{\speed{4.552}}\\
+\midrule
+\gr{12}{Common verifier $\cdot$ frozen DSpine weights}
+Qwen3-8B & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.000}}\\
+DSpine, chain 15 & \speed{7.21} & \speed{8.73} & \speed{6.98} & \speed{5.30} & \speed{2.60} & \speed{5.00} & \speed{2.56} & \speed{3.20} & \speed{3.80} & \speed{2.28} & \speed{4.695}\\
+Golem (chain 31) & \speed{7.61} & \speed{10.14} & \speed{7.52} & \best{\speed{5.44}} & \speed{2.55} & \speed{5.09} & \speed{2.49} & \speed{3.14} & \speed{3.73} & \speed{2.21} & \speed{4.775}\\
+Golem (tree 23, four) & \speed{8.54} & \speed{11.05} & \best{\speed{8.85}} & \speed{5.43} & \best{\speed{2.65}} & \best{\speed{5.89}} & \speed{3.04} & \best{\speed{3.61}} & \best{\speed{4.64}} & \best{\speed{2.64}} & \best{\speed{5.644}}\\
+Golem (tree 31, global) & \best{\speed{8.71}} & \best{\speed{11.14}} & \speed{8.83} & \speed{5.41} & \speed{2.65} & \speed{5.88} & \best{\speed{3.04}} & \speed{3.58} & \speed{4.62} & \speed{2.61} & \speed{5.637}\\
+\midrule
+\gr{12}{\textbf{B. One L40, 128 new tokens, greedy decoding, one active request}}
+\gr{12}{SGLang $\cdot$ released DSpine}
+Qwen3-8B & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.000}}\\
+DSpine & \best{\speed{5.17}} & \best{\speed{7.13}} & \best{\speed{4.90}} & \best{\speed{4.56}} & \best{\speed{2.27}} & \best{\speed{4.95}} & \best{\speed{2.58}} & \best{\speed{3.14}} & \best{\speed{3.95}} & \best{\speed{2.01}} & \best{\speed{3.600}}\\
+\midrule
+\gr{12}{vLLM $\cdot$ released weights}
+Qwen3-8B & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.000}}\\
+DSpark 7 & \speed{4.44} & \speed{5.29} & \speed{4.08} & \speed{4.07} & \speed{2.45} & \speed{4.02} & \best{\speed{2.59}} & \best{\speed{3.22}} & \speed{3.45} & \best{\speed{2.11}} & \speed{3.361}\\
+DSpark 11, open & \best{\speed{4.94}} & \speed{6.19} & \best{\speed{4.46}} & \speed{4.11} & \speed{2.31} & \speed{4.29} & \speed{2.47} & \speed{3.15} & \best{\speed{3.48}} & \speed{2.04} & \best{\speed{3.418}}\\
+DFlash 15 & \speed{3.44} & \best{\speed{6.66}} & \speed{4.25} & \best{\speed{5.16}} & \best{\speed{2.72}} & \best{\speed{4.80}} & \speed{2.02} & \speed{2.50} & \speed{3.14} & \speed{1.82} & \speed{3.048}\\
+\midrule
+\gr{12}{Transformers $\cdot$ DeepSpec implementation}
+Qwen3-8B & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.000}}\\
+DSpark & \best{\speed{4.28}} & \best{\speed{4.81}} & \best{\speed{3.63}} & \best{\speed{3.52}} & \best{\speed{2.46}} & \best{\speed{3.58}} & \best{\speed{2.31}} & \best{\speed{2.98}} & \best{\speed{3.26}} & \best{\speed{1.90}} & \best{\speed{3.066}}\\
+\midrule
+\gr{12}{Common verifier $\cdot$ released checkpoints and Golem}
+Qwen3-8B & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.000}}\\
+DFlash 15 & \speed{3.74} & \speed{6.54} & \speed{4.14} & \speed{4.96} & \speed{2.63} & \speed{4.75} & \speed{1.95} & \speed{2.49} & \speed{3.26} & \speed{1.70} & \speed{3.003}\\
+XPress 512 & \speed{6.64} & \speed{8.30} & \speed{4.92} & \speed{5.15} & \speed{2.99} & \speed{5.15} & \speed{2.67} & \speed{3.61} & \speed{4.51} & \speed{2.06} & \speed{3.938}\\
+DSpark, chain 7 & \speed{4.64} & \speed{5.21} & \speed{4.05} & \speed{3.84} & \speed{2.40} & \speed{4.02} & \speed{2.55} & \speed{3.31} & \speed{3.58} & \speed{2.00} & \speed{3.338}\\
+DSpark + Golem (tree 11) & \speed{5.90} & \speed{6.91} & \speed{5.20} & \speed{4.68} & \speed{2.72} & \speed{4.89} & \speed{3.16} & \speed{3.71} & \speed{4.06} & \speed{2.60} & \speed{4.103}\\
+DSpine, chain 15 & \speed{6.82} & \speed{8.34} & \speed{5.39} & \speed{5.17} & \speed{2.62} & \speed{5.43} & \speed{2.77} & \speed{3.32} & \speed{4.13} & \speed{2.06} & \speed{3.917}\\
+DSpine + Golem (tree 15) & \best{\speed{7.92}} & \best{\speed{8.87}} & \best{\speed{6.13}} & \best{\speed{5.30}} & \best{\speed{3.26}} & \best{\speed{6.40}} & \best{\speed{3.66}} & \best{\speed{4.24}} & \best{\speed{4.88}} & \best{\speed{2.72}} & \best{\speed{4.807}}\\
+\bottomrule
+\end{tabular*}
+\tn{Each column uses three previously exposed prompts and two passes. The \emph{All} column pools output tokens and time across the ten sources before forming a ratio. Underlining marks AR and bold marks the largest unrounded value per runtime and device. We fix each policy across columns. MATH and AIME denote MATH-500 and AIME 2025. HEval and LCB denote HumanEval and LiveCodeBench. MT, Arena and CNN denote MT-Bench first turns, Arena-Hard v2 and CNN/DailyMail. All trees retain 31 nodes. Their numbers give maximum depth. The two trees in panel B use $\theta=2$ for ranking. Open changes the DSpark attention mask. XPress uses a 512-token shortlist.}
+\end{table*}
+
+\begin{table*}[!t]
+\caption{Depth and branching with frozen DSpine and the same L40S verifier. Lower total time and higher progress per call indicate faster generation.}
+\label{tab:call}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrr*{5}{r}*{5}{r}@{}}
+\toprule
+&\mc{2}{Shape}&\mc{5}{GSM8K, 15,448 output tokens}&\mc{5}{Ten benchmarks, 23,414 output tokens}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-8}\cmidrule(l){9-13}
+Policy & $k$ & $w$ & Calls & ms/call & \OT & Total s & Speedup & Calls & ms/call & \OT & Total s & Speedup\\
+\midrule
+Qwen AR & 0 & 1 &15,400& 23.40&1.00&360.323&\base{\speed{1.000}}&23,354&23.51&1.00&549.006&\base{\speed{1.000}}\\
+Chain &15&16&1,324&31.62&11.63&41.869&\speed{8.606}&3,708&31.54&6.30&116.940&\speed{4.695}\\
+Chain &31&32&1,048&32.76&14.69&34.337&\speed{10.494}&3,532&32.55&6.61&114.965&\speed{4.775}\\
+Global tree &15&32&1,156&32.64&13.32&37.734&\speed{9.549}&3,092&32.70&7.55&101.095&\speed{5.431}\\
+Global tree &31&32&\best{964}&33.12&\best{15.98}&\best{31.930}&\best{\speed{11.285}}&\best{2,960}&32.90&\best{7.89}&\best{97.390}&\best{\speed{5.637}}\\
+\bottomrule
+\end{tabular*}
+\tn{$k$ is maximum depth. $w$ counts target rows including the anchor. Calls exclude prefill. \OT{} counts returned tokens per call after the first token. Total time includes prefill. Each depth uses $d=k$. The 31-position chain controls for the cost of verifying 32 rows. Table~\ref{tab:sweep} adds the shared-score and padded controls.}
+\end{table*}
+
+\begin{table}[!htb]
+\caption{Paired time savings in percent on one L40S}
+\label{tab:effects}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrr@{}}
+\toprule
+Change & GSM8K (24) & Mixed (30)\\\midrule
+$C_{15}\to C_{31}$ & 17.99 [14.42, 22.07] & 1.69 [0.35, 3.51]\\
+$C_{15}\to T_{15}$ & 9.88 [7.95, 11.52] & 13.55 [12.49, 14.46]\\
+$C_{31}\to T_{31}$ & 7.01 [3.98, 9.44] & 15.29 [14.04, 16.20]\\
+$T_{15}\to T_{31}$ & 15.38 [12.15, 19.04] & 3.66 [2.21, 5.48]\\
+\midrule
+$C_{15}\to T_{31}$ & \best{23.74} [21.29, 26.49] & \best{16.72} [15.96, 17.63]\\
+\bottomrule
+\end{tabular*}
+\tn{$C_j$ denotes an optimized chain, $T_j$ a global tree. Brackets give paired 95\% intervals. Bold marks the joint change. The first policy in each row supplies the denominator.}
+\end{table}
+
+\begin{figure*}[!t]
+\centering
+% Each pair is (depth, branching) as a percentage of the prompt's chain-15 time.
+% The two passes for each prompt are summed before marginal contributions.
+\begin{tikzpicture}
+\foreach \offset/\letter/\titlepanel/\c in {0/a/{GSM8K, 24 questions}/draft,8.67/b/{Ten benchmarks, 30 prompts}/branch}{
+\begin{scope}[shift={(\offset,0)}]
+\node[panel] at (.02,4.68) {(\letter) \titlepanel};
+\begin{scope}[shift={(.99,.78)},x=.166cm,y=.128cm]
+\fill[branch!4] (-10,-4)--(-10,24)--(24,24)--(-4,-4)--cycle;
+\fill[draft!4] (-4,-4)--(24,24)--(32,24)--(32,-4)--cycle;
+\foreach \x in {-10,0,10,20,30}{
+\draw[linegray!50,thin] (\x,-4)--(\x,24);
+\node[anno,anchor=north,text=ink] at (\x,-4.25) {\ifnum\x<0 $-$10\else\x\fi};}
+\foreach \y in {0,5,10,15,20}{
+\draw[linegray!50,thin] (-10,\y)--(32,\y);
+\node[anno,anchor=east,text=ink] at (-10.3,\y) {\y};}
+\draw[smoke,line width=.45pt] (0,-4)--(0,24) (-10,0)--(32,0);
+\draw[smoke,densely dashed,line width=.6pt] (-4,-4)--(24,24);
+\draw[linegray] (-10,-4) rectangle (32,24);
+\node[anno,rotate=90,text=ink] at (-14.7,10) {Branching (\% of chain 15 time)};
+\node[anno,text=ink] at (11,-8.3) {Depth (\% of chain 15 time)};
+\node[anno,text=branch,anchor=west,fill=branch!4] at (-9.7,22.35) {Branching leads};
+\node[anno,text=draft,anchor=east,fill=draft!4] at (31.9,17.3) {Depth leads};
+\ifdim\offset pt=0pt
+\foreach \x/\y in {17.976/8.216,14.201/-1.582,3.298/13.044,25.173/2.952,16.355/16.331,3.165/7.662,14.034/5.087,13.996/11.371,15.580/9.865,17.367/1.159,16.206/8.273,19.334/7.879,27.364/8.168,24.028/1.353,29.616/2.946,16.331/6.699,5.312/8.652,24.084/11.316,10.819/7.196,26.391/3.160,22.833/6.613,26.079/10.300,27.077/-1.512,11.255/11.210}
+{\draw[draw=draft,fill=draft!65,fill opacity=.72,line width=.55pt] (\x,\y) circle[radius=2.35pt];}
+\else
+\foreach \x/\y in {-2.083/17.601,2.792/10.727,-2.291/19.268,-2.813/16.143,6.403/10.186,9.438/9.256,8.772/13.539,7.100/6.974,-1.372/7.034,-4.255/12.313,-6.789/19.981,-3.118/10.790,-0.920/17.718,-1.857/16.286,9.382/14.594,15.964/5.516,6.280/13.364,-1.454/-1.463,-1.098/-1.325,2.238/13.355,-1.490/19.674,-1.148/11.834,2.917/20.159,-1.766/11.787,3.549/11.934,25.116/0.456,10.434/11.602,-1.124/-1.290,-8.629/5.861,13.013/12.871}
+{\draw[draw=branch,fill=branch!65,fill opacity=.72,line width=.55pt] (\x,\y) circle[radius=2.35pt];}
+\fi
+\end{scope}\end{scope}}
+\end{tikzpicture}
+\caption{Savings by prompt on the L40S. Each point divides the two contributions in (\ref{eq:share}) by that prompt's chain-15 time. The coordinates sum to the percentage saved by the depth-31 tree. The dashed line marks equal contributions. Points left of zero lose time from extending the draft on average across the two orders. Points below zero lose time from branching.}
+\label{fig:scatter}
+\end{figure*}
+
+\begin{table*}[!t]
+\caption{DSpine ablations on the L40S with the common verifier. The maximum depth and number of rows change independently.}
+\label{tab:sweep}
+\tablefmt\renewcommand{\arraystretch}{1.19}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr*{8}{r}@{}}
+\toprule
+ & \mc{3}{Shape} & \mc{4}{Scored GSM8K} & \mc{4}{Ten benchmarks}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-8}\cmidrule(l){9-12}
+Selection & $d$ & $k$ & $w$ & OTPS & Speedup & \OT & GPU-s/1k & OTPS & Speedup & \OT & GPU-s/1k\\
+\midrule
+\gr{12}{Optimized chain}
+Chain & 15 & 15 & 16 & 368.96 & \speed{8.606} & 11.63 & 2.710 & 200.22 & \speed{4.695} & 6.30 & 4.994\\
+Chain & 23 & 23 & 24 & 435.14 & \speed{10.150} & 14.05 & 2.298 & 205.25 & \speed{4.813} & 6.57 & 4.872\\
+Chain & 31 & 31 & 32 & 449.89 & \speed{10.494} & 14.69 & 2.223 & 203.66 & \speed{4.775} & 6.61 & 4.910\\
+\midrule
+\gr{12}{Chain with the scoring computation used by the trees}
+Shared scores & 15 & 15 & 16 & 368.30 & \speed{8.591} & 11.63 & 2.715 & 199.91 & \speed{4.688} & 6.30 & 5.002\\
+Shared scores & 23 & 23 & 24 & 434.30 & \speed{10.130} & 14.05 & 2.303 & 204.81 & \speed{4.802} & 6.57 & 4.883\\
+Shared scores & 31 & 31 & 32 & 448.84 & \speed{10.469} & 14.69 & 2.228 & 203.21 & \speed{4.765} & 6.61 & 4.921\\
+\midrule
+\gr{12}{Tree with 31 candidate nodes and four active parents}
+Four parents & 15 & 15 & 32 & 409.37 & \speed{9.549} & 13.32 & 2.443 & 231.44 & \speed{5.427} & 7.55 & 4.321\\
+Four parents & 23 & 23 & 32 & 482.10 & \speed{11.245} & 15.88 & 2.074 & \best{240.72} & \best{\speed{5.644}} & 7.88 & \best{4.154}\\
+Four parents & 31 & 31 & 32 & 483.71 & \speed{11.283} & \best{15.98} & 2.067 & 240.54 & \speed{5.640} & \best{7.90} & 4.157\\
+\midrule
+\gr{12}{Global tree with 31 candidate nodes}
+Global & 15 & 15 & 32 & 409.39 & \speed{9.549} & 13.32 & 2.443 & 231.60 & \speed{5.431} & 7.55 & 4.318\\
+Global & 23 & 23 & 32 & 482.07 & \speed{11.244} & 15.88 & 2.074 & 240.57 & \speed{5.641} & 7.87 & 4.157\\
+Global & 31 & 31 & 32 & \best{483.81} & \best{\speed{11.285}} & \best{15.98} & \best{2.067} & 240.41 & \speed{5.637} & 7.89 & 4.159\\
+\midrule
+\gr{12}{Global tree with all 31 positions scored and a shorter search horizon}
+Prefix only & 31 & 15 & 32 & 406.97 & \speed{9.493} & 13.32 & 2.457 & 230.77 & \speed{5.411} & 7.57 & 4.333\\
+Prefix only & 31 & 23 & 32 & 479.91 & \speed{11.194} & 15.84 & 2.084 & 240.10 & \speed{5.630} & 7.88 & 4.165\\
+\midrule
+\gr{12}{Chain with verification padded to 32 rows}
+Optimized & 15 & 15 & 32 & 361.54 & \speed{8.433} & 11.63 & 2.766 & 195.13 & \speed{4.575} & 6.30 & 5.125\\
+Optimized & 23 & 23 & 32 & 431.97 & \speed{10.076} & 14.05 & 2.315 & 203.05 & \speed{4.761} & 6.57 & 4.925\\
+Shared scores & 15 & 15 & 32 & 360.93 & \speed{8.419} & 11.63 & 2.771 & 194.82 & \speed{4.568} & 6.30 & 5.133\\
+Shared scores & 23 & 23 & 32 & 431.08 & \speed{10.055} & 14.05 & 2.320 & 202.64 & \speed{4.751} & 6.57 & 4.935\\
+\bottomrule
+\end{tabular*}
+\tn{$d$ counts computed future positions, $k$ limits the retained path length and $w$ counts target rows including the anchor. All trees use 31 candidates. The chain and tree labels identify the selection rule. Under padding, the target performs work on unused rows. All speedups use 42.87 and 42.65 OTPS as the respective Qwen references, with ratios computed before rounding. Bold marks the best unrounded observation for each metric.}
+\end{table*}
+
+The global search (\texttt{tree-best31}) ranks all retained paths. We limit expansion to
+four parents with \texttt{tree-four}. After computing all 31 positions, \texttt{first15} and
+\texttt{first23} cap search depth. The \texttt{t20} option halves logits before
+normalization. We check the packed verifier (\texttt{flex-shared}) by replaying token IDs,
+parents, depths and masks. The reference walk requires both parent and token agreement.
+
+
+\section{Compact Architecture, Training Details, and Local Cohort}\label{app:training}
+Figs.~\ref{fig:compact} and \ref{fig:lookup} illustrate Compact's
+architecture and branch lookup mechanism.
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[panel] at (0,4.61) {(a) Frozen target features};
+\node[panel] at (4.56,4.61) {(b) Trainable Compact drafter};
+\node[panel] at (10.19,4.61) {(c) Conditional readout};
+\node[panel] at (14.25,4.61) {(d) Use of scores};
+\node[qbox,minimum width=3.48cm,minimum height=1.02cm] (features) at (1.81,3.59)
+{\textbf{Qwen3-8B}\\Blocks 1, 17 and 33};
+\node[box,minimum width=3.48cm,minimum height=.95cm] (bank) at (1.81,1.88)
+{\textbf{Project each token}\\$12{,}288\rightarrow1{,}024$};
+\draw[flow] (features)--node[anno,right] {Last 32 positions} (bank);
+\node[qbox,minimum width=3.48cm,minimum height=.77cm] (anchor) at (1.81,.44) {Anchor embedding $E(x_a)$};
+\node[box,minimum width=4.72cm,minimum height=1.02cm] (mixer) at (7.01,3.59)
+{\textbf{Two mixer layers}\\16 heads, width 1,024};
+\foreach \i in {1,...,7}{
+\node[draw=draft,fill=draft!10,minimum width=.5cm,minimum height=.51cm,inner sep=1pt,font=\rmfamily\footnotesize,text=ink] (l\i) at ({7.01+(\i-4)*.69},1.88) {$z_{\i}$};
+\draw[flow] (l\i.north)--(l\i.north |- mixer.south);}
+\node[anno] at (7.01,1.31) {Add seven learned position offsets};
+\node[box,minimum width=4.72cm,minimum height=.77cm] (mix) at (7.01,.44) {Projected anchor + last prefix state};
+\draw[flow] (anchor)--(mix);
+\draw[flow] (bank.east)--++(.56,0) |- (mixer.west);
+\draw[flow] (bank.east)--++(.56,0) |- ([yshift=.16cm]mix.west);
+\draw[flow] (mix.north)--(7.01,1.11);
+\node[qbox,minimum width=3.24cm,minimum height=1.02cm] (head) at (11.86,3.59)
+{\textbf{Qwen vocabulary head}\\Base logits $W h_j$};
+\draw[flow] (mixer)--(head);
+\node[box,minimum width=3.24cm,minimum height=.77cm] (pred) at (11.86,.44) {Rank-128 correction};
+\node[anno,anchor=west] at (11.93,1.17) {From $E(u)$};
+\node[gbox,minimum width=3.24cm,minimum height=.85cm] (score) at (11.86,2.03)
+{\textbf{Add the two scores}\\$s_j(u,\cdot)$};
+\draw[flow] (head)--(score);
+\draw[flow] (pred.north)--(score.south);
+\node[obox,minimum width=2.97cm,minimum height=1.19cm] (train) at (15.73,3.52)
+{\textbf{Training}\\Recorded prefix\\Teacher loss};
+\node[gbox,minimum width=2.97cm,minimum height=1.19cm] (infer) at (15.73,1.92)
+{\textbf{Inference}\\Candidate paths\\Golem search};
+\draw[flow] (score.north east)--++(.47,.48) |- (train.west);
+\draw[flow] ([yshift=-.15cm]score.east)--([yshift=-.04cm]infer.west);
+\node[qbox,minimum width=2.97cm,minimum height=.77cm] (verify) at (15.73,.44) {Qwen verifier};
+\draw[flow] (infer)--(verify);
+\end{tikzpicture}
+\caption{Compact shares Qwen's embedding table and output head. Violet boxes use frozen Qwen weights. Blue boxes contain trainable parameters. (a) Only features strictly before the anchor enter the history. (b) Each latent slot attends to the history and the other slots. (c) A rank-128 term conditions the readout on the preceding token. (d) Training supplies the recorded predecessor. At inference each proposed predecessor supplies a row of Golem's transition table.}
+\label{fig:compact}
+\end{figure*}
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[panel] at (0,3.71) {(a) Earlier tokens in the committed sequence};
+\foreach \i/\t in {0/6,1/+,2/2,3/{=},4/8,5/{.}}{
+\node[box,minimum width=.77cm,minimum height=.56cm,inner sep=1pt,font=\rmfamily\bfseries\small] (o\i) at (.53+\i*.98,3.05) {\t};}
+\node[anno,anchor=west] at (5.99,3.05) {Earlier sum};
+\node[panel] at (0,2.29) {(b) Current ending and a proposed child};
+\foreach \i/\t in {0/6,1/+}{
+\node[box,minimum width=.77cm,minimum height=.56cm,inner sep=1pt,font=\rmfamily\bfseries\small] (p\i) at (.53+\i*.98,1.63) {\t};}
+\node[obox,dashed,minimum width=.77cm,minimum height=.56cm,inner sep=1pt,font=\rmfamily\bfseries\small] (p2) at (2.49,1.63) {2};
+\foreach \i/\t in {3/{=},4/8,5/{.}}{
+\node[gbox,minimum width=.77cm,minimum height=.56cm,inner sep=1pt,font=\rmfamily\bfseries\small] (p\i) at (.53+\i*.98,1.63) {\t};}
+\draw[flow,pathgreen] (o5.east)--++(.12,0)--++(0,-1.42)--(p5.east);
+\node[anno,anchor=west,text=pathgreen] at (5.99,1.63) {Copy the tail};
+\draw[draft,thick] (.16,1.19)--(.16,1.06)--(1.89,1.06)--(1.89,1.19);
+\node[anno,text=draft] at (1.02,.82) {Prefix};
+\node[anno,text=branch] at (2.49,.82) {Branch};
+\draw[pathgreen,thick] (3.09,1.19)--(3.09,1.06)--(5.81,1.06)--(5.81,1.19);
+\node[anno,text=pathgreen] at (4.45,.82) {Retrieved tokens};
+\node[anno,anchor=west,text=ink] at (0,.21) {Qwen verifies the proposed child and the retrieved tokens together.};
+\end{tikzpicture}
+\caption{Branch lookup in a separate example. The text already contains $6+2=8$ followed by a period. A proposed 2 extends the current suffix $6+$ to a three-token match. Qwen checks 2 and the retrieved continuation together.}
+\label{fig:lookup}
+\end{figure}
+
+\subsection{Loss weighting and initialization}
+For each recorded token $y_j$, let $v_j$ mark a valid label. We use agreement with greedy
+Qwen through slot $j-1$ to assign more weight to early slots and matching prefixes.
+\begin{align}
+ c_j&=\prod_{i<j}\mathbf{1}\{y_i=y_i^\star\},\\
+ w_j&=v_j\,e^{-(j-1)/2.5}
+ (1+0.5\mathbf{1}\{j=1\})(0.25+0.75c_j).
+\end{align}
+The empty product is one. We divide the sum of $w_j L_j$ by the total valid weight across
+all sampled starts in a reply. We average reply losses over an effective batch. This gives
+the first slot weight 1.5. Positions after a disagreement retain one quarter of their
+decayed weight. The indicator $c_j$ depends on the recorded history and the teacher's
+preferences, so a draft error cannot erase its own loss.
+
+We initialize Compact's projections and mixer weights from scratch, share the frozen
+embedding and vocabulary head and train up to 64 starts per reply. We use AdamW \cite{adamw}
+with coefficients $(0.9,0.95)$, weight decay 0.01 and a gradient norm cap of 1. The learning
+rate increases linearly for 64 updates to $4\times10^{-4}$ and decays on a cosine schedule
+to $4\times10^{-5}$ by update 4,608. The matched early comparison uses seed 42, FP32 master
+weights, optimizer moments and accumulated gradients with BF16 model computation.
+
+The H100 comparison uses the DeepSpec training recipe for DSpark and its local DFlash-7 control \cite{deepspec}. Its nominal learning rate is $6\times10^{-4}$ with a 4\% warm-up and zero weight decay. Each pass drops 186 of 18,618 replies after the final complete batch. Shuffling changes the omitted replies across passes. Compact's two passes supply 2,334,477 sampled starts and 16,211,186 labels. The other two runs each supply 15,258,142 starts and 106,246,070 labels. The matched L40S experiment uses a shared sampler for every architecture and records an independent digest for each batch.
+
+
+\begin{table*}[!t]
+\caption{Local draft models on a common corpus. Training uses one H100 PCIe per run. Inference uses seven-token chains on one RTX A6000.}
+\label{tab:train}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}l*{5}{r}*{6}{r}@{}}
+\toprule
+&\mc{5}{Training on the same ordered replies}&\mc{6}{Scored GSM8K, 24 questions, two passes, 2,048-token limit}\\
+\cmidrule(lr){2-6}\cmidrule(l){7-12}
+Drafter & Batch & Updates & Labels (M) & GPU-h & GiB & OTPS & Speedup & \OT & s/1k & s/correct & Exact\\
+\midrule
+Qwen3-8B & -- & -- & -- & -- & -- & \base{43.76} & \speed{1.000} & 1.00 & 22.853 & 7.875 & 48/48\\
+\midrule
+\gr{12}{18,432 reply presentations and 28,835,242 input tokens}
+DSpark & 512 & 36 & 53.12 & 2.707 & 54.99 & \missing & \missing & \missing & \missing & \missing & \missing\\
+DFlash-7 & 512 & 36 & 53.12 & 2.464 & 49.74 & \missing & \missing & \missing & \missing & \missing & \missing\\
+Compact & 8 & 2,304 & 8.10 & \best{1.566} & \best{19.28} & 101.81 & \speed{2.327} & 2.66 & 9.822 & 3.385 & 48/48\\
+\midrule
+\gr{12}{36,864 reply presentations and 57,695,503 input tokens}
+DSpark & 512 & 72 & 106.25 & 5.398 & 54.99 & 33.81 & \speed{0.773} & 1.03 & 29.581 & 10.193 & 48/48\\
+DFlash-7 & 512 & 72 & 106.25 & 4.801 & 49.74 & 35.85 & \speed{0.819} & 1.06 & 27.890 & 9.611 & 48/48\\
+DSpine & \missing & \missing & \missing & \missing & \missing & \missing & \missing & \missing & \missing & \missing & \missing\\
+Compact & 8 & 4,608 & 16.21 & \best{2.304} & \best{19.28} & \best{115.61} & \best{\speed{2.642}} & \best{3.03} & \best{8.650} & \best{2.981} & 48/48\\
+\bottomrule
+\end{tabular*}
+\tn{Batch counts replies per optimizer update. Labels count supervised token positions. GPU-h sums timed training steps and GiB reports peak allocated device memory. The two inference costs use GPU-seconds. Each measured method returns the same 15,162 tokens and scores 44/48. An \missing{} indicates unavailable comparable evidence and a dash indicates an inapplicable field. DFlash-7 is the local DeepSpec variant. The DSpine checkpoint in Table~\ref{tab:matched} belongs to a different training experiment.}
+\end{table*}
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[x=1.17cm,y=1.23cm]
+\fill[pathgreen!4] (0,1) rectangle (6.05,3.06);
+\foreach \v in {0,1,2,3}{
+\draw[linegray!60] (0,\v)--(6.05,\v);
+\node[anno,anchor=east,text=ink] at (0,\v) {\v$\times$};}
+\foreach \v in {0,1,2,3,4,5,6}{
+\draw[linegray] (\v,-.045)--(\v,.045);
+\node[anno,anchor=north,text=ink] at (\v,-.06) {\v};}
+\draw[smoke] (0,3.06)--(0,0)--(6.05,0);
+\draw[smoke,densely dashed] (0,1)--(6.05,1);
+\node[anno,anchor=south west] at (.05,1.01) {AR throughput};
+\node[anno,rotate=90,text=ink] at (-.69,1.55) {Speedup on RTX A6000};
+\node[anno,text=ink] at (3.02,-.56) {Cumulative training time on one H100 PCIe (GPU-h)};
+\foreach \x/\y in {1.566/2.327,2.304/2.642}
+\filldraw[fill=pathgreen!80,draw=pathgreen] (\x,\y) circle[radius=2.5pt];
+\node[anno,text=pathgreen,anchor=north west] at (1.58,2.29) {Compact, 2,304 steps};
+\node[anno,text=pathgreen,anchor=west] at (2.45,2.66) {Compact, 4,608 steps};
+\filldraw[draw=branch,fill=branch!70] (4.801,.819) ++(-2.3pt,-2.3pt) rectangle ++(4.6pt,4.6pt);
+\filldraw[draw=draft,fill=draft!75] (5.398,.773) ++(0pt,3.0pt)--++(-3pt,-5pt)--++(6pt,0pt)--cycle;
+\node[anno,text=branch,anchor=east] at (4.67,.77) {DFlash-7, 72 steps};
+\node[anno,text=draft,anchor=east] at (5.85,.34) {DSpark, 72 steps};
+\end{tikzpicture}
+\caption{Measured seven-token chain speedup versus cumulative training time. Compact at 4,608 updates, DSpark and DFlash-7 each train on 36,864 reply presentations. At half that exposure, Compact already exceeds \speed{2}. Its measured time of 1.566 GPU-h bounds the time to reach \speed{2} from above.}
+\label{fig:eff}
+\end{figure}
+
+\begin{table*}[!t]
+\caption{Experiment A on one L40S. Each model sees identical batches and supervision for the first 64 updates.}
+\label{tab:matched}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrrrrr@{}}
+\toprule
+&\mc{2}{Model and memory}&\mc{3}{Elapsed GPU-seconds}&\mc{4}{Validation on 128 starting positions}&\mc{1}{GSM8K}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-6}\cmidrule(lr){7-10}\cmidrule(l){11-11}
+Local model & Params (M) & GiB & First & 2--64 & All 64 & First token & First two & Matches & Prefix & Speedup\\
+\midrule
+DSpine & 1,081.66 & 36.71 & 31.47 & 168.00 & 199.47 & 19/128 & 3/128 & 22 & 0.172 & \missing\\
+Compact & 68.25 & \best{19.36} & \best{1.88} & \best{99.57} & \best{101.45} & \best{37/128} & \best{9/128} & \best{50} & \best{0.391} & \missing\\
+\midrule
+DSpark & \missing & \missing & \missing & \missing & \missing & \missing & \missing & \missing & \missing & \missing\\
+DFlash-7 & \missing & \missing & \missing & \missing & \missing & \missing & \missing & \missing & \missing & \missing\\
+\bottomrule
+\end{tabular*}
+\tn{Params counts trainable parameters. GiB records the largest allocation. First measures the first update alone. First two requires two successive greedy matches. Matches sums the lengths of consecutive matches across 128 starts with 887 available tokens. Prefix divides that sum by 128. One run per measured model contributes to the comparison. An \missing{} marks a missing matched result.}
+\end{table*}
+
+\begin{table*}[!p]
+\caption{Provisional speedups on one RTX A6000. Each local model uses the same checkpoint across all ten tasks.}
+\label{tab:localmix}
+\tablefmt\renewcommand{\arraystretch}{1.19}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}l*{11}{r}@{}}
+\toprule
+ & \mc{3}{\textsc{Math}} & \mc{3}{\textsc{Code}} & \mc{3}{\textsc{Chat}} & \mc{1}{\textsc{News}} & \mc{1}{\textit{Pooled}}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}\cmidrule(lr){11-11}\cmidrule(l){12-12}
+Drafter and policy & GSM8K & MATH & AIME & HEval & MBPP & LCB & MT & Alpaca & Arena & CNN & All\\
+\midrule
+\gr{12}{Locally trained models, seven-position chains after 36,864 presentations}
+Qwen3-8B & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.000}}\\
+DSpark, 72 & \speed{0.76} & \speed{0.74} & \speed{0.75} & \speed{0.75} & \speed{0.75} & \speed{0.75} & \speed{0.75} & \speed{0.77} & \speed{0.75} & \speed{0.75} & \speed{0.750}\\
+DFlash-7, 72 & \speed{0.80} & \speed{0.80} & \speed{0.83} & \speed{0.77} & \speed{0.77} & \speed{0.77} & \speed{0.77} & \speed{0.79} & \speed{0.77} & \speed{0.77} & \speed{0.801}\\
+DSpine, local & \missing{} & \missing{} & \missing{} & \missing{} & \missing{} & \missing{} & \missing{} & \missing{} & \missing{} & \missing{} & \missing{}\\
+Compact, 4,608 & \best{\speed{2.64}} & \best{\speed{2.65}} & \best{\speed{2.25}} & \best{\speed{1.68}} & \best{\speed{1.43}} & \best{\speed{1.98}} & \best{\speed{1.49}} & \best{\speed{1.66}} & \best{\speed{1.69}} & \best{\speed{1.30}} & \best{\speed{1.967}}\\
+\midrule
+\gr{12}{Compact at update 4,608, seven-position proposals with the Golem selection rules}
+Qwen3-8B & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.00}} & \base{\speed{1.000}}\\
+Compact, chain & \speed{2.64} & \speed{2.65} & \speed{2.25} & \speed{1.68} & \speed{1.43} & \speed{1.98} & \speed{1.49} & \speed{1.66} & \speed{1.69} & \speed{1.30} & \speed{1.967}\\
+Golem (tree) & \speed{3.35} & \speed{3.29} & \speed{2.70} & \speed{2.09} & \speed{1.80} & \speed{2.41} & \speed{1.83} & \speed{2.09} & \speed{2.05} & \speed{1.56} & \speed{2.401}\\
+Golem (tree + suffix) & \speed{3.44} & \speed{3.52} & \speed{2.93} & \speed{2.08} & \best{\speed{2.14}} & \speed{2.46} & \best{\speed{1.86}} & \speed{2.14} & \speed{2.12} & \speed{1.73} & \speed{2.531}\\
+Golem (tree + branch) & \best{\speed{3.48}} & \best{\speed{3.61}} & \best{\speed{3.05}} & \best{\speed{2.11}} & \speed{2.13} & \best{\speed{2.48}} & \speed{1.85} & \best{\speed{2.15}} & \best{\speed{2.13}} & \best{\speed{1.76}} & \best{\speed{2.579}}\\
+\bottomrule
+\end{tabular*}
+\tn{Each column contains three prompts and two passes with a 2,048-token limit (two of 60 outputs hit the cap). Controlled AR delivers 43.47 OTPS. Abbreviations match Table~\ref{tab:bench}: MATH (MATH-500), AIME (AIME 2025), HEval (HumanEval), LCB (LiveCodeBench), MT (MT-Bench first turns), Arena (Arena-Hard v2), CNN (CNN/DailyMail). Each measured method matches all 60 AR token sequences; the extra path audit is incomplete.}
+\end{table*}
+
+\subsection{Time to measured speedup}
+At checkpoint $i$ we measure cumulative training GPU-hours $H_i$ and speedup $S_i$ under a
+fixed decoding policy. Let $A_i$ denote agreement with the reference on token sequences and
+score. For a threshold $s$, we report
+\begin{equation}
+ H_{\mathrm{obs}}(s)=\min_{i:\,S_i\ge s,\ A_i}H_i .
+\end{equation}
+We mark an empty set as unobserved. The first qualifying checkpoint bounds the crossing time
+from above. Compact's chain reaches $H_{\mathrm{obs}}(2)=1.566$ GPU-hours. With a tree and
+branch lookup, $H_{\mathrm{obs}}(3)=2.304$ GPU-hours. The latter also reflects the change in
+decoding policy. Both measures exclude data generation and evaluation. The two training
+allocations, including a restart, occupy 2.388 GPU-hours.
+
+\subsection{Local models on mixed prompts}
+On an RTX A6000 we record all 720 responses for 12 methods and audit 84 of 150 requested
+tree traces. We treat Table~\ref{tab:localmix} as provisional. Our main Compact estimates
+use the fully audited GSM8K run (job 14454824).
+
+
+\section{Profiling, Shortlist Selection, and Serving Latency}\label{app:serving}
+\subsection{NVIDIA L4 Operator Trace}
+Table~\ref{tab:l4trace} summarizes the single-call operator trace of Qwen3-8B
+on an NVIDIA L4 (23~GB, without CUDA graphs; three warm-up calls per width, one
+timed call per width). Matrix multiplies (\texttt{\_dot}) take 199.478 of
+203.221~ms total kernel time (98.16\%); no other kernel exceeds 0.5\%, and
+inter-kernel gaps stay below 3\%. Absolute times differ from L40 CUDA-graph runs.
+
+\begin{table}[!t]
+\caption{Qwen3-8B operator trace on one NVIDIA L4 (no CUDA graphs).}
+\label{tab:l4trace}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrrr@{}}
+\toprule
+Tokens/call & GPU ms & vs.\ 1 tok & Kernels running & Gaps\\
+\midrule
+1  & 67.855 & -- & 66.1~ms (97.4\%) & 1.7~ms\\
+16 & 69.254 & +2.1\% & 67.7~ms (97.8\%) & 1.6~ms\\
+32 & 70.997 & +4.6\% & 69.4~ms (97.8\%) & 1.6~ms\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\subsection{Selection before verification}
+The comparison in Table~\ref{tab:pool} uses the same H100-trained Compact checkpoint at
+update 4,608 on one L40S. It holds the tree size, depth and greedy verifier fixed. The
+recursive method scores candidates around the corrected predecessor. The parallel method
+uses the previous position's initial winner. The pool methods first reduce the vocabulary to
+64 tokens and then select 16. The relative cost of an additional projection matters because
+each saved round avoids a full Qwen call.
+
+
+\begin{table}[!htb]
+\caption{Shortlist ablation on one L40S with 24 GSM8K questions. OTPS is output tokens per second; s/correct is GPU-seconds per correct answer.}
+\label{tab:pool}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Compact selector & OTPS & Calls & ms/call & s/correct\\
+\midrule
+Qwen AR & \base{42.86} & 15,400 & 23.41 & 7.836\\
+Recursive & 144.41 & 3,828 & 27.94 & 2.326\\
+Parallel & 137.71 & 4,078 & \best{27.51} & 2.439\\
+Path projection & 138.03 & 3,868 & 28.93 & 2.433\\
+Distribution projection & 148.08 & 3,776 & 27.63 & 2.268\\
+\midrule
+Greedy, rescaled & 145.48 & 3,856 & 27.54 & 2.308\\
+Greedy, original & 146.82 & 3,824 & \best{27.51} & 2.287\\
+Marginal, rescaled & 148.62 & 3,778 & \best{27.51} & 2.260\\
+Marginal, original & \best{148.92} & \best{3,770} & 27.52 & \best{2.255}\\
+\bottomrule
+\end{tabular*}
+\tn{All rows score 46/48 and match the same Qwen outputs. Bold marks the best Compact result at displayed precision. Original and rescaled refer to the probabilities used after selecting 16 candidates.}
+\end{table}
+
+The projection controls estimate a predecessor from a path or a distribution before scoring the full vocabulary again. The distribution version saves calls over the path version. The marginal method with original scores saves a further six calls over distribution projection. Its estimated time saving of 0.56\% [$-0.16$, 1.13] leaves that ordering uncertain.
+
+
+\subsection{Latency under concurrent arrivals}
+Table~\ref{tab:latency} distinguishes the delay before the first token from the rate of
+subsequent generation. For request $i$, let $a_i$ be group arrival, $f_i$ first token
+availability at the host, $e_i$ completion and $L_i$ the output length. We compute
+\begin{equation}
+ \mathrm{TTFT}_i=f_i-a_i,\qquad
+ \mathrm{TPOT}_i=\frac{e_i-f_i}{L_i-1}\quad(L_i>1),
+\end{equation}
+where $a_i, f_i, e_i$ are measured in seconds (reported as ms for TTFT and TPOT).
+TTFT is time to first token. TPOT is mean time per subsequent output token. A speculative
+decoder can deliver tokens in bursts. A user who receives several tokens at once can
+experience a pause longer than the mean TPOT. Measuring that pause requires timestamps for
+individual streaming events \cite{serve}.
+
+At four requests the DSpine tree attains the lowest mean TPOT, yet chain 15 finishes the
+group sooner. The request mean weights each response equally and excludes the wait for its
+first token. Aggregate throughput divides all delivered tokens by the elapsed group time. A
+request that finishes last can therefore determine throughput.
+
+
+\begin{table*}[!t]
+\caption{Host latency and aggregate output throughput on the RTX A6000. Each setting contains two passes over four GSM8K questions. TTFT is mean time to first token (ms), TPOT is mean time per output token (ms), and P95 is 95th-percentile request completion latency (s).}
+\label{tab:latency}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrrrrr@{}}
+\toprule
+&\mc{5}{One request at a time, $C=1$}&\mc{5}{Four requests together, $C=4$}\\
+\cmidrule(lr){2-6}\cmidrule(l){7-11}
+Method & OTPS & Speedup & TTFT & TPOT & P95 (s) & OTPS & Speedup & TTFT & TPOT & P95 (s)\\
+\midrule
+Qwen3-8B & \base{43.50} & \speed{1.00} & 38.58 & 22.918 & 5.723 & \base{144.55} & \speed{1.00} & \best{95.01} & 24.331 & 6.088\\
+XPress 512 & 335.29 & \speed{7.71} & 38.78 & 2.752 & .718 & 658.22 & \speed{4.55} & 99.64 & 5.268 & 1.339\\
+DSpine, chain 15 & 345.05 & \speed{7.93} & 39.30 & 2.803 & .746 & \best{663.33} & \best{\speed{4.59}} & 97.58 & 5.129 & \best{1.327}\\
+Golem, chain 31 & 395.48 & \speed{9.09} & 38.92 & 2.343 & .677 & 589.48 & \speed{4.08} & 96.80 & 5.786 & 1.493\\
+Golem, tree 31 & \best{442.58} & \best{\speed{10.17}} & 38.74 & \best{2.084} & \best{.618} & 648.71 & \speed{4.49} & 98.79 & \best{5.001} & 1.357\\
+\midrule
+Compact, chain 7 & 115.46 & \speed{2.65} & 38.67 & 8.490 & 2.433 & 272.83 & \speed{1.89} & 95.34 & 11.594 & 3.226\\
+Compact, tree 7 & 143.28 & \speed{3.29} & \best{37.93} & 6.846 & 1.981 & 241.77 & \speed{1.67} & 96.85 & 14.066 & 3.641\\
+\bottomrule
+\end{tabular*}
+\tn{TTFT (time to first token) and TPOT (time per output token) are means in milliseconds. P95 measures 95th-percentile completion latency in seconds from group arrival; with eight observations it describes this run rather than a population tail. Host timing uses job 14456157. All methods match the same 1,760 output tokens.}
+\end{table*}
+
+\begin{table}[!htb]
+\caption{Changing verification width with four active slots}
+\label{tab:group}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Policy & Rows at $C=1,2,3,4$ & $6\times4$ & $1\times24$\\
+\midrule
+Qwen AR & 1, 1, 1, 1 & \base{107.12} & \base{148.74}\\
+Chain 15 & 16, 16, 16, 16 & \missing & \missing\\
+Chain 31 & 32, 32, 32, 32 & 701.87 & 867.73\\
+Tree & 8, 8, 8, 8 & 413.83 & 498.93\\
+Tree & 16, 16, 16, 16 & 643.59 & 791.30\\
+Tree & 32, 32, 32, 32 & 764.33 & 929.13\\
+Tree & 48, 32, 32, 32 & 771.22 & 931.47\\
+Tree & 64, 32, 32, 32 & 778.90 & 930.40\\
+Tree & 64, 64, 32, 32 & \best{779.11} & \best{932.09}\\
+\bottomrule
+\end{tabular*}
+\tn{Values are aggregate OTPS on one L40S. The first arrival pattern admits six groups of four. The second admits all 24 at once with at most four active requests. Each tested method returns the same outputs and scores 46/48.}
+\end{table}
+
+In Table~\ref{tab:group}, the fixed 32-row tree has a mean host TTFT of 82.03 ms for groups
+of four. The mean reaches 3,525.86 ms when 24 requests arrive together. In the latter case
+3,493.36 ms elapse before slot assignment. A small improvement in draft selection can thus
+have little effect on a request's initial wait under congestion.
+
+
+\subsection{Verification cost and the earlier L40 pilot}
+We time verification with CUDA events on one RTX A6000 (Table~\ref{tab:profile}). We preload the prefix, construct the candidate paths before timing and include the target forward pass and greedy token selection. At a 512-token prefix, checking 31 tree nodes costs 4.27\% more than checking 15 chain nodes. At 1,407 tokens the increase reaches 10.01\%. The timings exclude drafting, search and prefill.
+
+
+\begin{table}[!htb]
+\caption{Median Qwen verification time in milliseconds on one RTX A6000. Each width includes the confirmed anchor.}
+\label{tab:profile}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+ & & \mc{4}{Cached prefix length in tokens}\\
+\cmidrule(l){3-6}
+Policy & Rows & 63 & 128 & 512 & 1,407\\
+\midrule
+Chain &16&\best{24.496}&\best{24.510}&\best{24.647}&\best{25.596}\\
+Tree &16&24.569&24.554&24.718&25.743\\
+Tree &32&25.454&25.391&25.699&28.159\\
+\bottomrule
+\end{tabular*}
+\tn{Job 14372942 uses Qwen3-8B and synthetic paths at revision \texttt{9de3744}. We exclude two warm-up rounds and report the median of ten measurements per configuration. We randomize the order and reverse it on alternating rounds. Bold marks the lowest median within each column.}
+\end{table}
+
+An earlier L40 study times one, 16 and 32 target rows at six prefix lengths between 19 and
+1,212 tokens. With fused cache writes, the means of the six medians are 23.30, 24.25 and
+25.00 ms (job 14389766). These measurements motivate testing whether fewer verification
+calls repay the extra work per call. Direct memory-bandwidth attribution would require
+hardware counters.
+
+Our L40 pilot uses the first eight GSM8K questions. Across two passes, both methods generate
+the same 3,834 tokens and answer all 16 attempts correctly. Serial Qwen makes 3,818 calls
+after prefill. The depth-31 tree makes 240. Throughput rises from 42.73 to 466.67 tokens/s
+(\speed{10.92}) and GPU-seconds per correct answer fall from 5.607 to 0.513 (job 14392293).
+The main comparison in Table~\ref{tab:system} uses the next 24 questions on an L40S. We keep
+the two estimates separate.
+
+
+\subsection{Run identifiers and checks}
+Table~\ref{tab:jobs} links our results to the run logs, request digests and code revisions
+in the research archive. We measure every method in the results tables.
+
+
+\begin{table}[!htb]
+\caption{Records for the main measurements}
+\label{tab:jobs}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lll@{}}
+\toprule
+Study & Device & Job / Run\\
+\midrule
+Verification profile & RTX A6000 & 14372942\\
+GSM8K overlap screen & CPU & 14372867\\
+Released models, 128 tokens & L40 & 14404328\\
+DSpark depth control & RTX A6000 & 14404330\\
+DSpine depth and branching & L40S & 14454822\\
+Local models and lookup & RTX A6000 & 14454824\\
+Compact shortlist selection & L40S & 14457629\\
+Compact horizon comparison & L40S & 14456578\\
+Grouped requests & RTX A6000 & 14456157\\
+Four-slot width comparison & L40S & 14457218\\
+Matched early training & L40S & 14503773, 14506593\\
+Held-out 192 panel & Colab A100 & \texttt{heldout-v2}\\
+Concurrent serving (24) & Colab A100 & \texttt{concur-v1}\\
+\bottomrule
+\end{tabular*}
+\tn{The equal-exposure H100 cohort is separate from the two matched early-training allocations. Table~\ref{tab:train} identifies evaluated H100 checkpoints by update number. Both Google Colab Pro+ runs use an NVIDIA A100-SXM4-40GB (driver 580.82.07, PyTorch 2.14.1+cu130, CUDA 13.0, Triton 3.8.0, Transformers 5.10.2), protocols \texttt{heldout-colab-a100-v2} and \texttt{concurrent-colab-a100-v1}, with pinned SHA-256 dataset digests (\texttt{0e108a83} GSM8K-96, \texttt{46a6db48} HumanEval-48, \texttt{8d82c82a} MT-Bench-48, \texttt{9ce09c7d} concurrent GSM8K-24).}
+\end{table}
+
+\clearpage
+\section{AI Use Disclosure}\label{app:ai}
+In accordance with the course AI Use Policy, Table~\ref{tab:ai} discloses AI
+tool assistance across this project and mirrors Section~9 of \texttt{README.md}.
+Team members retain full responsibility for verifying all code, measurements,
+interpretations, and submitted text.
+
+\begin{table}[!htb]
+\caption{AI tool use disclosure (matching \texttt{README.md} Section~9).}
+\label{tab:ai}
+\tablefmt
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}>{\raggedright\arraybackslash}p{1.9cm}>{\raggedright\arraybackslash}p{6.5cm}@{}}
+\toprule
+Tool & Purpose, affected files, and verification\\
+\midrule
+Claude\newline (Claude Code) & \emph{Purpose:} Explained codebase, branches, and reports to a team member. \emph{Files:} None. \emph{Check:} Team review (see \texttt{README.md}).\\[4pt]
+Claude\newline (Claude Code) & \emph{Purpose:} Drafted initial \texttt{README.md} from reports, code, and CSVs. \emph{Files:} \texttt{README.md} (except contribution statements). \emph{Check:} Team review (see \texttt{README.md}).\\[4pt]
+Google\newline Antigravity\newline (Gemini) & \emph{Purpose:} Assisted writing and debugging Colab A100 evaluation scripts, unit tests, and LaTeX formatting/prose edits. \emph{Files:} \texttt{colab\_heldout\_eval.py}, \texttt{colab\_concurrent\_eval.py}, \texttt{test\_colab\_heldout.py}, \texttt{Golem-Compact.tex}, \texttt{README.md}. \emph{Check:} 11/11 unit tests, 48/48 canonical HumanEval control, 1,920/1,920 held-out and 576/576 concurrent exact-match audits, raw-to-CSV recomputation, and 0-warning TeX compilation.\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\end{document}

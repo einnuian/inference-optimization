@@ -1,0 +1,230 @@
+{
+  "hardware": {
+    "gpu": "NVIDIA A100-SXM4-40GB",
+    "uuid": "f70fa63e-c3ee-f7ec-8671-c2625737badd",
+    "memory_bytes": 42405855232,
+    "torch": "2.14.1+cu130",
+    "cuda": "13.0",
+    "triton": "3.8.0",
+    "transformers": "5.10.2",
+    "driver": "580.82.07",
+    "host": "32920ac64729",
+    "target": "b968826d9c46dd6066d109eabc6255188de91218",
+    "protocol": "heldout-colab-a100-v1",
+    "dspine_revision": "3b1e69d0354f9281fd6d9e3ca0cbf39c8185db63",
+    "kv_capacity": 3072,
+    "max_new_tokens": 2048,
+    "repeats": 2
+  },
+  "panels": {
+    "protocol": "heldout-colab-a100-v1",
+    "gsm8k": {
+      "source_total": 1319,
+      "blocked_prior_ids": 8,
+      "excluded_dev_overlap": 0,
+      "eligible_after_exclusions": 1311,
+      "selected": 32,
+      "per_quartile": 8,
+      "sha256": "3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14",
+      "selected_ids": [
+        "gsm8k/test/874",
+        "gsm8k/test/318",
+        "gsm8k/test/1090",
+        "gsm8k/test/960",
+        "gsm8k/test/376",
+        "gsm8k/test/691",
+        "gsm8k/test/122",
+        "gsm8k/test/203",
+        "gsm8k/test/1051",
+        "gsm8k/test/904",
+        "gsm8k/test/1238",
+        "gsm8k/test/1165",
+        "gsm8k/test/485",
+        "gsm8k/test/755",
+        "gsm8k/test/1275",
+        "gsm8k/test/1127",
+        "gsm8k/test/761",
+        "gsm8k/test/1095",
+        "gsm8k/test/155",
+        "gsm8k/test/265",
+        "gsm8k/test/176",
+        "gsm8k/test/951",
+        "gsm8k/test/424",
+        "gsm8k/test/567",
+        "gsm8k/test/1065",
+        "gsm8k/test/70",
+        "gsm8k/test/288",
+        "gsm8k/test/700",
+        "gsm8k/test/1080",
+        "gsm8k/test/878",
+        "gsm8k/test/592",
+        "gsm8k/test/284"
+      ],
+      "panel_digest": "4dd6a7a20fd730cc1fa897a177fe73b5f969eb6c356101c16b190cfade6014f2"
+    },
+    "humaneval": {
+      "source_total": 164,
+      "blocked_prior_ids": 8,
+      "excluded_dev_overlap": 0,
+      "eligible_after_exclusions": 156,
+      "selected": 32,
+      "per_quartile": 8,
+      "sha256": "b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979ef",
+      "selected_ids": [
+        "HumanEval/52",
+        "HumanEval/163",
+        "HumanEval/103",
+        "HumanEval/160",
+        "HumanEval/85",
+        "HumanEval/18",
+        "HumanEval/93",
+        "HumanEval/149",
+        "HumanEval/26",
+        "HumanEval/92",
+        "HumanEval/154",
+        "HumanEval/87",
+        "HumanEval/55",
+        "HumanEval/37",
+        "HumanEval/63",
+        "HumanEval/32",
+        "HumanEval/121",
+        "HumanEval/91",
+        "HumanEval/54",
+        "HumanEval/113",
+        "HumanEval/13",
+        "HumanEval/21",
+        "HumanEval/76",
+        "HumanEval/88",
+        "HumanEval/34",
+        "HumanEval/97",
+        "HumanEval/137",
+        "HumanEval/152",
+        "HumanEval/53",
+        "HumanEval/82",
+        "HumanEval/118",
+        "HumanEval/159"
+      ],
+      "panel_digest": "55598035d4b182ab0b05e4904c989315e59e001b39eca2805c2c3bdcf19f2b40"
+    }
+  },
+  "humaneval_grader_control": {
+    "canonical_passed": 32,
+    "canonical_total": 32,
+    "negative_control": "code_fail"
+  },
+  "qualification": {
+    "matrix": [
+      {
+        "k": 4096,
+        "n": 4096,
+        "relative_l2": 0.001655025058425963,
+        "same": true
+      },
+      {
+        "k": 4096,
+        "n": 1024,
+        "relative_l2": 0.001660346519201994,
+        "same": true
+      },
+      {
+        "k": 4096,
+        "n": 12288,
+        "relative_l2": 0.001640582806430757,
+        "same": true
+      },
+      {
+        "k": 12288,
+        "n": 4096,
+        "relative_l2": 0.0016563070239499211,
+        "same": true
+      },
+      {
+        "k": 4096,
+        "n": 151936,
+        "relative_l2": 0.0016596917994320393,
+        "same": true
+      }
+    ],
+    "search_audit_cases": 10,
+    "fused_cache_prefixes": [
+      63,
+      2047
+    ],
+    "depth_grids": [
+      {
+        "prompt": 0,
+        "policy": "graph-tree-best31-flex-shared",
+        "width": 15,
+        "depth": 15
+      },
+      {
+        "prompt": 0,
+        "policy": "graph-tree-best31-d23-flex-shared",
+        "width": 23,
+        "depth": 23
+      },
+      {
+        "prompt": 0,
+        "policy": "graph-tree-best31-d31-first31-flex-shared",
+        "width": 31,
+        "depth": 31
+      },
+      {
+        "prompt": 1,
+        "policy": "graph-tree-best31-flex-shared",
+        "width": 15,
+        "depth": 15
+      },
+      {
+        "prompt": 1,
+        "policy": "graph-tree-best31-d23-flex-shared",
+        "width": 23,
+        "depth": 23
+      },
+      {
+        "prompt": 1,
+        "policy": "graph-tree-best31-d31-first31-flex-shared",
+        "width": 31,
+        "depth": 31
+      }
+    ],
+    "warmup_outputs": {
+      "target/serial": [
+        "38949f4bec675c14652d7f382103b19b495054e94262663a5ba10a9e6e4a4d18",
+        "28c464e0ab24c26c079d9ac85785424e5c8e3e7aa2962d11908cee416cb52702"
+      ],
+      "dspine/graph-15": [
+        "38949f4bec675c14652d7f382103b19b495054e94262663a5ba10a9e6e4a4d18",
+        "28c464e0ab24c26c079d9ac85785424e5c8e3e7aa2962d11908cee416cb52702"
+      ],
+      "dspine/graph-tree-best31-flex-shared": [
+        "38949f4bec675c14652d7f382103b19b495054e94262663a5ba10a9e6e4a4d18",
+        "28c464e0ab24c26c079d9ac85785424e5c8e3e7aa2962d11908cee416cb52702"
+      ],
+      "dspine/graph-tree-best31-d23-flex-shared": [
+        "38949f4bec675c14652d7f382103b19b495054e94262663a5ba10a9e6e4a4d18",
+        "28c464e0ab24c26c079d9ac85785424e5c8e3e7aa2962d11908cee416cb52702"
+      ],
+      "dspine/graph-tree-best31-d31-first31-flex-shared": [
+        "38949f4bec675c14652d7f382103b19b495054e94262663a5ba10a9e6e4a4d18",
+        "28c464e0ab24c26c079d9ac85785424e5c8e3e7aa2962d11908cee416cb52702"
+      ]
+    }
+  },
+  "audits": {
+    "gsm8k": {
+      "records": 320,
+      "exact_match_failures": 0,
+      "repeat_path_drifts": 0
+    },
+    "humaneval": {
+      "records": 320,
+      "exact_match_failures": 0,
+      "repeat_path_drifts": 0
+    },
+    "exact_match_failures": 0,
+    "repeat_path_drifts": 0
+  },
+  "eval_wall_seconds": 472.89088811400006,
+  "peak_gpu_bytes": 20299678208
+}
