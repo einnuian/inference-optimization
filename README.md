@@ -20,7 +20,7 @@
 
 - **Ayo Adetayo:** *(to be filled by Ayo Adetayo before submission — see presentation Slide 17 summary)*
 - **Anh Nguyen:** I set up the initial environment on GCP and Insomnia, and ran EAGLE on our own set up. I was responsible for the Qwen3-8B pilot run. I also prepared the README and presentation slides for the project.
-- **Pilar Maldonado:** *(to be filled by Pilar Maldonado before submission — see presentation Slide 17 summary)*
+- **Pilar Maldonado:I was responsible for the initial evaluation and single GPU depth experiment. I also ran a fair play baseline and a small T4 experiment for FFN compression. 
 - **Quang Nguyen:** I developed the P-EAGLE notebook with extended validation (`peagle_ffn.ipynb`). For the final evaluation, I built and executed the Google Colab A100 unseen held-out confirmations (`training/reuse/colab_heldout_eval.py`, `colab_heldout_dspine_a100.ipynb`, `tests/test_colab_heldout.py`)—spanning the preliminary 32+32 run (`measurements/results/qwen3-heldout-a100/`) and the full 192-prompt Shapley factorial panel (`96` GSM8K test, `48` HumanEval, `48` MT-Bench; `measurements/results/qwen3-heldout192-a100/`)—and the 24-question concurrent serving benchmark with the missing `DSpine Chain 15` control (`training/reuse/colab_concurrent_eval.py`; `measurements/results/qwen3-concurrent-a100/`). I also integrated those results, revised the final report (`deliverables/Golem-Compact.tex` / `deliverables/Team34_HPML_Final_Report.pdf`) to meet the 6-page IEEE submission format, and updated the finalized 18-slide presentation (`deliverables/Team34_HPML_Final_Presentation.pptx`).
 
 ## Submission Links
