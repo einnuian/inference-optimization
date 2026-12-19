@@ -29,6 +29,8 @@
 | --- | --- |
 | GitHub repository | https://github.com/einnuian/inference-optimization |
 | Experiment-tracking dashboard (public) | https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines |
+| Technical blog post | https://quang-n-nguyen.github.io/inference-optimization |
+| Technical blog post (bonus) | https://quang-n-nguyen.github.io/inference-optimization |
 | Final report | [`deliverables/Team34_HPML_Final_Report.pdf`](deliverables/Team34_HPML_Final_Report.pdf) ([source](deliverables/Golem-Compact.tex)) |
 | Final presentation | [`deliverables/Team34_HPML_Final_Presentation.pptx`](deliverables/Team34_HPML_Final_Presentation.pptx) |
 
