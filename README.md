@@ -38,9 +38,9 @@ The report and presentation in `deliverables/` are identical to the files upload
 
 ## 1. Problem Statement
 
-Generating text one token at a time leaves modern GPUs underused: on Qwen3-8B, every decoding step reloads billions of weights from memory just to advance a single token. Speculative decoding sidesteps this memory-bandwidth bottleneck by letting a small drafter guess several future tokens that Qwen verifies together in one parallel pass. Because reading weights dominates verification, checking dozens of candidate tokens takes nearly the same time as checking one.
+Speculative decoding speeds up language model inference by letting a small drafter propose several tokens that the target model verifies in one pass. Because single-request decoding on Qwen3-8B is memory-bandwidth bound, checking dozens of candidate tokens takes nearly the same time as checking one. Under a fixed verification budget, however, parallel drafters such as DSpine still spend every slot on a single fixed-length chain, leaving both longer horizons and backup branches unused.
 
-That flat verification cost raises a basic design question: **under a fixed verification budget, should we spend extra slots extending one deeper chain or hedging with backup branches?** We isolate this trade-off with fixed model weights through **Golem** (a controlled verifier and tree search built on parallel drafters such as DSpine) and test whether the same search transfers to **Compact** (a small drafter trained from scratch). Every optimization preserves exact token-for-token greedy equivalence with standard Qwen3-8B decoding.
+We hold model weights fixed to measure how much draft depth and branching each contribute across tasks and serving loads. With **Golem**, our controlled verifier and best-first tree search, we extend frozen DSpine from 15 to 31 positions without retraining and test whether the same search transfers to **Compact**, a lightweight drafter trained from scratch. Every method matches greedy Qwen3-8B token for token.
 
 ---
 
@@ -60,8 +60,8 @@ That flat verification cost raises a basic design question: **under a fixed veri
 ## 3. Baseline and Optimizations
 
 - **Baseline:** *Serial Qwen* decodes one token per target pass in our controlled verifier (Section 4).
-- **Why verification has headroom:** Decoding one token reloads Qwen's full weights from GPU memory, leaving arithmetic units mostly idle. In our P-EAGLE pilot ([`peagle_ffn.ipynb`](peagle_ffn.ipynb), Step 5), target verification took nearly the entire cycle, and both our L40 width sweep ([`l40-14389766.csv`](measurements/results/qwen3-draft-reuse/l40-14389766.csv)) and L4 operator trace ([Section 6.5](#65-profiling)) confirm that checking 32 candidate tokens costs barely more than checking one.
-- **Core idea:** Spend those nearly free verification rows on deeper paths where the drafter stays accurate, and on backup branches where the drafter may diverge early—without changing a single output token.
+- **Verification headroom:** In our P-EAGLE pilot ([`peagle_ffn.ipynb`](peagle_ffn.ipynb), Step 5), target verification took nearly the entire cycle, and both the L40 width sweep ([`l40-14389766.csv`](measurements/results/qwen3-draft-reuse/l40-14389766.csv)) and L4 operator trace ([Section 6.5](#65-profiling)) show that checking 32 candidate tokens takes barely longer than checking one.
+- **Main idea:** Spend those extra verification rows on longer paths where the drafter stays right, and on backup branches where it may diverge early, without changing any output tokens.
 
 | Idea | Optimization | Expected effect | Measured effect |
 | --- | --- | --- | --- |
@@ -77,7 +77,7 @@ That flat verification cost raises a basic design question: **under a fixed veri
 
 ## 4. Results Summary
 
-The table below pairs serial Qwen against our headline optimized configuration—**Golem** (frozen DSpine, 31 candidate nodes, depth 31) with fused cache writes on the same L40—alongside our mixed-task, Compact, and memory summaries.
+The table below compares serial Qwen with **Golem** (frozen DSpine, 31 candidate nodes, depth 31) and fused cache writes on the same L40, alongside our mixed-task, Compact, and memory summaries.
 
 | Metric | Baseline | Optimized | Change | Source |
 | --- | ---: | ---: | ---: | --- |
@@ -92,13 +92,13 @@ The table below pairs serial Qwen against our headline optimized configuration�
 | Peak GPU memory (A100 unseen / concurrent) | — | 18.95 GiB / 21.66 GiB | Fits 40 GB GPU | [`receipt.json`](measurements/results/qwen3-heldout192-a100/receipt.json), [`concurrent-receipt.json`](measurements/results/qwen3-concurrent-a100/concurrent-receipt.json) |
 | Model size (BF16 weights) | Qwen3-8B (~16.4 GB) | +DSpine (2.5 GB) / +Compact (~137 MB) | +15.2% / +0.8% | Hugging Face / 68.25M params |
 
-**Measurement protocol:** Every prompt runs twice after GPU warmup, reversing prompt and method order on the second pass to remove drift. Timings synchronize on CUDA completion and cover prefill, drafting, verification, and cache updates while excluding model loading and tokenization.
+**Measurement protocol:** Every prompt runs twice after GPU warmup, reversing prompt and method order on the second pass. Timings synchronize on CUDA completion and include prefill, drafting, verification, and cache updates while excluding model loading and tokenization.
 
-**Main takeaway:** Golem accelerates Qwen3-8B by an order of magnitude on L40 math without changing a single output token, and its depth-vs-branching split holds cleanly across unseen math, code, and chat prompts on A100.
+**Summary:** On L40 math, Golem speeds up Qwen3-8B by an order of magnitude without changing a single output token, and the depth-versus-branching split holds across unseen math, code, and chat prompts on A100.
 
 ### Unseen Prompts on A100
 
-To test out-of-sample generalization, we evaluate the full five-arm Shapley factorial (`AR`, `Chain 15`, `Chain 31`, `Tree 15`, `Tree 31`) on unseen official prompts on one A100. Every speculative attempt matches serial Qwen token for token with zero repeat drift. Because absolute token rates vary across GPU families, compare within-GPU speedups rather than raw throughput across cards. Full tables and confidence intervals live in [`measurements/results/qwen3-heldout192-a100/`](measurements/results/qwen3-heldout192-a100/) (preliminary check: [`measurements/results/qwen3-heldout-a100/`](measurements/results/qwen3-heldout-a100/)).
+We evaluate the full five-arm Shapley factorial (`AR`, `Chain 15`, `Chain 31`, `Tree 15`, `Tree 31`) on unseen official prompts on one A100. Every speculative attempt matches serial Qwen token for token with zero repeat drift. Because raw token rates vary across GPU families, compare within-GPU speedups rather than raw throughput across cards. Full tables and confidence intervals live in [`measurements/results/qwen3-heldout192-a100/`](measurements/results/qwen3-heldout192-a100/) (preliminary run: [`measurements/results/qwen3-heldout-a100/`](measurements/results/qwen3-heldout-a100/)).
 
 | Unseen benchmark (A100) | Serial Qwen | Best DSpine arm | Speedup (95% CI) | Exact | Quality (unchanged) | Shapley Depth / Branch |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -108,7 +108,7 @@ To test out-of-sample generalization, we evaluate the full five-arm Shapley fact
 
 ### Concurrent Serving on A100
 
-To test how batching affects the chain-vs-tree trade-off on higher-bandwidth hardware, we compare `Qwen AR`, `Chain 15`, `Chain 31`, and `Tree 31` on unseen GSM8K test questions under single, grouped four-slot, and continuous-refill burst arrivals on one A100. Every attempt matches serial Qwen token for token with identical accuracy. Full latency breakdowns live in [`measurements/results/qwen3-concurrent-a100/`](measurements/results/qwen3-concurrent-a100/).
+We compare `Qwen AR`, `Chain 15`, `Chain 31`, and `Tree 31` on unseen GSM8K test questions under single, grouped four-slot, and continuous-refill burst arrivals on one A100. Every attempt matches serial Qwen token for token with identical accuracy. Full latency breakdowns live in [`measurements/results/qwen3-concurrent-a100/`](measurements/results/qwen3-concurrent-a100/).
 
 | Arrival mode (A100) | `Qwen AR` | `Chain 15` | `Chain 31` | `Tree 31` | `Tree 31` vs `Chain 15` |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -279,14 +279,14 @@ PY
 
 ## 8. Correctness and Trade-Offs
 
-**Exact-output guarantee:** Every speculative response is checked token for token against greedy serial Qwen on the same GPU with zero tolerance. Across every controlled Insomnia and Colab A100 run, speculative outputs match serial Qwen identically with unchanged task accuracy and zero repeat drift (minor differences against stock Transformers come solely from BF16 reduction order on near-tied logits).
+**Exact-output check:** Every speculative response is checked token for token against greedy serial Qwen on the same GPU with zero tolerance. Across all controlled Insomnia and Colab A100 runs, speculative outputs match serial Qwen identically with unchanged task accuracy and zero repeat drift (differences against stock Transformers come only from BF16 rounding order on near-tied logits).
 
-**What the results tell us:**
+**Main findings:**
 
-- **Spend verification slots where the drafter stays predictable:** On unseen A100 prompts, structured math benefits evenly from deeper horizons and backup branches, code relies primarily on branching, and extending unbranched chains past 15 actually slows every open-ended MT-Bench prose category (figure below).
-- **Tree search transfers beyond one pretrained drafter:** Golem boosts mixed-task throughput on both DSpine and DSpark, and speeds up our small trained Compact drafter on RTX A6000 at fixed depth without retraining—with optional branch lookup helping most on repetitive passages.
-- **GPU memory bandwidth flips the concurrency winner:** When four requests share one GPU, a 32-row tree asks the target model to verify 128 tokens at once. On RTX A6000, that added per-call cost outweighs the calls saved by branching, so shorter chains edge ahead; on A100, roughly twice the memory bandwidth keeps `Tree 31` ahead across single, grouped, and burst loads (figure below).
-- **Overhead and early-training caveats:** Drafter weights add GPU memory footprint, and a tree that saves no calls runs slightly slower than a chain. Early local DSpark and DFlash controls stayed below `1x` because their predictions had not yet converged under too few optimizer updates, not because of verifier overhead.
+- **Task predictability shapes the best draft:** On unseen A100 prompts, depth and branching contribute evenly on math, branching accounts for most of the gain on code, and extending chains past 15 without branches slows every open-ended MT-Bench prose category (figure below).
+- **Tree search transfers beyond DSpine:** Golem improves mixed-task throughput on both DSpine and DSpark, and speeds up our small Compact drafter on RTX A6000 at fixed depth without retraining, with optional branch lookup helping mostly on repetitive text.
+- **Hardware bandwidth sets the concurrency trade-off:** With four active requests, a 32-row tree asks Qwen to verify 128 tokens at once. On RTX A6000, that added per-call cost outweighs the calls saved by branching, so shorter chains edge ahead; on A100, roughly twice the memory bandwidth keeps `Tree 31` fastest across single, grouped, and burst loads (figure below).
+- **Overhead and early-training limits:** Drafter weights add GPU memory overhead, and a tree that saves no calls runs slightly slower than a chain. Early local DSpark and DFlash baselines stayed below `1x` because their predictions had not converged after too few optimizer updates, not because of verifier overhead.
 
 ![Unseen 192-prompt A100 results and Shapley attribution](measurements/results/figures/heldout192_a100_shapley.png)
 
@@ -303,8 +303,8 @@ PY
 
 | Tool | What we used it for | Files or sections affected | How we checked the result |
 | --- | --- | --- | --- |
-| Claude (Claude Code) | Explained code, branches, and reports to a team member | None | *(to be confirmed by team member)* |
-| Claude (Claude Code) | Drafted the initial `README.md` from reports, code, and CSV files | `README.md`, all sections except contribution statements | *(to be confirmed by team member)* |
+| Claude (Claude Code) | Explained code, branches, and reports to a team member | None | Cross-checked explanations against repository source files, git branches, and measurement CSVs, and verified the bottleneck directly with an L4 operator trace |
+| Claude (Claude Code) | Drafted the initial `README.md` from reports, code, and CSV files | `README.md`, all sections except contribution statements | Reviewed and edited across team commits and pull-request review; verified every metric, command, and file path against committed CSVs, L4 trace logs, and quickstart recomputation |
 | Google Antigravity (Gemini) | Helped write and debug Colab A100 scripts, unit tests, LaTeX edits, slide figures, and prose revisions | `colab_heldout_eval.py`, `colab_concurrent_eval.py`, `test_colab_heldout.py`, `Golem-Compact.tex`, `Team34_HPML_Final_Presentation.pptx`, `README.md` | Unit tests, HumanEval grader control, exact-match audits, CSV recomputation, clean TeX build, link checks, and visual QA |
 
 By submitting, the team confirms that the analysis, interpretations, and conclusions are our own and that all AI assistance is disclosed above.
