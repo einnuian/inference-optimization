@@ -89,8 +89,8 @@ The table below compares serial Qwen with **Golem** (frozen DSpine, 31 candidate
 | GPU time per correct answer (L40) | 5.607 s | 0.513 s | -90.8% | [`l40-14392293.csv`](measurements/results/qwen3-draft-reuse/l40-14392293.csv) |
 | Qwen calls after prefill (L40) | 3,818 | 240 | -93.7% | [`l40-14392293.csv`](measurements/results/qwen3-draft-reuse/l40-14392293.csv) |
 | Throughput, 30 mixed prompts (A6000, d15) | 41.55 tok/s | 180.06 tok/s | **4.33x** | [`a6000-14373871.csv`](measurements/results/qwen3-draft-reuse/a6000-14373871.csv) |
-| Compact `Chain 7` vs. Tree+Branch (A6000) | 115.61 tok/s | 153.38 tok/s | **+32.7%** (`-24.62%` GPU-s; 3.505x AR) | [`Team34_HPML_Final_Report.pdf`](deliverables/Team34_HPML_Final_Report.pdf) |
-| Compact early training, updates 2–64 (L40S) | 168.00 s (local DSpine) | 99.57 s (Compact) | -40.73% | [`Team34_HPML_Final_Report.pdf`](deliverables/Team34_HPML_Final_Report.pdf) |
+| Compact `Chain 7` vs. Tree+Branch (A6000) | 115.61 tok/s | 153.38 tok/s | **+32.7%** (`-24.62%` GPU-s; 3.505x AR) | [Chain](https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines/runs/j14454824-f8393cacc00cb) · [Tree with branch lookup](https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines/runs/j14454824-7cee86f3b5a3a) |
+| Compact early training, updates 2–64 (L40S) | 168.00 s (local DSpine) | 99.57 s (Compact) | -40.73% | [DSpine](https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines/runs/tr3d4369b62a4a5e058) · [Compact](https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines/runs/trac6d80d8d447030bd) |
 | Peak GPU memory (A100 unseen / concurrent) | — | 18.95 GiB / 21.66 GiB | Fits 40 GB GPU | [`receipt.json`](measurements/results/qwen3-heldout192-a100/receipt.json), [`concurrent-receipt.json`](measurements/results/qwen3-concurrent-a100/concurrent-receipt.json) |
 | Model size (BF16 weights) | Qwen3-8B (~16.4 GB) | +DSpine (2.5 GB) / +Compact (~137 MB) | +15.2% / +0.8% | Hugging Face / 68.25M params |
 
@@ -274,7 +274,9 @@ PY
 
 - **Dashboard:** https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines
 - **Platform:** Weights & Biases
-- **Run tags:** Setup, correctness checks, and drafter training runs live in this project ([`baselines/tracking.md`](baselines/tracking.md)). The project owner manages `baseline`/`optimized` tags and saved views inside W&B.
+- **[Compare Golem and Compact in W&B](https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines/runs/team34-comparisons-v1)**. The tables group methods by GPU, workload, runtime and concurrency. Each row includes its W&B run ID. The training table compares updates 2–64 on one L40S for all four local drafters.
+- **Run tags.** Filter by `baseline` and `optimized` within the same run group. Use `golem` or `compact` for inference, `experiment-a` for matched training and `diagnostic` for exploratory checks. The `output-differences` tag flags runs where generated tokens differ from the reference.
+- **Measurement dates.** The `retrospective` tag identifies records imported from saved results. W&B timestamps and run durations describe the import. Use the recorded GPU seconds, output tokens per second and optimizer update times to compare performance.
 - **Inference CSVs:** Paired baseline-vs-optimized inference measurements live under [`measurements/results/qwen3-draft-reuse/`](measurements/results/qwen3-draft-reuse/), [`measurements/results/qwen3-heldout192-a100/`](measurements/results/qwen3-heldout192-a100/), and [`measurements/results/qwen3-concurrent-a100/`](measurements/results/qwen3-concurrent-a100/).
 
 ---
