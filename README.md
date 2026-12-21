@@ -11,14 +11,14 @@
 - **Team ID:** 34
 - **Team Name:** Golem & Compact
 - **Members:**
-  - Ayo Adetayo (aa5886, GitHub: [@ayo-aa](https://github.com/ayo-aa)): controlled decoder, tree search, Compact training, cluster workflows, and measurements
+  - Ayo Adetayo (aa5886, GitHub: [@ayo-aa](https://github.com/ayo-aa)): Golem, Compact, controlled experiments, evaluation tools and Insomnia training
   - Anh Nguyen (ahn2130, GitHub: [@einnuian](https://github.com/einnuian)): Insomnia and Google Cloud setup, P-EAGLE notebook, and Qwen3-8B pilot
   - Pilar Maldonado (pim2109, GitHub: [@pm804](https://github.com/pm804)): single-GPU depth/width evaluation harness and T4 drafter cost benchmark
   - Quang Nguyen (qnn2102, GitHub: [@Quang-N-Nguyen](https://github.com/Quang-N-Nguyen)): P-EAGLE validation, Colab A100 unseen and concurrent studies, report, and final slides
 
 ### Contribution Statements
 
-- **Ayo Adetayo:** I built the controlled Qwen3-8B decoder, Golem tree search, fused cache-write kernel, and Compact drafter (`training/reuse/`). I ran the Insomnia training and benchmark jobs (`measurements/results/qwen3-draft-reuse/`) and logged training runs to Weights & Biases across workflow steps 01–08.
+- **Ayo Adetayo:** I built the controlled Qwen3-8B decoder, Golem tree search, fused cache-write kernel and [Compact drafter](training/reuse/compact.py). I designed the [depth and branching experiments](https://github.com/einnuian/inference-optimization/pull/17) to isolate each optimization’s effect on GPU time and built the [held-out evaluation panel and graders](https://github.com/einnuian/inference-optimization/pull/18) for quality checks. I implemented [matched training and checkpoint recovery](https://github.com/einnuian/inference-optimization/pull/24) for Compact, DSpine, DSpark and DFlash, ran the Insomnia benchmarks and tracked the results in [Weights & Biases](https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines/runs/team34-comparisons-v1). I led the Insomnia study from baseline measurement and profiling (steps 01–03) through optimization (steps 04–05), remeasurement, validation and analysis (steps 06–08).
 - **Anh Nguyen:** I set up Google Cloud and Insomnia, ran EAGLE on our setup (`SETUP_EAGLE.md`, `SETUP_NOTEBOOK.md`), and ran the Qwen3-8B pilot (`peagle_ffn.ipynb`). I also drafted the initial README and slides for workflow steps 01 and 02.
 - **Pilar Maldonado:** I built the single-GPU depth and width evaluation harness (`peagle_fair_play.py` branch) and the Tesla T4 drafter cost benchmark (`peagle_ffn_t4_cost_bench.ipynb`). I led workflow steps 02 and 06 to measure drafter step cost and analyze throughput and concurrency results.
 - **Quang Nguyen:** I built the P-EAGLE validation notebook (`peagle_ffn.ipynb`) and ran the Colab A100 unseen and concurrent serving studies (`training/reuse/colab_heldout_eval.py`, `training/reuse/colab_concurrent_eval.py`, `colab_heldout_dspine_a100.ipynb`). I updated the IEEE report (`deliverables/Team34_HPML_Final_Report.pdf`) and presentation (`deliverables/Team34_HPML_Final_Presentation.pptx`) for workflow steps 02, 06, 07, and 08.
@@ -89,8 +89,8 @@ The table below compares serial Qwen with **Golem** (frozen DSpine, 31 candidate
 | GPU time per correct answer (L40) | 5.607 s | 0.513 s | -90.8% | [`l40-14392293.csv`](measurements/results/qwen3-draft-reuse/l40-14392293.csv) |
 | Qwen calls after prefill (L40) | 3,818 | 240 | -93.7% | [`l40-14392293.csv`](measurements/results/qwen3-draft-reuse/l40-14392293.csv) |
 | Throughput, 30 mixed prompts (A6000, d15) | 41.55 tok/s | 180.06 tok/s | **4.33x** | [`a6000-14373871.csv`](measurements/results/qwen3-draft-reuse/a6000-14373871.csv) |
-| Compact `Chain 7` vs. Tree+Branch (A6000) | 115.61 tok/s | 153.38 tok/s | **+32.7%** (`-24.62%` GPU-s; 3.505x AR) | [`Team34_HPML_Final_Report.pdf`](deliverables/Team34_HPML_Final_Report.pdf) |
-| Compact early training, updates 2–64 (L40S) | 168.00 s (local DSpine) | 99.57 s (Compact) | -40.73% | [`Team34_HPML_Final_Report.pdf`](deliverables/Team34_HPML_Final_Report.pdf) |
+| Compact `Chain 7` vs. Tree+Branch (A6000) | 115.61 tok/s | 153.38 tok/s | **+32.7%** (`-24.62%` GPU-s; 3.505x AR) | [Chain](https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines/runs/j14454824-f8393cacc00cb) · [Tree with branch lookup](https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines/runs/j14454824-7cee86f3b5a3a) |
+| Compact early training, updates 2–64 (L40S) | 168.00 s (local DSpine) | 99.57 s (Compact) | -40.73% | [DSpine](https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines/runs/tr3d4369b62a4a5e058) · [Compact](https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines/runs/trac6d80d8d447030bd) |
 | Peak GPU memory (A100 unseen / concurrent) | — | 18.95 GiB / 21.66 GiB | Fits 40 GB GPU | [`receipt.json`](measurements/results/qwen3-heldout192-a100/receipt.json), [`concurrent-receipt.json`](measurements/results/qwen3-concurrent-a100/concurrent-receipt.json) |
 | Model size (BF16 weights) | Qwen3-8B (~16.4 GB) | +DSpine (2.5 GB) / +Compact (~137 MB) | +15.2% / +0.8% | Hugging Face / 68.25M params |
 
@@ -274,7 +274,9 @@ PY
 
 - **Dashboard:** https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines
 - **Platform:** Weights & Biases
-- **Run tags:** Setup, correctness checks, and drafter training runs live in this project ([`baselines/tracking.md`](baselines/tracking.md)). The project owner manages `baseline`/`optimized` tags and saved views inside W&B.
+- **[Compare Golem and Compact in W&B](https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines/runs/team34-comparisons-v1)**. The tables group methods by GPU, workload, runtime and concurrency. Each row includes its W&B run ID. The training table compares updates 2–64 on one L40S for all four local drafters.
+- **Run tags.** Filter by `baseline` and `optimized` within the same run group. Use `golem` or `compact` for inference, `experiment-a` for matched training and `diagnostic` for exploratory checks. The `output-differences` tag flags runs where generated tokens differ from the reference.
+- **Measurement dates.** The `retrospective` tag identifies records imported from saved results. W&B timestamps and run durations describe the import. Use the recorded GPU seconds, output tokens per second and optimizer update times to compare performance.
 - **Inference CSVs:** Paired baseline-vs-optimized inference measurements live under [`measurements/results/qwen3-draft-reuse/`](measurements/results/qwen3-draft-reuse/), [`measurements/results/qwen3-heldout192-a100/`](measurements/results/qwen3-heldout192-a100/), and [`measurements/results/qwen3-concurrent-a100/`](measurements/results/qwen3-concurrent-a100/).
 
 ---
@@ -308,6 +310,7 @@ PY
 | Claude (Claude Code) | Explained code, branches, and reports to a team member | None | Cross-checked explanations against repository source files, git branches, and measurement CSVs, and verified the bottleneck directly with an L4 operator trace |
 | Claude (Claude Code) | Drafted the initial `README.md` from reports, code, and CSV files | `README.md`, all sections except contribution statements | Reviewed and edited across team commits and pull-request review; verified every metric, command, and file path against committed CSVs, L4 trace logs, and quickstart recomputation |
 | Google Antigravity (Gemini) | Helped write and debug Colab A100 scripts, unit tests, LaTeX edits, slide figures, and prose revisions | `colab_heldout_eval.py`, `colab_concurrent_eval.py`, `test_colab_heldout.py`, `Golem-Compact.tex`, `Team34_HPML_Final_Presentation.pptx`, `README.md` | Unit tests, HumanEval grader control, exact-match audits, CSV recomputation, clean TeX build, link checks, and visual QA |
+| Codex with Astra | Codex with Astra assisted with research testing and novelty checking, performance interpretation, experimental analysis setup, and cluster setup. | | |
 
 By submitting, the team confirms that the analysis, interpretations, and conclusions are our own and that all AI assistance is disclosed above.
 
