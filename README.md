@@ -11,14 +11,14 @@
 - **Team ID:** 34
 - **Team Name:** Golem & Compact
 - **Members:**
-  - Ayo Adetayo (aa5886, GitHub: [@ayo-aa](https://github.com/ayo-aa)): controlled decoder, tree search, Compact training, cluster workflows, and measurements
+  - Ayo Adetayo (aa5886, GitHub: [@ayo-aa](https://github.com/ayo-aa)): Golem, Compact, controlled experiments, evaluation tools and Insomnia training
   - Anh Nguyen (ahn2130, GitHub: [@einnuian](https://github.com/einnuian)): Insomnia and Google Cloud setup, P-EAGLE notebook, and Qwen3-8B pilot
   - Pilar Maldonado (pim2109, GitHub: [@pm804](https://github.com/pm804)): single-GPU depth/width evaluation harness and T4 drafter cost benchmark
   - Quang Nguyen (qnn2102, GitHub: [@Quang-N-Nguyen](https://github.com/Quang-N-Nguyen)): P-EAGLE validation, Colab A100 unseen and concurrent studies, report, and final slides
 
 ### Contribution Statements
 
-- **Ayo Adetayo:** I built the controlled Qwen3-8B decoder, Golem tree search, fused cache-write kernel, and Compact drafter (`training/reuse/`). I ran the Insomnia training and benchmark jobs (`measurements/results/qwen3-draft-reuse/`) and logged training runs to Weights & Biases across workflow steps 01–08.
+- **Ayo Adetayo:** I built the controlled Qwen3-8B decoder, Golem tree search, fused cache-write kernel and [Compact drafter](training/reuse/compact.py). I designed the [depth and branching experiments](https://github.com/einnuian/inference-optimization/pull/17) to isolate each optimization’s effect on GPU time and built the [held-out evaluation panel and graders](https://github.com/einnuian/inference-optimization/pull/18) for quality checks. I implemented [matched training and checkpoint recovery](https://github.com/einnuian/inference-optimization/pull/24) for Compact, DSpine, DSpark and DFlash, ran the Insomnia benchmarks and tracked the results in [Weights & Biases](https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines/runs/team34-comparisons-v1). I led the Insomnia study from baseline measurement and profiling (steps 01–03) through optimization (steps 04–05), remeasurement, validation and analysis (steps 06–08).
 - **Anh Nguyen:** I set up Google Cloud and Insomnia, ran EAGLE on our setup (`SETUP_EAGLE.md`, `SETUP_NOTEBOOK.md`), and ran the Qwen3-8B pilot (`peagle_ffn.ipynb`). I also drafted the initial README and slides for workflow steps 01 and 02.
 - **Pilar Maldonado:** I built the single-GPU depth and width evaluation harness (`peagle_fair_play.py` branch) and the Tesla T4 drafter cost benchmark (`peagle_ffn_t4_cost_bench.ipynb`). I led workflow steps 02 and 06 to measure drafter step cost and analyze throughput and concurrency results.
 - **Quang Nguyen:** I built the P-EAGLE validation notebook (`peagle_ffn.ipynb`) and ran the Colab A100 unseen and concurrent serving studies (`training/reuse/colab_heldout_eval.py`, `training/reuse/colab_concurrent_eval.py`, `colab_heldout_dspine_a100.ipynb`). I updated the IEEE report (`deliverables/Team34_HPML_Final_Report.pdf`) and presentation (`deliverables/Team34_HPML_Final_Presentation.pptx`) for workflow steps 02, 06, 07, and 08.
@@ -310,6 +310,7 @@ PY
 | Claude (Claude Code) | Explained code, branches, and reports to a team member | None | Cross-checked explanations against repository source files, git branches, and measurement CSVs, and verified the bottleneck directly with an L4 operator trace |
 | Claude (Claude Code) | Drafted the initial `README.md` from reports, code, and CSV files | `README.md`, all sections except contribution statements | Reviewed and edited across team commits and pull-request review; verified every metric, command, and file path against committed CSVs, L4 trace logs, and quickstart recomputation |
 | Google Antigravity (Gemini) | Helped write and debug Colab A100 scripts, unit tests, LaTeX edits, slide figures, and prose revisions | `colab_heldout_eval.py`, `colab_concurrent_eval.py`, `test_colab_heldout.py`, `Golem-Compact.tex`, `Team34_HPML_Final_Presentation.pptx`, `README.md` | Unit tests, HumanEval grader control, exact-match audits, CSV recomputation, clean TeX build, link checks, and visual QA |
+| Codex with Astra | Codex with Astra assisted with research testing and novelty checking, performance interpretation, experimental analysis setup, and cluster setup. | Insomnia workflows, Golem and Compact experiments, manuscript drafting and revisions, TikZ figures, presentation drafts and speaker notes, W&B imports and README revisions | Compared reported results with saved measurement files, checked output agreement, verified training progress from checkpoint records and read back the imported W&B metrics. |
 
 By submitting, the team confirms that the analysis, interpretations, and conclusions are our own and that all AI assistance is disclosed above.
 
