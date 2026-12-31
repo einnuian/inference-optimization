@@ -148,7 +148,7 @@ def verify_round(engine, active, policy, cap, eos, joint, audit, finished, *, li
     return verify_blocks(engine, active, items, cap, eos, joint, audit, finished)
 
 
-def verify_blocks(engine, active, items, cap, eos, joint, audit, finished):
+def verify_blocks(engine, active, items, cap, eos, joint, audit, finished, *, observe=None):
     """Share one target call and one host synchronization over the active requests."""
     blocks = [b for b, _ in items]
     if joint:
@@ -161,7 +161,12 @@ def verify_blocks(engine, active, items, cap, eos, joint, audit, finished):
     # Synchronize once for the group, including in the separate control.
     pieces = [torch.cat((b.tokens[:, 1:], parents, best), 1)[0]
               for (b, parents), best in zip(items, tops, strict=True)]
-    evidence = torch.cat(pieces).tolist()
+    packed = torch.cat(pieces)
+    if observe is not None:
+        observe("verifier", len(active))
+    evidence = packed.tolist()
+    if observe is not None:
+        observe("readback", len(active))
     begin = 0
     for r, top, out, part in zip(active, tops, outputs, pieces, strict=True):
         end = begin+part.numel()
