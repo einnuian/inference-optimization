@@ -10,9 +10,15 @@ import triton.language as tl
 
 @triton.jit
 def _dot(x, w, out, rows, n: tl.constexpr, k: tl.constexpr, parts: tl.constexpr,
-         bn: tl.constexpr, bk: tl.constexpr, bm: tl.constexpr):
+         bn: tl.constexpr, bk: tl.constexpr, bm: tl.constexpr, interleave: tl.constexpr):
     tile, part = tl.program_id(0), tl.program_id(1)
-    row = tl.program_id(2)*bm + tl.arange(0, bm)
+    if interleave:
+        # Adjacent programs share a weight tile and cover the two row tiles.
+        row_tile = tile % 2
+        tile = tile // 2
+    else:
+        row_tile = tl.program_id(2)
+    row = row_tile*bm + tl.arange(0, bm)
     col = tile*bn + tl.arange(0, bn)
     part_k = k // parts
     acc = tl.zeros((bm, bn), dtype=tl.float32)
@@ -35,7 +41,7 @@ def _sum_parts(x, out, size, block: tl.constexpr):
     tl.store(out+i, (a+b)+(c+d))
 
 
-def linear(x, layer):
+def linear(x, layer, *, interleave=False):
     """Apply a frozen, bias-free Qwen3 projection during decode only."""
     w = layer.weight
     n, k = w.shape
@@ -49,8 +55,9 @@ def linear(x, layer):
     result = x.new_empty((*x.shape[:-1], n))
     tmp = result if parts == 1 else x.new_empty((parts, m, n), dtype=torch.float32)
     bm = 16 if m <= 16 else (32 if m <= 32 else 64)
-    grid = (n//64, parts, triton.cdiv(m, bm))
-    _dot[grid](x, w, tmp, m, n, k, parts, 64, 64, bm, num_warps=4, num_stages=3)
+    paired = interleave and m > 64
+    grid = (2*(n//64), parts, 1) if paired else (n//64, parts, triton.cdiv(m, bm))
+    _dot[grid](x, w, tmp, m, n, k, parts, 64, 64, bm, paired, num_warps=4, num_stages=3)
     if parts == 4:
         _sum_parts[(m*n//256,)](tmp, result, m*n, 256)
     return result

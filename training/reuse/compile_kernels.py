@@ -20,10 +20,10 @@ def main():
     for arch in (86, 89, 90):
         for n, k in [(4096, 4096), (1024, 4096), (12288, 4096), (4096, 12288), (151936, 4096)]:
             parts = 1 if n >= 8192 else 4
-            for bm in (16, 32, 64):
+            for bm, interleave in ((16, False), (32, False), (64, False), (64, True)):
                 compile_for(arch, _dot, dict(x="*bf16", w="*bf16",
                             out="*fp32" if parts > 1 else "*bf16", rows="i32"),
-                            dict(n=n, k=k, parts=parts, bn=64, bk=64, bm=bm))
+                            dict(n=n, k=k, parts=parts, bn=64, bk=64, bm=bm, interleave=interleave))
         compile_for(arch, _sum_parts, dict(x="*fp32", out="*bf16", size="i32"), dict(block=256))
 
 
