@@ -1,0 +1,148 @@
+"""Compare the two Golem implementations with serial Qwen and optional SGLang runs."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import re
+
+from ..candidate_retention import sha_file, write_json
+from .artifacts import GPUS, TARGET, digest, read
+from .group_native import run as native
+from .math_panel import grade, verified
+from .native_engine import sgl_options
+from .native_panel import PLUGIN, engines, question_block, requests, schedule
+from .packet_cost import contrasts, grouped, summarize, validate_native
+
+PROFILE = "dspine-depth"
+NATIVE = engines(PROFILE)
+DEVICES = ("A6000", "L40", "L40S")
+
+
+def order(data):
+    if data["native"] == NATIVE:
+        return schedule(PROFILE)
+    if data["native"] == []:
+        return [("controlled", None)]
+    raise ValueError("Unexpected native engines")
+
+
+def sequence_file(data):
+    return "".join(f"{name}\t{phase if phase is not None else '-'}\n" for name, phase in order(data))
+
+
+def design(args, count, controlled_only):
+    from .golem_study import METHODS
+    if count not in (4, 24) or args.gpu not in DEVICES:
+        raise ValueError("Select four or 24 development questions on A6000, L40 or L40S")
+    data = requests(args.root, args.study, count, PROFILE, mirrored=True)
+    data.update(program="golem-batch-v1", native=[] if controlled_only else NATIVE,
+                methods=list(METHODS), layouts={k: list(v) for k, v in METHODS.items()})
+    return data
+
+
+def prepare(args):
+    if args.profile != PROFILE or not args.mirrored:
+        raise ValueError("Select the mirrored dspine-depth panel")
+    data = design(args, args.count, args.controlled_only)
+    args.out.mkdir(parents=True, exist_ok=False)
+    write_json(args.out/"requests.json", data)
+    (args.out/"schedule.tsv").write_text(sequence_file(data))
+    print("REGISTERED", digest(data), data["labels"], flush=True)
+
+
+def collect(args, data):
+    from .golem_study import validate
+    from .native_score import same_card
+    from .packet_joint import unpack
+    records, receipts = [], []
+    owner = build = None
+    end = 0
+    for method, phase in order(data):
+        folder = args.out/method
+        if phase is not None:
+            folder = folder/f"phase-{phase}"
+        info, rows, checks = unpack(folder, digest(data))
+        owner = owner or info
+        same_card(owner, info)
+        if (info["gpu"] != GPUS[args.gpu] or info["release"] != args.out.parent.name
+                or info["target"] != TARGET or info["method"] != method or info["phase"] != phase
+                or not end < info["begin_ns"] < info["end_ns"]):
+            raise ValueError("Changed device, release, checkpoint or engine order")
+        end = info["end_ns"]
+        if method == "controlled":
+            if digest(read(folder/"requests.json")) != digest(data):
+                raise ValueError("Changed controlled requests")
+            validate(folder, data, rows, checks)
+        else:
+            current = (info["packages"], info["kernel_sha"], info["plugin"])
+            if (info["options"] != sgl_options(method.split("/")[1], data["paths"])
+                    or info["plugin"] != PLUGIN or not re.fullmatch("[a-f0-9]{64}", info["kernel_sha"])
+                    or not info["packages"] or (build and build != current)):
+                raise ValueError("Changed SGLang configuration or build")
+            build = current
+            validate_native(data, method, phase, rows, checks)
+        records.extend(rows)
+        receipts.append(sha_file(folder/"complete.json"))
+    identity = {k: owner[k] for k in ("gpu", "slurm", "uuid", "host", "driver", "release", "target")}
+    return records, identity, receipts
+
+
+def score(args):
+    from transformers import AutoTokenizer
+    from .golem_study import SERIAL, BASE, BATCHED
+    from .packet_joint import relocate, tables
+    data = read(args.out/"requests.json")
+    current = design(args, data["count"], data["native"] == [])
+    if (digest(relocate(current, data["paths"]["target"])) != digest(data)
+            or (args.out/"schedule.tsv").read_bytes() != sequence_file(data).encode()):
+        raise ValueError("Frozen Golem panel or schedule changed")
+    records, identity, receipts = collect(args, data)
+    tok = AutoTokenizer.from_pretrained(current["paths"]["target"], local_files_only=True, trust_remote_code=False)
+    items = question_block(verified(args.root, tok, args.study), data["count"])
+
+    def grader(index, ids):
+        return grade(tok, ids, data["eos"], items[index].gold, data["cap"])
+
+    methods = data["methods"] + data["native"]
+    pairs = [(SERIAL, BASE), (SERIAL, BATCHED), (BASE, BATCHED)]
+    if data["native"]:
+        pairs.extend([("sglang/target", "sglang/dspine"), ("sglang/dspine", BASE), ("sglang/dspine", BATCHED)])
+    cells = grouped(data, records, methods, grader)
+    results = dict(totals=summarize(data, cells, methods, SERIAL),
+                   comparisons=contrasts(cells, data["count"], SERIAL, pairs))
+    tables(args.out, results, dict(identity=identity, plan=digest(data), children=receipts, development=True),
+           args.action == "verify")
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("action", choices=("prepare", "controlled", "engine", "score", "verify"))
+    for key in ("root", "study", "out"):
+        p.add_argument("--"+key, type=Path, required=True)
+    p.add_argument("--gpu", choices=DEVICES, required=True)
+    p.add_argument("--count", type=int, choices=(4, 24))
+    p.add_argument("--profile", choices=(PROFILE,))
+    p.add_argument("--mirrored", action="store_true")
+    p.add_argument("--controlled-only", action="store_true")
+    p.add_argument("--method", choices=NATIVE)
+    p.add_argument("--phase", type=int, choices=(0, 1))
+    args = p.parse_args()
+    if args.action == "prepare":
+        prepare(args)
+    elif args.action in ("score", "verify"):
+        score(args)
+    else:
+        data = read(args.out/"requests.json")
+        method = "controlled" if args.action == "controlled" else args.method
+        if (data["program"] != "golem-batch-v1" or data["profile"] != PROFILE or not data["mirrored"]
+                or (method, args.phase) not in order(data)):
+            p.error("Select a process in the registered Golem schedule")
+        if args.action == "engine":
+            native(args)
+        else:
+            from .golem_study import run
+            run(args, data)
+
+
+if __name__ == "__main__":
+    main()

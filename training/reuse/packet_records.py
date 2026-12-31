@@ -34,7 +34,7 @@ def duration(x):
     return type(x) in (float, int) and 0 < x < math.inf
 
 
-def verify(data, rows, serial, max_hits):
+def verify(data, rows, serial, max_hits, *, by_load=False):
     """Check ordering, all clocks, visible tokens, draft advances and grouped calls."""
     expected = list(sequence(data["labels"], data["methods"]))
     if len(rows) != len(expected) or serial not in data["methods"]:
@@ -69,7 +69,8 @@ def verify(data, rows, serial, max_hits):
             if name == serial and len(indices) == 1:
                 if truth.setdefault(i, ids) != ids:
                     raise ArithmeticError(f"Serial target drifted for prompt {i}")
-            if traces.setdefault((name, i), steps) != steps:
+            trace_key = (name, i, len(indices)) if by_load else (name, i)
+            if traces.setdefault(trace_key, steps) != steps:
                 raise ArithmeticError(f"Verified advances changed for {name} on {i}")
     for r in rows:
         for i, ids in zip(r["indices"], r["ids"], strict=True):
