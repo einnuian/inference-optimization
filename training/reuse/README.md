@@ -1575,6 +1575,42 @@ Every native engine starts twice. The second pass reverses the order around the 
 
 The confidence intervals resample full groups at concurrency four and individual prompts within length quartiles at concurrency one. Both repeats stay together in each draw. The experiment has six independent group units at concurrency four. We report internal engine latency separately from host return times. A blank field indicates that the engine supplied no comparable reading.
 
+### Batch the 31-position DSpine draft across active requests
+
+The original Golem implementation batches Qwen verification and runs a separate DSpine draft for each request. The `dspine/batched-31` experiment also batches DSpine's input projection, attention projections, feed-forward layers and vocabulary projection. Four active requests contribute 128 draft rows and 124 vocabulary rows because each draft has one anchor. Each request keeps its own attention cache, predecessor messages and 31-node tree. When only one request remains, the graph runs the original draft.
+
+1. Stage the measured commit under `$private/source/$REUSE_COMMIT` with its `release.sha256` manifest. Use the training root, screened panel and pinned SGLang wheel from the preceding comparison. The launcher copies verified Qwen files into the job's local scratch directory.
+2. To check the controlled paths on the first four development questions, run the pilot on an A6000, L40 or L40S.
+
+```bash
+cd "$private/source/$REUSE_COMMIT"
+export HPML_TRAIN_ROOT="$root" HPML_VERIFIED_ROOT="$private"
+mkdir -p "$private/logs"
+run=training/reuse/native.sbatch
+sbatch --parsable --job-name=hpml-golem-pilot --partition=short --qos=free \
+  --constraint='A6000|l40|l40s' --gres=gpu:1 --cpus-per-task=13 --mem=80G \
+  --output="$private/logs/%x-%j.log" "$run" --golem-only --mirrored dspine-depth 4 "$panel"
+```
+
+3. For the paired comparison, submit the 24 development questions at indices 8 through 31. The program runs SGLang Qwen and native DSpine on each side of the controlled comparison and reverses the order on the second pass. Each method serves every question alone and in a fixed quartet.
+
+```bash
+sbatch --parsable --job-name=hpml-golem-dev --partition=short --qos=free \
+  --constraint='A6000|l40|l40s' --gres=gpu:1 --cpus-per-task=13 --mem=80G \
+  --output="$private/logs/%x-%j.log" "$run" --golem --mirrored dspine-depth 24 "$panel" "$kernel"
+```
+
+4. In `$private/runs/$REUSE_COMMIT`, set `result` to the completed job directory and `gpu` to the GPU label. The launcher checks the receipts at completion. To check them again from persistent storage, run the read-only verification command.
+
+```bash
+"$root/envs/baselines-torch291-cu126/bin/python" -B -m training.reuse.golem_joint verify \
+  --root "$root" --study "$panel" --gpu "$gpu" --out "$result"
+```
+
+5. In `totals.csv`, compare `tokens_s` and `gpu_s_correct` separately at each concurrency. Each group contributes its elapsed time once, including prompt processing and incorrect answers. Check `equal_target` and `equal_controlled` before interpreting a native comparison. In `comparisons.csv`, positive `saved_pct` means lower elapsed time. The intervals keep both passes together and resample six quartets at concurrency four. The pilot has one quartet and supplies no interval.
+6. In `controlled/checks.json`, inspect `stats.changes` for differences in proposed trees and accepted advances. A change in the number of rows in a BF16 matrix product can alter a draft choice. Every controlled run must reproduce the serial Qwen tokens exactly. Every single-request Golem run also has to reproduce the original proposal path. GPU checks cover all 15 active subsets and test cache writes before timing.
+7. In `components`, group the separate replay measurements by `live` and `clock`. The replay separates prompt processing, drafting, Qwen verification, host readback and cache updates. The CUDA stream clock includes gaps between launches. The host wall clock includes waiting for GPU work, while the thread clock measures CPU time on the calling thread. The clocks overlap, so use each clock independently. The throughput comparison uses the two uninstrumented passes.
+
 ### Choose the DSpine tree width for each number of active requests
 
 A wider proposal can save a Qwen call when the correct continuation appears on an extra branch. The wider call also costs more work. The experiment tests whether matching the width to the number of active requests reduces GPU seconds per correct answer on one physical card.
