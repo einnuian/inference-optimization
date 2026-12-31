@@ -122,6 +122,10 @@ class StateTests(unittest.TestCase):
         self.p["validations"]["1"] = dict(matched=4)
         r = st.freeze(self.folder, self.spec, self.p, self.u)
         self.assertEqual(r, st.freeze(self.folder, self.spec, self.p, self.u))
+        with torch.no_grad():
+            self.model.weight.add_(1)
+        with self.assertRaisesRegex(ValueError, "Published weights differ"):
+            st.freeze(self.folder, self.spec, self.p, self.u)
         loaded = st.load_verified(self.folder, r)
         self.assertEqual(set(loaded), {"model", "header", "codes"})
         self.assertEqual(loaded["model"]["weight"].dtype, torch.bfloat16)

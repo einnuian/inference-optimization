@@ -121,6 +121,8 @@ def _same(value, expected):
     if (not isinstance(value, torch.Tensor) or value.shape != expected.shape
             or value.dtype != expected.dtype):
         raise ValueError("Wrong tensor layout in checkpoint")
+    if not torch.isfinite(value).all():
+        raise ValueError("Nonfinite tensor in checkpoint")
 
 
 def verify(saved, signature, update, reference=None):
@@ -148,6 +150,8 @@ def verify(saved, signature, update, reference=None):
                 raise ValueError("Wrong optimizer step or moments")
             _same(fields["exp_avg"], param)
             _same(fields["exp_avg_sq"], param)
+            if torch.any(fields["exp_avg_sq"] < 0):
+                raise ValueError("Invalid Adam second moment")
     return p
 
 
@@ -238,7 +242,13 @@ def freeze(folder, signature, p, update):
         info = read(receipt)
         if info["name"] != name:
             raise ValueError("Wrong evaluation path")
-        check(load_verified(folder, info))
+        saved = load_verified(folder, info)
+        check(saved)
+        for k, param in update.weights.items():
+            if not torch.equal(saved["model"][k], param.detach().cpu()):
+                raise ValueError("Published weights differ from the current parameters")
+        if update.codes is not None and not torch.equal(saved["codes"], update.codes.cpu()):
+            raise ValueError("Published transfer codes differ")
         return info
     payload = dict(header=header, model={k: p.detach() for k, p in update.weights.items()},
                    codes=update.codes)
