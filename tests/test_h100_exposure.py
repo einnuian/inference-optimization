@@ -3,7 +3,7 @@ import unittest
 
 import numpy as np
 
-from training.reuse.h100_exposure import account, row_totals
+from training.reuse.h100_exposure import account, represented, row_totals
 
 
 class ExposureTests(unittest.TestCase):
@@ -39,3 +39,18 @@ class ExposureTests(unittest.TestCase):
                 row_totals(np.ones(4), np.array(index))
         with self.assertRaises(ValueError):
             account(np.array([[0, 2, 0, 1, 0]]), np.array([[1, 1, 0, 0]]))
+
+    def test_exact_duplication_and_sampling_without_replacement(self):
+        # Matching signed tokens share positions. Changing only the mask separates two sequences.
+        tokens = np.full(3 * 1025, -1, dtype="<i4")
+        tokens[-1] = 0
+        index = np.array([[0, 1025], [1025, 1025], [2050, 1025]])
+        counts = row_totals(tokens, index)
+        result = represented(tokens, index, counts, np.array([1, 2, 1]))
+        self.assertEqual(result["distinct_signed_sequences"], 2)
+        self.assertEqual(result["expected_distinct_starts"], 1024 * (1 - .5**3) + 512)
+        self.assertEqual(result["eligible_starts"], 2047)
+        self.assertEqual(result["max_presentations"], 3)
+        self.assertEqual(result["distinct_assistant_tokens"], 2049)
+        with self.assertRaises(ValueError):
+            represented(tokens, index, counts, np.array([-1, 0, 1]))

@@ -58,6 +58,26 @@ def account(index, rows):
                 expected_valid_labels=round(float((labels * cap / pairs).sum()), 2))
 
 
+def represented(stream, index, counts, visits):
+    """Measure exact duplicates and expected anchor coverage under sampling without replacement."""
+    if len(index) != len(visits) or len(counts) != len(index) or np.any(visits < 0):
+        raise ValueError("Misaligned row and presentation counts")
+    first, repeats = {}, np.zeros(len(index), dtype=np.int64)
+    for i, (offset, length) in enumerate(index[:, :2]):
+        key = hashlib.sha256(stream[offset:offset + length]).digest()
+        repeats[first.setdefault(key, i)] += visits[i]
+    indices = np.flatnonzero(repeats)
+    pairs = counts[indices, 2]
+    if not len(indices) or np.any(pairs <= 0):
+        raise ValueError("No eligible starts")
+    # For any one of m pairs, a single visit misses it with probability 1 - min(512, m)/m.
+    missed = np.maximum(0., 1. - 512. / pairs) ** repeats[indices]
+    return dict(distinct_signed_sequences=len(indices), distinct_signed_tokens=int(index[indices, 1].sum()),
+                distinct_assistant_tokens=int(counts[indices, 1].sum()), eligible_starts=int(pairs.sum()),
+                max_presentations=int(repeats.max()),
+                expected_distinct_starts=round(float(pairs @ (1. - missed)), 2))
+
+
 def audit(folder):
     import torch
 
@@ -83,6 +103,7 @@ def audit(folder):
             for epoch in range(10):
                 perm = torch.randperm(len(index), generator=torch.Generator().manual_seed(42 + epoch))
                 used[perm[:len(index) // 512 * 512].numpy()] += 1
+            result["diversity"] = represented(data, index, counts, used)
             result["training"] = dict(
                 conversations=int(used.sum()), distinct=int((used > 0).sum()),
                 replies=int(used @ counts[:, 0]), input_tokens=int(used @ index[:, 1]),
