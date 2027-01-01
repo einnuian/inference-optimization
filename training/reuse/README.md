@@ -2354,7 +2354,7 @@ The [DeepSpec Qwen3-8B configuration](https://github.com/deepseek-ai/DeepSpec/bl
 
 ### Reproduce and verify the training schedule
 
-1. From the staged release, set `root` to the training directory and `private` to the private research directory. Set `base` to the parent of `inputs` and `approved`. Set `reference` to the directory containing the public response manifest and membership table. On a CPU allocation, run the integrity checks and inspect the three context limits. The original training release is `7cae7a7b4c4751a82c1328fa3258c4bc0085bb33`. Use `bf86ef5` or a later checkout for the additional family and diversity checks.
+1. From the staged release, set `root` to the training directory and `private` to the private research directory. Set `base` to the parent of `inputs` and `approved`. Set `reference` to the directory containing the public response manifest and membership table. On a CPU allocation, run the integrity checks and inspect the three context limits. Use release `9140581fa6047a715b11d911949c2f0d66775e3c` for training and the matching evaluation revision for the candidate reader.
 
 ```bash
 python="$root/envs/baselines-torch291-cu126/bin/python"
@@ -2377,7 +2377,7 @@ sbatch "${opts[@]}" "$run" compact "$out" --fresh 23380
 ```
 
 3. During training, inspect `events.jsonl` for the device UUID, initialization, early validation, step-one reload and full-length memory check. The trainer compares the first 1, 8, 32 and 64 updates with an independent reconstruction of the scored token IDs, masks and positions. The memory check uses resident AdamW state and contributes zero updates. Each validation compares a fresh seven-token proposal against the streamed greedy continuation on the same 128 selection windows.
-4. After an interruption, check `latest.json` for the last committed step. The trainer rotates two restart files, checks the replacement and records the SHA-256 digest in the restart receipt. A Slurm time warning requests continuation only after saving progress. When a manual continuation is needed, confirm the previous job has ended and use the same release, hardware and output directory with `--resume`.
+4. After an interruption, check `latest.json` for the last committed step. The trainer rotates two restart files, checks the replacement and records the SHA-256 digest in the restart receipt. The trainer saves the validated optimizer state before it publishes each frozen model. When a run resumes, the trainer verifies the restart, reconstructs the exposure record and completes any interrupted milestone from the saved parameters. The trainer also checks the bytes of every saved parameter and transfer code against the active model. A Slurm time warning requests continuation only after saving progress. When a manual continuation is needed, confirm the previous job has ended and use the same release, hardware and output directory with `--resume`.
 
 ```bash
 sbatch "${opts[@]}" "$run" compact "$out" --resume 23380

@@ -15,7 +15,7 @@ from .h100_train import CHECKS, audit
 
 # These identifiers describe the pinned training release and the independently
 # reconstructed training index, validation file and ordered 128 validation cuts.
-RELEASE = "7cae7a7b4c4751a82c1328fa3258c4bc0085bb33"
+RELEASE = "9140581fa6047a715b11d911949c2f0d66775e3c"
 CORPUS = "a750cc89ac89209d468b7c6930bd838920df9c66eb8fe5d6981a7a4407e11e93"
 VALIDATION = "e781d2aab93215e69464ecb58d1e66e8bbac371a292edd6d57415241d1b03782"
 PANEL = "6bba2057a58d32e28530567ec1d01a72367b5b593afab56ae14b79ab8696b1e2"
