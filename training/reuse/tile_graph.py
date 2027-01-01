@@ -24,25 +24,32 @@ COMPONENTS = False
 VARIANTS = ("baseline", "interleaved")
 
 
-def _capture(net):
+def interleaved(baseline):
+    """Share the captured graphs for one and two owners with the new schedule."""
     from .matmul import linear
 
-    baseline = PairedQwen(net, CAPACITY, fixed=True, owners=4, row_limit=128)
-    for bank in baseline.banks:
-        bank.uniform_norm = bank.uniform_silu = True
     candidate = copy(baseline)
     candidate.banks = [copy(bank) for bank in baseline.banks]
     for bank in candidate.banks:
         bank.linear = partial(linear, interleave=True)
     candidate.graphs = {}
     for blocks in shapes(baseline, *TREE):
-        baseline.capture(blocks)
         if len(blocks) <= 2:
             # Both schedules use the same kernel up to 64 rows. Replay is sequential.
             key = tuple(block.key for block in blocks)
             candidate.graphs[key] = baseline.graphs[key]
         else:
             candidate.capture(blocks)
+    return candidate
+
+
+def _capture(net):
+    baseline = PairedQwen(net, CAPACITY, fixed=True, owners=4, row_limit=128)
+    for bank in baseline.banks:
+        bank.uniform_norm = bank.uniform_silu = True
+    for blocks in shapes(baseline, *TREE):
+        baseline.capture(blocks)
+    candidate = interleaved(baseline)
     baseline.capture(next(shapes(baseline, *SERIAL)))
     return {"baseline": baseline, "interleaved": candidate}
 

@@ -214,7 +214,8 @@ def validate(folder, data, rows, checks):
         raise ArithmeticError("Reconstructed paths, acceptance or component costs changed")
 
 
-def evaluate(folder, engine, data, prompts, drafts, eos, group, *, methods=METHODS, grouped_method=BATCHED):
+def evaluate(folder, engine, data, prompts, drafts, eos, group, *, methods=METHODS, grouped_method=BATCHED,
+             routes=None):
     answers = {}
     for audit, path in ((False, "timing.jsonl"), (True, "paths.jsonl")):
         with (folder/path).open("x") as stream:
@@ -223,8 +224,11 @@ def evaluate(folder, engine, data, prompts, drafts, eos, group, *, methods=METHO
                 if audit and rep:
                     break
                 inputs = [prompts[i] for i in indices]
-                args = (engine, inputs, drafts[name][:len(inputs)], methods[name], data["cap"], eos)
-                batched = group if name == grouped_method else None
+                if routes is None:
+                    verifier, batched = engine, group if name == grouped_method else None
+                else:
+                    verifier, batched = routes[name]
+                args = (verifier, inputs, drafts[name][:len(inputs)], methods[name], data["cap"], eos)
                 if audit:
                     observe = ReplayClock()
                     batch, _ = generate(*args, audit=True, group=batched, observe=observe)

@@ -32,10 +32,16 @@ def sequence_file(data):
 
 def design(args, count, controlled_only):
     from .golem_study import METHODS
+    program = "golem-batch-v1"
+    if getattr(args, "cross", False):
+        from .golem_cross import METHODS, PROGRAM
+        if controlled_only != (count == 4):
+            raise ValueError("Select a four-question control pilot or a 24-question native comparison")
+        program = PROGRAM
     if count not in (4, 24) or args.gpu not in DEVICES:
         raise ValueError("Select four or 24 development questions on A6000, L40 or L40S")
     data = requests(args.root, args.study, count, PROFILE, mirrored=True)
-    data.update(program="golem-batch-v1", native=[] if controlled_only else NATIVE,
+    data.update(program=program, native=[] if controlled_only else NATIVE,
                 methods=list(METHODS), layouts={k: list(v) for k, v in METHODS.items()})
     return data
 
@@ -47,11 +53,17 @@ def prepare(args):
     args.out.mkdir(parents=True, exist_ok=False)
     write_json(args.out/"requests.json", data)
     (args.out/"schedule.tsv").write_text(sequence_file(data))
-    print("REGISTERED", digest(data), data["labels"], flush=True)
+    if getattr(args, "cross", False):
+        print(digest(data), flush=True)
+    else:
+        print("REGISTERED", digest(data), data["labels"], flush=True)
 
 
 def collect(args, data):
-    from .golem_study import validate
+    if getattr(args, "cross", False):
+        from .golem_cross import validate
+    else:
+        from .golem_study import validate
     return collect_runs(args, data, validate, validate_native)
 
 
@@ -102,7 +114,8 @@ def score(args):
     from .packet_joint import relocate, tables
     data = read(args.out/"requests.json")
     current = design(args, data["count"], data["native"] == [])
-    if (digest(relocate(current, data["paths"]["target"])) != digest(data)
+    if (getattr(args, "cross", False) and args.plan_sha != digest(data)
+            or digest(relocate(current, data["paths"]["target"])) != digest(data)
             or (args.out/"schedule.tsv").read_bytes() != sequence_file(data).encode()):
         raise ValueError("Frozen Golem panel or schedule changed")
     records, identity, receipts = collect(args, data)
@@ -116,9 +129,17 @@ def score(args):
     pairs = [(SERIAL, BASE), (SERIAL, BATCHED), (BASE, BATCHED)]
     if data["native"]:
         pairs.extend([("sglang/target", "sglang/dspine"), ("sglang/dspine", BASE), ("sglang/dspine", BATCHED)])
+    if getattr(args, "cross", False):
+        from .golem_cross import BOTH, PAIRS, PROJECT
+        pairs.extend(PAIRS)
+        if data["native"]:
+            pairs.extend([("sglang/dspine", PROJECT), ("sglang/dspine", BOTH), ("sglang/target", BOTH)])
     cells = grouped(data, records, methods, grader)
     results = dict(totals=summarize(data, cells, methods, SERIAL),
                    comparisons=contrasts(cells, data["count"], SERIAL, pairs))
+    if getattr(args, "cross", False):
+        from .golem_cross import interaction
+        results["interaction"] = interaction(cells, data["count"])
     tables(args.out, results, dict(identity=identity, plan=digest(data), children=receipts, development=True),
            args.action == "verify")
 
@@ -133,6 +154,8 @@ def main():
     p.add_argument("--profile", choices=(PROFILE,))
     p.add_argument("--mirrored", action="store_true")
     p.add_argument("--controlled-only", action="store_true")
+    p.add_argument("--cross", action="store_true")
+    p.add_argument("--plan-sha")
     p.add_argument("--method", choices=NATIVE)
     p.add_argument("--phase", type=int, choices=(0, 1))
     args = p.parse_args()
@@ -143,13 +166,19 @@ def main():
     else:
         data = read(args.out/"requests.json")
         method = "controlled" if args.action == "controlled" else args.method
-        if (data["program"] != "golem-batch-v1" or data["profile"] != PROFILE or not data["mirrored"]
+        if args.cross:
+            from .golem_cross import PROGRAM, run
+            if args.plan_sha != digest(data):
+                p.error("Changed factorial registration")
+        else:
+            from .golem_study import run
+            PROGRAM = "golem-batch-v1"
+        if (data["program"] != PROGRAM or data["profile"] != PROFILE or not data["mirrored"]
                 or (method, args.phase) not in order(data)):
             p.error("Select a process in the registered Golem schedule")
         if args.action == "engine":
             native(args)
         else:
-            from .golem_study import run
             run(args, data)
 
 

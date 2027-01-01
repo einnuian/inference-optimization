@@ -45,10 +45,18 @@ def _measured(rows, name, size):
                 acceptance_rate=accepted/proposed if proposed else None)
 
 
-def verify(data, rows, audits, serial, base, batched, *, fixed_readout=False):
+def verify(data, rows, audits, serial, base, batched, *, fixed_readout=False, interleaved=None):
     """Compare both timing passes and count prompts whose trees or advances change."""
     methods = [serial, base, batched]
     layouts = {serial: [1, False], base: [32, True], batched: [32, True]}
+    grouped = {batched}
+    if interleaved is not None:
+        left, both = interleaved
+        if fixed_readout or len({*methods, left, both}) != 5:
+            raise ValueError("Expected two distinct alternate verifier methods")
+        methods.extend((left, both))
+        layouts.update({left: [32, True], both: [32, True]})
+        grouped.add(both)
     count = len(data["labels"])
     if (data["methods"] != methods or digest(data["layouts"]) != digest(layouts)
             or len(data["inputs"]) != count or data.get("count", count) != count):
@@ -71,7 +79,9 @@ def verify(data, rows, audits, serial, base, batched, *, fixed_readout=False):
         drafts = sum(proposals(left, i, a) != proposals(right, i, b) for i in range(count))
         advances = sum(traces[left, i, a] != traces[right, i, b] for i in range(count))
         # A fixed head can change both loads. Its own trees must match across loads.
-        same_path = left == right if fixed_readout else (right, b) != (batched, 4)
+        # Changing verifier grid order must never affect the draft path.
+        same_path = (left == right if fixed_readout
+                     else (left in grouped and a == 4) == (right in grouped and b == 4))
         if same_path and any(
                 records[left, i, a]["events"] != records[right, i, b]["events"] for i in range(count)):
             raise ArithmeticError(f"Golem audit drift between {left} C{a} and {right} C{b}")
@@ -83,4 +93,7 @@ def verify(data, rows, audits, serial, base, batched, *, fixed_readout=False):
 
     changes = [compare(m, 1, m, 4) for m in methods]
     changes.extend(compare(base, n, batched, n) for n in (1, 4))
+    if interleaved is not None:
+        for a, b in ((base, left), (batched, both), (left, both)):
+            changes.extend(compare(a, n, b, n) for n in (1, 4))
     return dict(measured=list(totals.values()), changes=changes)

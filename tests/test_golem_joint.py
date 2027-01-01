@@ -87,6 +87,11 @@ class GolemJoint(TestCase):
         (folder/"sha256").write_text("fixture")
         for mode, flags, count, kernel, valid in (
                 ("--golem", ["--mirrored"], "4", [folder], True),
+                ("--golem-cross", ["--mirrored"], "24", [folder], True),
+                ("--golem-cross-only", ["--mirrored"], "4", [], True),
+                ("--golem-cross", ["--mirrored"], "4", [folder], False),
+                ("--golem-cross-only", ["--mirrored"], "24", [], False),
+                ("--golem-cross", ["--mirrored"], "24", [], False),
                 ("--golem-only", ["--mirrored"], "24", [], True),
                 ("--golem", [], "4", [folder], False),
                 ("--golem", ["--mirrored"], "8", [folder], False),
