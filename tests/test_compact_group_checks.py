@@ -123,6 +123,26 @@ class TestCompactChecks(TestCase):
                 changed[index] = dict(rows[index], **{field: value})
                 validate(changed)
 
+    def test_stale_staging_after_prefill(self):
+        for field in ("anchor", "length", "view"):
+            engine, group, warm = fixture()
+            owner = group.states[0]
+            stage = owner.stage
+            first = True
+
+            def stale(tokens, position):
+                nonlocal first
+                dst = {"anchor": owner.anchor, "length": owner.length, "view": owner.views[0][:1]}[field]
+                old = dst.clone()
+                stage(tokens, position)
+                if not first:
+                    dst.copy_(old)
+                first = False
+
+            with self.subTest(field=field), patch.object(owner, "stage", stale), self.assertRaisesRegex(
+                    ArithmeticError, "owner input"):
+                qualify(engine, group, warm)
+
     def test_stale_replay(self):
         for key in ((0,), (0, 2)):
             engine, group, warm = fixture()

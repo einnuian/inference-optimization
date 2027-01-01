@@ -128,6 +128,15 @@ def _eager(group, key, hidden):
     return eager, scores
 
 
+def _invalidate_inputs(draft):
+    """Require staging to refresh every valid row, the window length and the anchor."""
+    draft.anchor.add_(1).remainder_(draft.model.c.vocab)
+    draft.length.zero_()
+    for dst, raw in zip(draft.views, draft.raw, strict=True):
+        # Keep finite values even if the replay skips a copy.
+        dst[:len(raw)].copy_(raw == 0)
+
+
 def _poison(buffers, eager):
     """Require a fresh write for every ID, edge and visibility bit."""
     for output, expected in zip(buffers, eager, strict=True):
@@ -173,6 +182,8 @@ def qualify(engine, group, warm):
             raise ArithmeticError("Eager evaluation replaced a captured Compact binding")
         buffers = _captured(group, key)
         _poison(buffers, eager)
+        for i in key:
+            _invalidate_inputs(group.states[i])
         results = group([requests[i] for i in key])
         _check_inputs(requests, snapshots)
         if _bindings(group) != bindings:
