@@ -129,6 +129,10 @@ class PairedQwen:
             raise ValueError("Use distinct cache owners within the projection limit")
         return tuple(b.key for b in blocks)
 
+    def projection(self):
+        """Choose the recorded decode product without changing shared prefill banks."""
+        return self.banks[0].linear
+
     def step(self, blocks):
         model = self.target.model
         if self.fixed:
@@ -136,7 +140,7 @@ class PairedQwen:
         else:
             def rms(x, norm):
                 return norm(x)
-        linear = self.banks[0].linear
+        linear = self.projection()
         sizes = [b.tokens.size(1) for b in blocks]
         meta = [(self.banks[b.owner], b, layout(self.banks[b.owner], b, self.fixed)) for b in blocks]
         attend = (self.grouped_attention(meta) if len(meta) > 1 and self.grouped_attention is not None
