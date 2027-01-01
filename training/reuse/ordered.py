@@ -13,9 +13,16 @@ import triton.language as tl
 @triton.jit
 def _partial(q, k, v, position, route, output, maximum, mass,
              rows: tl.constexpr, capacity: tl.constexpr, routed: tl.constexpr, shared: tl.constexpr):
+    _partial_unit(q, k, v, position, route, output, maximum, mass,
+                  rows, capacity, routed, shared, tl.program_id(2))
+
+
+@triton.jit
+def _partial_unit(q, k, v, position, route, output, maximum, mass,
+                  rows: tl.constexpr, capacity: tl.constexpr, routed: tl.constexpr,
+                  shared: tl.constexpr, unit):
     tile = tl.program_id(0)
     group = tl.program_id(1)
-    unit = tl.program_id(2)
     d = tl.arange(0, 128)
     lane = tl.arange(0, 16)
     if shared:
