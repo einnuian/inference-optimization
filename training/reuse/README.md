@@ -2309,6 +2309,109 @@ For the H100 replication, use the H100 control directory and request `--constrai
 
 The development run compares an A6000-trained control with the original H100-trained Compact. Both checkpoints run on one physical GPU for timing. A difference can reflect training hardware as well as the update schedule. The H100 PCIe replication holds the training GPU model fixed. Each `requests.json` records the training GPU models and both training receipt hashes. The timing record identifies the physical inference GPU.
 
+## Train Compact on the screened multi-turn corpus
+
+The experiment asks whether a small drafter makes more useful predictions when it receives training at the scale of the DSpark study. The main run initializes every trainable Compact parameter from scratch. The frozen Qwen3-8B model supplies the token embeddings, output projection, intermediate features and distribution at each prediction position. Compact generates seven proposals at once. Each proposal receives an additive correction from its preceding token. During training the preceding token comes from the stored reply. During validation Compact uses its own preceding prediction.
+
+### What changes from the earlier Compact run
+
+The earlier Compact checkpoint used 36,864 reply presentations in 4,608 updates. The new training run uses 512 conversations per update. Conversations may include multiple assistant turns. The trainer uses all complete batches from ten independent permutations of 1,197,236 source rows. Identical user messages can occur in several source rows. The six source shards contain 754,901 distinct normalized system and user histories across 583,838 related families. The family audit found zero matches to 67,952 protected groups. These checks cover the recorded splits and normalization rules. A separate benchmark audit must test paraphrases and later additions.
+
+| Quantity | Value |
+| --- | ---: |
+| Trainable parameters | 68,254,720 |
+| Qwen decoder outputs, indexed from zero | 1, 17, 33 |
+| History before the confirmed token | 32 feature rows |
+| Mixer layers, width, heads and feed-forward width | 2, 1,024, 16, 3,072 |
+| Predecessor correction rank | 128 |
+| Maximum input length per conversation | 4,096 tokens |
+| Number of assistant turns in the index | 1,557,554 |
+| Assistant tokens in the index | 1,016,986,344 |
+| Permutation seeds | 42 through 51 |
+| Optimizer steps per epoch | 2,338 |
+| Rows in the incomplete batch omitted after each shuffle | 180 |
+| Total optimizer steps | 23,380 |
+| Total conversation presentations | 11,970,560 |
+| Input tokens across all scheduled presentations | 11,995,878,440 |
+| Assistant tokens across all scheduled presentations | 10,168,274,433 |
+| Prediction starts across all scheduled presentations | 4,593,920,380 |
+
+The signed 4,096-token records include 1,190,971 distinct token sequences with their assistant masks. Only 6,265 rows repeat an entire signed sequence. A shared prompt can lead to a different reply. The distinction matters when counting how many targets the drafter learns from.
+
+The main run draws about 4.59 billion prediction starts across ten passes. Those draws include repeated positions. Under uniform sampling without replacement within each visit and independent visits, the expected number of distinct starts is 922.6 million. The calculation groups byte-identical signed sequences. For $m$ eligible pairs and $v$ visits, each pair has probability $1-(1-\min(512,m)/m)^v$ of appearing at least once.
+
+The source is Open-PerfectBlend with regenerated Qwen3-8B non-thinking replies. The primary response release identifies its model family and sampling settings. Its generation record leaves the original model revision unspecified. The training script pins the teacher used to recompute the distributions to `b968826d9c46dd6066d109eabc6255188de91218`. The index contains 988 assistant turns from the separate greedy fallback. Training preserves the existing split and screening decisions.
+
+### How a conversation contributes to the loss
+
+1. For each conversation, draw up to 512 distinct starts using random ranks among pairs of adjacent assistant tokens. Seed the CPU generator with 42 plus the row's position across full permutations. The first token of the pair is the confirmed token. The second is the first prediction target.
+2. Score the next seven positions through the end of the assistant turn. Stop each window at the first gap. Two nearby windows can score the same target token at different distances from the confirmed token.
+3. For each valid position, compute the forward KL divergence from the teacher distribution to the draft. Add cross-entropy for the teacher's greedy choice and cosine distance between the predicted and teacher hidden states. Use coefficients 0.75, 0.25 and 0.25, respectively.
+4. Starting at position zero, multiply the loss by $\exp(-j/2.5)$. Give the first prediction a further factor of 1.5. After the first disagreement between a stored answer and a teacher choice in that window, give subsequent predictions a further factor of 0.25. Divide the sum by the sum of valid weights in that conversation.
+5. Average 512 conversation gradients using FP32 accumulation. Clip the global gradient norm to one. Update FP32 masters and moments with AdamW, betas 0.9 and 0.999, epsilon $10^{-8}$ and zero weight decay. Copy the resulting parameters to the BF16 drafter. Increase the learning rate linearly to 0.0006 over 935 updates. Then apply cosine decay to zero at update 23,380.
+
+The [DeepSpec Qwen3-8B configuration](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/config/dspark/dspark_qwen3_8b.py) supplies the main scale and learning-rate settings. The [trainer](https://github.com/deepseek-ai/DeepSpec/blob/005e03b81cec38b7da6399833d609ee89a2587f2/deepspec/trainer/base_trainer.py#L89-L95) drops the incomplete batch. Our run uses the screened local corpus, CPU sampling, FP32 gradient accumulation, a closed-form schedule and Compact's prefix-weighted objective. These choices define a controlled experiment. The data and training implementation differ from the original DSpark run.
+
+### Reproduce and verify the training schedule
+
+1. From the staged release, set `root` to the training directory and `private` to the private research directory. Set `base` to the parent of `inputs` and `approved`. Set `reference` to the directory containing the public response manifest and membership table. On a CPU allocation, run the integrity checks and inspect the three context limits. Use release `9140581fa6047a715b11d911949c2f0d66775e3c` for training and the matching evaluation revision for the candidate reader.
+
+```bash
+python="$root/envs/baselines-torch291-cu126/bin/python"
+export HPML_TRAIN_ROOT="$root" HPML_INPUTS="$base/inputs" PYTHONPATH=".:tests"
+export OMP_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1
+"$python" -B -m unittest test_h100_corpus test_h100_exposure test_h100_families \
+    test_h100_models test_h100_storage test_h100_state test_h100_train
+"$python" -B -m training.reuse.h100_exposure "$base/inputs"
+"$python" -B -m training.reuse.h100_families --root "$root" --base "$base" --reference "$reference"
+```
+
+2. For a fresh run, use a new output directory. Pin the H100 node so requeueing keeps the same GPU model. The job stages the checked weights and token files in node-local scratch. The following command selects the H100 PCIe node and permits Slurm to shorten a restartable allocation for backfill.
+
+```bash
+out="$private/training/compact-s42"
+run=training/reuse/h100_train.sbatch
+opts=(--parsable --output="$private/logs/%x-%j.log" --nodelist=ins048 \
+      --partition=burst --qos=burst --time=14-00:00:00 --time-min=01:00:00)
+sbatch "${opts[@]}" "$run" compact "$out" --fresh 23380
+```
+
+3. During training, inspect `events.jsonl` for the device UUID, initialization, early validation, step-one reload and full-length memory check. The trainer compares the first 1, 8, 32 and 64 updates with an independent reconstruction of the scored token IDs, masks and positions. The memory check uses resident AdamW state and contributes zero updates. Each validation compares a fresh seven-token proposal against the streamed greedy continuation on the same 128 selection windows.
+4. After an interruption, check `latest.json` for the last committed step. The trainer rotates two restart files, checks the replacement and records the SHA-256 digest in the restart receipt. The trainer saves the validated optimizer state before it publishes each frozen model. When a run resumes, the trainer verifies the restart, reconstructs the exposure record and completes any interrupted milestone from the saved parameters. The trainer also checks the bytes of every saved parameter and transfer code against the active model. A Slurm time warning requests continuation only after saving progress. When a manual continuation is needed, confirm the previous job has ended and use the same release, hardware and output directory with `--resume`.
+
+```bash
+sbatch "${opts[@]}" "$run" compact "$out" --resume 23380
+```
+
+5. Before an inference comparison, verify the selected snapshot and its receipt. The trainer preserves BF16 candidates at updates 64, 256 and 935 and at each epoch boundary. Each candidate excludes the optimizer. The final training record requires a validated candidate at update 23,380. For matched controls, select `dspark`, `dflash` or `dspine`. Use a separate directory with sufficient quota. Pass the path to Compact's `exposure.json` as the fifth argument. These controls use seven proposals and each model's own objective. The released checkpoints remain separate deployment comparisons. The 128 validation windows measure learning. Claims about speed or GPU seconds per correct answer require timed generation of complete responses on the same physical accelerator.
+
+### Evaluate the final model on different conversation families
+
+For a direct comparison of the two training runs, use the earlier 4,608-update Compact checkpoint and the final model at update 23,380. Both models see identical frozen Qwen features and the same confirmed token. Each model predicts seven tokens with its own preceding predictions. Qwen generates the reference greedily from the original context. The score counts consecutive matches up to and including a matching stop token. The comparison measures the combined effect of changes to the corpus, optimization schedule and sampling.
+
+Each model also constructs a 31-node tree from the same seven predictions. We measure the longest path that matches Qwen. The difference between the tree gain and the chain gain tests whether training changes the value of branching. All proposal scores exclude the guaranteed target token.
+
+The program reconstructs five earlier development panels. The panels cover 704 distinct turns in 695 families. It excludes those families, conversations and exact prompt matches, then requires seven recorded continuation positions at the predetermined cut. The resulting 497 distinct prefixes come from 328 families. The separate final benchmark remains reserved.
+
+For each family, average the change in consecutive matches over its eligible turns. Average those family means with equal weight. Report a 95% percentile interval from 10,000 paired resamples of families with seed 20261231. The first-token change and four length groups are secondary diagnostics. All 28 prefixes longer than 4,096 tokens come from UltraChat. The within-family comparison relates the change in that group to the change over 2,049 to 4,096 tokens for the same 16 families. Different turns can also differ in difficulty. A controlled length experiment requires varying the training cap on otherwise matched runs.
+
+1. In an allocated CPU job, verify the published milestone against the training signature, validation history, exposure hashes and exact BF16 layout. Supply the recorded checksum when checking a transferred snapshot.
+
+```bash
+python -B -m training.reuse.h100_candidate "$out" 23380 --sha256 "$expected"
+```
+
+2. For the paired quality comparison, set `HPML_TRAIN_ROOT` to the frozen data and model root and `HPML_VERIFIED_ROOT` to the private results root. Stage the evaluation revision in its own source directory. Set `match` to the earlier two-pass Compact run. Set `branch` to the membership directory for job 14394607. Set `states` to the trajectory split directory from revision `cca46ce`. The launcher accepts a completed training job through a Slurm dependency.
+
+```bash
+cd "$HPML_VERIFIED_ROOT/source/$evaluation"
+sbatch --dependency="afterok:$training_job" --kill-on-invalid-dep=yes \
+    --output="$HPML_VERIFIED_ROOT/logs/%x-%j.log" training/reuse/h100_compare.sbatch \
+    "$out" "$match" "$branch" "$states"
+```
+
+3. Inspect `comparison.json` for the exact checkpoint hashes, family counts and paired changes. Verify the stored digest against `pairs.json`. Interpret this study as a development check of proposal quality. Measure throughput and GPU seconds per correct answer separately with full responses and the same physical GPU across methods.
+
 ## Train Compact to reduce the remaining Qwen calls
 
 A correct extra token changes the point at which the next proposal starts. That change can skip a long, easy continuation. The experiment tests whether the expected cost of the remaining reply helps a drafter choose which errors to correct during training. The deployed model keeps the same architecture, seven prediction positions, recursive shortlist of 16 tokens and 31-node tree.
