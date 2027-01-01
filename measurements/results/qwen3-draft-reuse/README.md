@@ -1348,3 +1348,45 @@ Against native DSpine, grouped Golem took 1.85% more GPU time per correct answer
 In the [queue comparison](golem-queue-comparisons-14875070.csv), grouping saved 18.01% in one order and 17.18% in reverse order. Pooling total time and correct answers gives a 17.59% saving. Grouped Golem used 11.60% more time per correct answer than native DSpine. To draw level on time at equal grades, Golem needs to save 1.774 of its 17.071 seconds. With 268 calls, the required average saving is 6.62 ms per call. Both passes reuse one set of requests. They give us two observations of the same workload, so we report each order separately.
 
 Job `14871211` used commit `3b8712b1b9f3f1af1fa1de7f01ed988d3f642853`. Job `14875070` used commit `39f7d3b6165fa8b2c5be69d945f9eee11045f2b8`. Each aggregate file matches its completion record. Both runs use target revision `b968826d9c46dd6066d109eabc6255188de91218`.
+
+## Which changes reduce the cost of a correct answer?
+
+The [six comparisons](golem-ablations-24.csv) measure each change against its own baseline on the same card. Each study runs the same six groups of four development questions twice. A positive saving means the new method took less GPU time per correct answer. Each interval keeps both passes of each group together. Across the studies, we varied both the GPU and the driver.
+
+| Change | GPU | Tokens per second | GPU seconds per correct answer | Saving with paired 95% interval |
+| --- | --- | ---: | ---: | ---: |
+| Interleave pairs of verification tiles | A6000 | 665.41 to **732.35** | 0.518 to **0.471** | 9.14% [7.58%, 11.10%] |
+| Combine verification attention across requests | A6000 | 667.01 to **671.65** | 0.517 to **0.513** | 0.69% [0.58%, 0.86%] |
+| Use one 128-row tile for large projections | A6000 | 664.11 to **742.06** | 0.519 to **0.464** | 10.50% [8.78%, 12.72%] |
+| Use one 128-row tile for large projections | L40S | 759.24 to **784.79** | 0.442 to **0.428** | 3.26% [2.72%, 4.06%] |
+| Restrict draft scoring to 32,768 tokens | A6000 | **667.25** to 655.80 | **0.516** to 0.525 | −1.75% [−9.63%, 3.89%] |
+| Group vocabulary projection in Compact at step 4,608 | A6000 | 215.44 to **227.70** | 1.599 to **1.513** | 5.38% [4.50%, 6.53%] |
+
+The larger tiles save more time when three or four requests remain active. With four requests, the A6000 required 49.53 ms for the original verification and 36.19 ms with a single wide tile. The L40S required 32.33 and 28.50 ms. These measurements hold the first proposal trees fixed. The table includes all later calls, including calls with fewer active requests.
+
+The restricted draft vocabulary lowered the number of scores computed from 4.31 billion to 1.01 billion. It changed the proposals on 19 of 24 questions. Golem needed 432 verification calls compared with 400 for the complete vocabulary. We retained the complete vocabulary for the joint experiments. The Compact change reduced the number of output projections from 3,800 to 1,552. Both versions produced identical proposals, accepted lengths and final tokens.
+
+### Why each device needs a separate Qwen reference
+
+Jobs `14871689`, `14874375` and `14876926` produced identical references on A6000s. The L40S job `14876262` used the same code as `14876926`, the same prompts, target revision, CUDA runtime and Torch version. Only eight of 24 answers matched across the two setups. One grade changed. Each A6000 reference produced 7,581 tokens with 22 correct answers. The L40S produced 7,724 tokens with 23 correct. Both variants within each comparison preserved every reference token. The two setups use different GPU models and driver versions, so the cross-device comparison cannot isolate either cause.
+
+### How proposal depth limits the number of rounds
+
+Compact at step 4,608 accepted 2.99 draft tokens per active request step across fixed groups. Grouped Golem accepted 15.55. Both use 31 proposed nodes. Compact can extend a path through seven consecutive positions. Grouped Golem can extend a path through 31 positions. More alternatives at a given position can improve the chance of acceptance while leaving the maximum path length unchanged.
+
+For an answer of length $L$, the initial prompt computation supplies the first token. A verifier can then accept at most $d$ proposals and supply one additional target token in each round. Even a perfect drafter needs at least $\lceil (L-1)/(d+1)\rceil$ visits. For example, a 238-token answer needs 30 visits at depth seven or 15 visits at depth 15.
+
+In fixed groups, each group needs at least the largest count of its four members. For a queue with immediate refill, we assign each next request to the first available slot. Increasing a service time increases or preserves every sorted slot availability time. Applying that observation at every admission proves that perfect service lengths give a lower bound for each order. An unrestricted ordering also needs at least the largest individual count and the sum of all counts divided by four, rounded up.
+
+The [depth calculation](golem-depth-bounds.csv) uses identical prompt and answer tokens from the controlled portions of five runs. Each row covers one pass. The fixed groups were identical in both passes. The queue used opposite orders.
+
+| Draft depth | Minimum individual visits | Minimum fixed group rounds | Minimum queue rounds in forward order | Minimum queue rounds in reverse order |
+| ---: | ---: | ---: | ---: | ---: |
+| 7 | 957 | 355 | 255 | 259 |
+| 15 | 484 | 179 | 129 | 131 |
+| 23 | 324 | 119 | 87 | 88 |
+| 31 | 247 | 92 | 66 | 67 |
+
+Grouped Golem took 201 rounds in fixed groups and 125 and 143 in the queue. For equal decoding time after prefill, even a perfect seven-position path needs an average round time at most 201/355 of Golem’s in fixed groups. Compact therefore needs at least a 43.38% reduction in average time per round. The bound concerns rounds. Latency depends on the proposal, verification and scheduling costs of each round. The earlier [extension experiment](compact-depth-14455883.csv) kept the first seven predictions fixed and granted free correct continuations. The calculation here allows even the first seven predictions to become perfect.
+
+The [cost exporter](../../../training/reuse/golem_ablation.py) checks the recorded totals and paired intervals. The [depth calculation](../../../training/reuse/golem_depth_bound.py) verifies each timing file, compares all input and output tokens and exports aggregate counts. CPU job `14877659` used the controlled evidence from `14876149`, `14871211`, `14875070`, `14871689` and `14876926`. CPU job `14877728` reproduced the paired cost table.
