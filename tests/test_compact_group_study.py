@@ -52,7 +52,10 @@ class CompactStudy(TestCase):
             result.hidden_states = (None, x, -x)
             return result
 
-        with patch("test_paired_decode.output", features), patch.object(golem_study, "ReplayClock", Clock), \
+        shapes = []
+        head = states[0].head
+        with head.register_forward_pre_hook(lambda module, x: shapes.append(tuple(x[0].shape))), \
+                patch("test_paired_decode.output", features), patch.object(golem_study, "ReplayClock", Clock), \
                 patch.object(golem_study, "measure", side_effect=lambda *a, **k: measure(*a, **k, sync=lambda: None)):
             golem_study.evaluate(self.root, engine, data, prompts, drafts, {32}, group,
                                  methods=METHODS, grouped_method=GROUPED)
@@ -60,6 +63,18 @@ class CompactStudy(TestCase):
         audits = golem_study.read_rows(self.root/"paths.jsonl")
         result = reconcile(data, rows, audits, lambda *_: "correct")
         self.assertEqual((len(rows), len(audits)), (30, 15))
+        expected = []
+        for r in rows + audits:
+            if r["method"] == SERIAL:
+                continue
+            lengths = list(map(len, r["steps"] if "steps" in r else r["events"]))
+            for i in range(max(lengths)):
+                live = sum(length > i for length in lengths)
+                if r["method"] == GROUPED and live > 1:
+                    expected.append((7*live, head.in_features))
+                else:
+                    expected.extend([(1, 7, head.in_features)]*live)
+        self.assertEqual(shapes, expected)
         self.assertTrue(all(c["identical"] and c["exact_references"] for c in result["comparisons"]))
         control, treatment = result["stats"]["measured"][-2:]
         self.assertLess(treatment["draft_head_calls"], control["draft_head_calls"])
