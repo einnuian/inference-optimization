@@ -1927,6 +1927,25 @@ Each `*_by_*` table counts transfers by the signs of the first quantity (rows) a
 
 Live cache behavior at new offsets, support for unequal widths and GPU time require separate checks.
 
+#### Bound repeated exchanges through the end of each answer
+
+Add `--bound` to the command above to compute the best feasible schedules for each quartet. Each round permits either 32 rows per live request or one directed exchange. As requests finish, the same rule applies to the remaining owners. A single owner must keep 32 rows. Each search minimizes one quantity, either rounds or total live request visits. The two minima can come from different schedules.
+
+The search state contains the four current answer offsets. Two routes that reach the same offsets have identical feasible continuations on the recorded grids. For each objective the search keeps the cheaper prefix. A suffix that keeps the original widths gives a feasible upper bound. To get a lower bound, give each owner free width choices while any other owner could still be present. The longest possible remaining route of a partner determines this window. After that window, force width 32. The search checks its best schedule by replaying every transfer and stops when no unexplored route can improve it. If the state limit interrupts the proof, the program raises an error.
+
+**The best schedule with future knowledge saved 11 of 198 rounds for Golem and 30 of 772 for Compact.** The table shows sums over six groups of four development answers. Golem uses released DSpine with 31 positions. Compact uses the earlier seven-position checkpoint at update 4,608.
+
+| Drafter and answer limit | Fixed rounds | Mass | History | Lag | Minimum rounds | Fixed visits | Minimum visits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Golem, complete | 198 | 202 | 200 | 198 | 187 | 454 | 428 |
+| Compact, complete | 772 | 771 | 765 | 751 | 742 | 1,895 | 1,832 |
+| Golem, 128 tokens | 68 | 65 | 66 | 66 | 59 | 202 | 185 |
+| Compact, 128 tokens | 246 | 245 | 244 | 240 | 235 | 832 | 805 |
+
+The Golem mass rule saved three rounds on the shorter responses and added four on complete answers. For Compact the lag rule saved 21 rounds on complete answers and increased visits from 1,895 to 1,908. Each visit uses 32 verifier rows on average. The cost per round depends on how many owners remain active. These counts alone cannot determine elapsed time or GPU seconds per correct answer.
+
+In CPU job 14874736, the recorded reference and teacher-forced prediction differed at 26 of 7,581 token positions. For DSpine, all four audited baseline routes matched the recorded GPU traces in scores, candidates, trees and advances. The repeated exchanges use recorded grids at additional offsets. The results describe this fixed set of development answers and this family of allocations.
+
 ### Estimate how much one extra token can change the remaining calls
 
 1. Use the full math and Compact grids from the preceding study. Stage revision `f563b797514a99954c2429aeea669297e5a85742` with the verification instructions. Set `states` to the original directory of Qwen captures and `log` to the private Slurm log pattern.
