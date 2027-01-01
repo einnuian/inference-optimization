@@ -80,18 +80,18 @@ def draft_checks(engine, group, warm):
     return records
 
 
-def warmup(engine, drafts, warm, eos, group, *, methods=METHODS):
+def warmup(engine, drafts, warm, eos, group, *, methods=METHODS, grouped_method=BATCHED):
     """Check the complete visible response on each of four singletons and one quartet."""
     hashes = {}
     for name, layout in methods.items():
-        batched = group if name == BATCHED else None
+        batched = group if name == grouped_method else None
         batch, _ = generate(engine, warm, drafts[name], layout, 64, eos, audit=True, group=batched)
         single = []
         for prompt in warm:
             (item,), _ = generate(engine, [prompt], drafts[name][:1], layout, 64, eos,
                                   audit=True, group=batched)
             single.append(item)
-        if name != BATCHED and single != batch:
+        if name != grouped_method and single != batch:
             raise ArithmeticError("The control changed its path across loads")
         if [ids for ids, _ in batch] != [ids for ids, _ in single]:
             raise ArithmeticError("Warmup produced different tokens across loads")
@@ -214,7 +214,7 @@ def validate(folder, data, rows, checks):
         raise ArithmeticError("Reconstructed paths, acceptance or component costs changed")
 
 
-def evaluate(folder, engine, data, prompts, drafts, eos, group, *, methods=METHODS):
+def evaluate(folder, engine, data, prompts, drafts, eos, group, *, methods=METHODS, grouped_method=BATCHED):
     answers = {}
     for audit, path in ((False, "timing.jsonl"), (True, "paths.jsonl")):
         with (folder/path).open("x") as stream:
@@ -224,7 +224,7 @@ def evaluate(folder, engine, data, prompts, drafts, eos, group, *, methods=METHO
                     break
                 inputs = [prompts[i] for i in indices]
                 args = (engine, inputs, drafts[name][:len(inputs)], methods[name], data["cap"], eos)
-                batched = group if name == BATCHED else None
+                batched = group if name == grouped_method else None
                 if audit:
                     observe = ReplayClock()
                     batch, _ = generate(*args, audit=True, group=batched, observe=observe)
