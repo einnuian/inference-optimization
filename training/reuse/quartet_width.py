@@ -60,8 +60,8 @@ def compile_answer(item):
         raise ValueError("Search must return nodes in descending path probability")
     gain = mass.exp().view(n, 8, 8).sum(-1)
     advance = torch.minimum(hit.long().cumsum(-1)[:, 7::8], remaining[:, None])
-    # Check the original route and three independently sized fixed-width searches.
-    for width in (8, 16, 32, 64):
+    # Check the original route and four independently sized fixed-width searches.
+    for width in (8, 16, 32, 48, 64):
         other = tree if width == 64 else reference(logp, width-1)
         checks = progress_on_reference(other, target, remaining)
         if not torch.equal(advance[:, width//STEP-1], checks):
