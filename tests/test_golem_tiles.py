@@ -27,7 +27,7 @@ class FixtureEngine(Engine):
         return outputs
 
 
-def fixture(n):
+def fixture(n, graph=tiles.tile_graph):
     template, prompts = system()
     engine = FixtureEngine()
     engine.banks = template.banks
@@ -35,15 +35,16 @@ def fixture(n):
         bank.storage = bank.storage.float()
     prompts[1] = torch.tensor([[25]])
     prompts = [torch.cat([torch.tensor([[i]]), p], dim=1) for i in range(n//4) for p in prompts]
-    data = dict(count=n, methods=list(tiles.ARMS), layouts={k: [32, True] for k in tiles.ARMS},
+    data = dict(count=n, methods=list(graph.VARIANTS), layouts={k: [32, True] for k in graph.VARIANTS},
                 cap=44, eos=[32], inputs=[p[0].tolist() for p in prompts],
-                program="golem-tiles-v1", paths={"target": "/scratch/"+tiles.TARGET})
-    refs = {name: copy(engine) for name in tiles.ARMS}
+                program=graph.PROGRAM, component_clocks=graph.COMPONENTS,
+                paths={"target": "/scratch/"+tiles.TARGET})
+    refs = {name: copy(engine) for name in graph.VARIANTS}
     return data, refs, prompts
 
 
-def simulate(folder, n):
-    data, engines, prompts = fixture(n)
+def simulate(folder, n, graph=tiles.tile_graph):
+    data, engines, prompts = fixture(n, graph)
 
     def timed(engine, *args):
         ticks = count()

@@ -9,7 +9,7 @@ _DRAWS = 10_000
 _ARMS = ("baseline", "interleaved")
 
 
-def schedule(n_groups, repeats):
+def schedule(n_groups, repeats, *, arms=_ARMS):
     """Yield zero-based repeats and groups, reversing each group's order every second pass."""
     if type(n_groups) is not int or n_groups < 1:
         raise ValueError("Expected a positive integer group count")
@@ -23,7 +23,7 @@ def schedule(n_groups, repeats):
         for offset in (0, 1):
             rng.shuffle(groups)
             for group in groups:
-                order = _ARMS[::-1] if (group in reverse) != bool(offset) else _ARMS
+                order = arms[::-1] if (group in reverse) != bool(offset) else arms
                 yield rep + offset, group, order
 
 
@@ -39,7 +39,7 @@ def _totals(sample):
     return a, b, speedup
 
 
-def summarize(pairs):
+def summarize(pairs, *, arms=_ARMS):
     """Supply one pair of repeat means per distinct quartet.
 
     Each bootstrap draw samples whole quartets with replacement. The interval
@@ -61,5 +61,5 @@ def summarize(pairs):
         rng = random.Random(_SEED)
         draws = sorted(_totals(rng.choices(pairs, k=n))[2] for _ in range(_DRAWS))
         interval = [draws[math.ceil(p * _DRAWS) - 1] for p in (0.025, 0.975)]
-    return dict(n_pairs=n, baseline_ms=a / n, interleaved_ms=b / n,
-                speedup=speedup, speedup_ci95=interval)
+    return {"n_pairs": n, f"{arms[0]}_ms": a / n, f"{arms[1]}_ms": b / n,
+            "speedup": speedup, "speedup_ci95": interval}

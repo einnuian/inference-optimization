@@ -13,12 +13,26 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 2 || ( ${1:-} != 4 && ${1:-} != 24 ) || -z ${2:-} ]]; then
+usage() {
     echo "Usage: sbatch training/reuse/golem_tiles.sbatch {4|24} PANEL" >&2
+    echo "       sbatch training/reuse/golem_tiles.sbatch --private-attention 4 PANEL" >&2
+    echo "       sbatch training/reuse/golem_tiles.sbatch --private-attention 24 PANEL PILOT_DIR" >&2
     exit 2
+}
+
+mode=tiles
+if [[ ${1:-} == --private-attention ]]; then
+    mode=private-attention
+    shift
 fi
+[[ ( ${1:-} == 4 || ${1:-} == 24 ) && -n ${2:-} ]] || usage
 count=$1
 panel=$2
+if [[ $mode == private-attention && $count == 24 ]]; then
+    [[ $# == 3 && -n ${3:-} ]] || usage
+else
+    [[ $# == 2 ]] || usage
+fi
 if [[ ${SLURM_GPUS_ON_NODE:-1} != 1 || ! ${CUDA_VISIBLE_DEVICES:-} =~ ^([0-9]+|GPU-[[:xdigit:]-]+)$ ]]; then
     echo "Allocate one visible GPU." >&2
     exit 2
@@ -39,7 +53,7 @@ export REUSE_COMMIT=${PWD##*/}
 test "$PWD" -ef "$private/source/$REUSE_COMMIT"
 test -s "$panel/panel.json"
 sha256sum --check --quiet release.sha256
-out="$private/runs/$REUSE_COMMIT/tiles-$count-$gpu-$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
+out="$private/runs/$REUSE_COMMIT/$mode-$count-$gpu-$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
 [[ ! -e $out && ! -L $out ]]
 [[ $TMPDIR == /local/slurm-job-* && -O $TMPDIR && ! -L $TMPDIR ]]
 work=$(mktemp -d "$TMPDIR/hpml-golem-tiles.XXXXXXXX")
@@ -53,8 +67,19 @@ export HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DISABLE
 
 echo "Allocation $SLURM_JOB_ID on $(hostname), source $REUSE_COMMIT"
 nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv,noheader
-OMP_NUM_THREADS=1 "$python" -B -m unittest test_stage_teacher test_packet_checks test_packet_decode \
-    test_interleaved_matmul test_tile_pairs test_tile_graph test_golem_tiles
+tests=(test_stage_teacher test_packet_checks test_packet_decode
+       test_interleaved_matmul test_tile_pairs test_tile_graph test_golem_tiles)
+module=training.reuse.golem_tiles
+args=(measure --root "$work/inputs" --study "$panel" --count "$count" --gpu "$gpu" --out "$out")
+if [[ $mode == private-attention ]]; then
+    module=training.reuse.golem_private
+    tests+=(test_private_graph test_private_qwen test_private_checks test_private_launcher
+            test_private_kernels test_private_lockstep)
+    if [[ $count == 24 ]]; then
+        test -s "$3/complete.json"
+        args+=(--pilot "$3")
+    fi
+fi
+OMP_NUM_THREADS=1 "$python" -B -m unittest "${tests[@]}"
 "$python" -B -S training/reuse/stage_teacher.py "$root" "$work/inputs"
-"$python" -B -m training.reuse.golem_tiles measure --root "$work/inputs" --study "$panel" \
-    --count "$count" --gpu "$gpu" --out "$out"
+"$python" -B -m "$module" "${args[@]}"

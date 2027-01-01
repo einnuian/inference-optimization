@@ -19,6 +19,8 @@ from .rivals import load_rival
 
 TREE = (32, True)
 SERIAL = (1, False)
+PROGRAM = "golem-tiles-v1"
+COMPONENTS = False
 VARIANTS = ("baseline", "interleaved")
 
 
@@ -78,14 +80,27 @@ def validate(checks):
         if any(r["routed"] is not True or r["identical_cache"] is not True
                or r["identical_logits"] is not True for r in rows):
             raise ValueError("Expected explicit tree, cache and logit checks")
-    warm = checks["warm"]
-    if (set(warm) != {"serial", *VARIANTS}
-            or warm["baseline"] != warm["interleaved"]
+    validate_warm(checks["warm"], VARIANTS)
+
+
+def validate_warm(warm, variants):
+    if (set(warm) != {"serial", *variants}
+            or warm["baseline"] != warm[variants[1]]
             or set(warm["baseline"]) != {"ids", "path"}
             or warm["serial"] != warm["baseline"]["ids"]
             or any(type(h) is not str or not re.fullmatch("[0-9a-f]{64}", h)
                    for h in warm["baseline"].values())):
         raise ValueError("Warmup requires identical serial tokens and matching tree paths")
+
+
+def capture_drafts(root, data, net):
+    parts, revision = load_rival(root, "dspine", net)
+    if revision != Path(data["paths"]["dspine"]).name:
+        raise ValueError("Changed DSpine revision")
+    drafts = [GraphTree(parts, "dspine", DEEP, net, CAPACITY) for _ in range(4)]
+    for draft in drafts:
+        draft.capture()
+    return drafts
 
 
 @torch.inference_mode()
@@ -103,12 +118,7 @@ def prepare(root, data, net, warm, eos):
         for bank, start in zip(engine.banks, packet_checks.LENGTHS, strict=True):
             bank.storage[..., start:start+TREE[0], :].fill_(float("nan"))
         checks["groups"][name] = packet_checks.challenges(engine, warm, (TREE,))
-    parts, revision = load_rival(root, "dspine", net)
-    if revision != Path(data["paths"]["dspine"]).name:
-        raise ValueError("Changed DSpine revision")
-    drafts = [GraphTree(parts, "dspine", DEEP, net, CAPACITY) for _ in warm]
-    for draft in drafts:
-        draft.capture()
+    drafts = capture_drafts(root, data, net)
     checks["warm"] = _warmup(engines, drafts, warm, eos)
     validate(checks)
     return engines, drafts, checks

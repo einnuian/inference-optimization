@@ -1,4 +1,4 @@
-"""Compare two Qwen verifier grids while Golem uses the same DSpine draft."""
+"""Compare two Qwen verification schedules while Golem uses the same DSpine draft."""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +12,7 @@ from ..candidate_retention import sha_file, write_json
 from . import tile_graph
 from .artifacts import GPUS, TARGET, device_info, digest, read, source, target_model
 from .golem_joint import DEVICES, PROFILE
-from .golem_study import read_rows
+from .golem_study import ReplayClock, components, read_rows
 from .math_panel import CAP, grade, verified
 from .native_panel import finish, question_block, requests, validate_ids
 from .packet_decode import generate, measure, proposal
@@ -30,7 +30,7 @@ PROBES = 8
 INNER = 4
 
 
-def register(args):
+def register(args, graph=tile_graph):
     if args.count not in (4, 24) or args.gpu not in DEVICES:
         raise ValueError("Use the pilot or development quartets on an A6000, L40 or L40S")
     data = requests(args.root, args.study, args.count, PROFILE, mirrored=True)
@@ -40,8 +40,12 @@ def register(args):
             or max(map(len, data["inputs"] + data["warm"])) + CAP + 63 > CAPACITY):
         raise ValueError("Changed panel order, response limit or cache capacity")
     data.pop("mirrored")
-    data.update(program="golem-tiles-v1", methods=list(ARMS), layouts={k: list(LAYOUT) for k in ARMS},
+    data.update(program=graph.PROGRAM, methods=list(graph.VARIANTS),
+                layouts={k: list(LAYOUT) for k in graph.VARIANTS},
                 repeats=REPEATS, probes=PROBES, inner=INNER)
+    if graph.COMPONENTS:
+        data["component_clocks"] = True
+        data["pilot_lockstep"] = args.count == 4
     return data
 
 
@@ -59,8 +63,8 @@ def replay_ms(engine, blocks):
     return begin.elapsed_time(end) / INNER
 
 
-def probe_order(group, live):
-    for _, _, order in schedule(1, PROBES):
+def probe_order(group, live, arms=ARMS):
+    for _, _, order in schedule(1, PROBES, arms=arms):
         yield order if (group+live) % 2 else order[::-1]
 
 
@@ -84,6 +88,7 @@ def snapshot(engine, blocks):
 
 def probe(group, engines, prompts, drafts, cap, eos):
     """Hold the first real proposal trees fixed while varying active owners."""
+    arms = tuple(engines)
     base = engines["baseline"]
     active = [start(base, i, prompt, drafts[i], cap, eos) for i, prompt in enumerate(prompts)]
     if not all(q.active(cap, eos) for q in active):
@@ -94,18 +99,19 @@ def probe(group, engines, prompts, drafts, cap, eos):
     for live in range(1, 5):
         selected = owners(group, live)
         blocks = [items[i][0] for i in selected]
-        left, right = (snapshot(engines[name], blocks) for name in ARMS)
-        if any(not torch.equal(a, b) or not torch.isfinite(a).all() for a, b in zip(left, right, strict=True)):
+        left, right = (snapshot(engines[name], blocks) for name in arms)
+        if any(not torch.equal(a.view(torch.uint8), b.view(torch.uint8)) or not torch.isfinite(a).all()
+               for a, b in zip(left, right, strict=True)):
             raise ArithmeticError("First-tree hidden states, logits, tokens or cache writes changed")
         del left, right
-        for order in probe_order(group, live):
+        for order in probe_order(group, live, arms):
             ms = [replay_ms(engines[name], blocks) for name in order]
             samples.append(dict(owners=selected, order=list(order), ms=ms))
     return dict(group=group, trees=digest(trees), samples=samples)
 
 
 def trials(data):
-    for rep, group, order in schedule(data["count"]//4, REPEATS):
+    for rep, group, order in schedule(data["count"]//4, REPEATS, arms=tuple(data["methods"])):
         indices = list(range(4*group, 4*group+4))
         for name in order:
             yield dict(repeat=rep, group=group, method=name, indices=indices,
@@ -113,6 +119,8 @@ def trials(data):
 
 
 def evaluate(folder, engines, data, prompts, drafts):
+    if list(engines) != data["methods"]:
+        raise ValueError("Expected both registered verifiers in order")
     cap, eos = data["cap"], set(data["eos"])
     with (folder/"probes.jsonl").open("x") as stream:
         for g in range(data["count"]//4):
@@ -132,14 +140,21 @@ def evaluate(folder, engines, data, prompts, drafts):
             print("TIMED", key["repeat"], key["group"], key["method"], result["seconds"], flush=True)
     # Each arm replays all trees once after the uninstrumented timing passes.
     with (folder/"paths.jsonl").open("x") as stream:
-        for name in ARMS:
+        for name in data["methods"]:
             for i in range(0, len(prompts), 4):
-                batch, _ = generate(engines[name], prompts[i:i+4], drafts, LAYOUT, cap, eos, audit=True)
-                for j, (ids, events) in enumerate(batch):
-                    append(stream, dict(method=name, index=i+j, ids=ids, events=events))
+                clock = ReplayClock() if data.get("component_clocks") else None
+                batch, _ = generate(engines[name], prompts[i:i+4], drafts, LAYOUT, cap, eos,
+                                    audit=True, observe=clock)
+                if clock is None:
+                    for j, (ids, events) in enumerate(batch):
+                        append(stream, dict(method=name, index=i+j, ids=ids, events=events))
+                else:
+                    append(stream, dict(method=name, indices=list(range(i, i+4)),
+                                        ids=[x for x, _ in batch], events=[e for _, e in batch],
+                                        intervals=clock.intervals()))
 
 
-def probe_results(records, audits, count):
+def probe_results(records, audits, count, arms=ARMS):
     pairs = {n: [] for n in range(1, 5)}
     for group, row in zip(range(count//4), records, strict=True):
         quartet = audits[4*group:4*group+4]
@@ -147,25 +162,25 @@ def probe_results(records, audits, count):
         if row["group"] != group or row["trees"] != digest(trees) or len(row["samples"]) != 4*PROBES:
             raise ValueError("Changed development group, probe trees or sample count")
         for live in pairs:
-            totals = {name: [] for name in ARMS}
+            totals = {name: [] for name in arms}
             sample = row["samples"][(live-1)*PROBES:live*PROBES]
-            for item, order in zip(sample, probe_order(group, live), strict=True):
+            for item, order in zip(sample, probe_order(group, live, arms), strict=True):
                 if (item["owners"] != owners(group, live) or item["order"] != list(order)
                         or not all(map(duration, item["ms"]))):
                     raise ValueError("Changed active owners, crossover order or CUDA timing")
                 for name, ms in zip(order, item["ms"], strict=True):
                     totals[name].append(ms)
-            pairs[live].append([math.fsum(totals[name])/PROBES for name in ARMS])
-    return [dict(live=n, rows=32*n, **summarize(values)) for n, values in pairs.items()]
+            pairs[live].append([math.fsum(totals[name])/PROBES for name in arms])
+    return [dict(live=n, rows=32*n, **summarize(values, arms=arms)) for n, values in pairs.items()]
 
 
 def reconcile(data, rows, truth, audits, probes, grades):
-    count = data["count"]
+    count, arms = data["count"], tuple(data["methods"])
     if len(truth) != count or len(grades) != count:
         raise ValueError("Expected one serial answer and one grade per prompt")
     for ids in truth:
         validate_ids(ids, data["cap"], data["eos"])
-    times = [{name: [] for name in ARMS} for _ in range(count//4)]
+    times = [{name: [] for name in arms} for _ in range(count//4)]
     traces = {}
     for key, row in zip(trials(data), rows, strict=True):
         if (digest({k: row[k] for k in key}) != digest(key) or not duration(row["seconds"])
@@ -183,15 +198,22 @@ def reconcile(data, rows, truth, audits, probes, grades):
                 raise ValueError("Expected a 31-position draft")
             if ids != truth[i] or traces.setdefault((name, i), steps) != steps:
                 raise ArithmeticError("Generated tokens or accepted advances changed")
+    extra = {}
+    if data.get("component_clocks"):
+        if any(len(row["indices"]) != 4 for row in audits):
+            raise ValueError("Expected one replay clock per quartet")
+        extra["components"] = components(audits)
+        audits = [dict(method=r["method"], index=i, ids=ids, events=events)
+                  for r in audits for i, ids, events in zip(r["indices"], r["ids"], r["events"], strict=True)]
     paths(data, audits, truth, traces)
     for a, b in zip(audits[:count], audits[count:], strict=True):
         if digest(a["events"]) != digest(b["events"]):
-            raise ArithmeticError("Grid order changed a draft tree, verifier decision or advance")
-    verifier = probe_results(probes, audits, count)
-    paired = summarize([[1000*math.fsum(g[name])/REPEATS for name in ARMS] for g in times])
+            raise ArithmeticError("Verifier changed a draft tree, verifier decision or advance")
+    verifier = probe_results(probes, audits, count, arms)
+    paired = summarize([[1000*math.fsum(g[name])/REPEATS for name in arms] for g in times], arms=arms)
     tokens, correct = REPEATS*sum(map(len, truth)), REPEATS*grades.count("correct")
     totals = []
-    for name in ARMS:
+    for name in arms:
         seconds = math.fsum(t for g in times for t in g[name])
         live_calls = [0]*4
         for row in rows:
@@ -202,7 +224,7 @@ def reconcile(data, rows, truth, audits, probes, grades):
         totals.append(dict(method=name, requests=count*REPEATS, tokens=tokens, correct=correct,
                            calls_by_live={str(n): calls for n, calls in enumerate(live_calls, 1)},
                            seconds=seconds, tokens_s=tokens/seconds, gpu_s_correct=seconds/correct if correct else None))
-    return dict(grades=grades, totals=totals, end_to_end=paired, verifier=verifier)
+    return dict(grades=grades, totals=totals, end_to_end=paired, verifier=verifier, **extra)
 
 
 def score(args, data, rows):
@@ -212,13 +234,20 @@ def score(args, data, rows):
     tok = AutoTokenizer.from_pretrained(data["paths"]["target"], local_files_only=True, trust_remote_code=False)
     items = question_block(verified(args.root, tok, args.study), data["count"])
     grades = [grade(tok, ids, data["eos"], item.gold, data["cap"]) for item, ids in zip(items, truth, strict=True)]
-    stats = reconcile(data, rows, truth, read_rows(folder/"paths.jsonl"), read_rows(folder/"probes.jsonl"), grades)
+    audits = read_rows(folder/"paths.jsonl")
+    stats = reconcile(data, rows, truth, audits, read_rows(folder/"probes.jsonl"), grades)
     files = {name: sha_file(folder/name) for name in ("serial.json", "probes.jsonl", "paths.jsonl")}
+    if data.get("pilot_lockstep"):
+        from .private_lockstep import validate
+        receipt = read(folder/"lockstep.json")
+        validate(data["inputs"], audits[0], receipt)
+        stats["lockstep_rounds"] = len(receipt["rounds"])
+        files["lockstep.json"] = sha_file(folder/"lockstep.json")
     return dict(files=files, **stats)
 
 
 @torch.inference_mode()
-def run(args, data):
+def run(args, data, graph=tile_graph):
     source(args.root)
     info = device_info(args.gpu)
     info.update(method=data["program"], requests=digest(data), begin_ns=time.monotonic_ns())
@@ -230,18 +259,25 @@ def run(args, data):
     warm += [torch.cat([a, b], 1) for a, b in (warm, warm[::-1])]
     prompts = [torch.tensor([x], device="cuda") for x in data["inputs"]]
     net = target_model(data["paths"]["target"], disable_mmap=True)
-    engines, drafts, checks = tile_graph.prepare(args.root, data, net, warm, set(data["eos"]))
-    tile_graph.validate(checks)
+    engines, drafts, checks = graph.prepare(args.root, data, net, warm, set(data["eos"]))
+    graph.validate(checks)
     print("QUALIFIED", digest(checks), flush=True)
     info.update(setup_peak=torch.cuda.max_memory_allocated())
     torch.cuda.reset_peak_memory_stats()
     evaluate(args.out, engines, data, prompts, drafts)
     info.update(peak=torch.cuda.max_memory_allocated(), reserved=torch.cuda.max_memory_reserved())
+    if data.get("pilot_lockstep"):
+        torch.cuda.reset_peak_memory_stats()
+        from .private_lockstep import check
+        audit = read_rows(args.out/"paths.jsonl")[0]
+        receipt = check(engines, prompts, drafts, data["cap"], set(data["eos"]), audit)
+        write_json(args.out/"lockstep.json", receipt)
+        info.update(lockstep_peak_bytes=torch.cuda.max_memory_allocated())
     result = score(args, data, read_rows(args.out/"timing.jsonl"))
     finish(args.out, info, dict(qualification=checks, results=result))
 
 
-def verify(args, data):
+def verify(args, data, graph=tile_graph):
     original = read(args.out/"requests.json")
     info, rows, checks = unpack(args.out, digest(original))
     if (digest(relocate(data, original["paths"]["target"])) != digest(original)
@@ -250,7 +286,7 @@ def verify(args, data):
             or not all(info[k] for k in ("uuid", "slurm", "host", "driver"))
             or not 0 < info["begin_ns"] < info["end_ns"]):
         raise ValueError("Changed experiment, device, release or checkpoint")
-    tile_graph.validate(checks["qualification"])
+    graph.validate(checks["qualification"])
     result = score(args, data, rows)
     if digest(result) != digest(checks["results"]):
         raise ArithmeticError("Reconstructed results differ from the timing receipt")

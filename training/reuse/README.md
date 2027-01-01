@@ -1651,6 +1651,43 @@ sbatch --parsable --output="$log" "$run" 24 "$panel"
 
 7. In `results.verifier`, inspect the CUDA time at each active request count. Each probe uses the first proposal trees from a development quartet and rotates the selected requests across quartets. Before timing, the program checks every hidden state, logit, greedy token and new cache entry. A separate qualification covers all 15 active subsets and tests five projection shapes at 65, 96 and 128 rows. The probe runs eight paired trials. Within each trial, the program warms each graph once and times four replays per grid. The one- and two-request controls share the same graph. The probes measure graph execution on prepared inputs. Use the complete response timings to judge throughput.
 
+### Test grouped attention across private Golem requests
+
+**The grouped verifier launches three attention kernels per Qwen layer for two to four active requests.** The baseline launches three kernels per request. Both schedules share the same single-request graph. Each request keeps its own key and value cache, 32-row tree and absolute 64-position attention tiles. Both runs use the original projection grid and one DSpine draft per request.
+
+1. From the same verified release, compile both attention schedules on an allocated CPU worker. The compiler targets SM86, SM89 and SM90.
+
+```bash
+python="$root/envs/baselines-torch291-cu126/bin/python"
+"$python" -B -m training.reuse.compile_private
+```
+
+2. With the same panel and log settings, submit the four-question pilot.
+
+```bash
+run=training/reuse/golem_tiles.sbatch
+sbatch --parsable --output="$log" "$run" --private-attention 4 "$panel"
+```
+
+3. After the pilot prints `VERIFIED`, set `pilot` to its output directory under `$private/runs/$REUSE_COMMIT`. Submit the six development quartets. The launcher verifies the pilot again and records its receipt hash.
+
+```bash
+sbatch --parsable --output="$log" "$run" --private-attention 24 "$panel" "$pilot"
+```
+
+4. From the same release, set `result` and `gpu` to the development run directory and GPU label. Reconstruct the comparison with the persistent weights.
+
+```bash
+"$python" -B -m training.reuse.golem_private verify --root "$root" --study "$panel" \
+  --count 24 --gpu "$gpu" --out "$result" --pilot "$pilot"
+```
+
+5. In `checks.json`, compare `results.end_to_end` and `results.totals` across the two passes. The uninstrumented wall clock covers prefill through the last token. Separate replays record `results.components` by active request count. The CUDA stream and host clocks overlap.
+
+Both runs check every nonempty subset of the four owners and three reordered groups on two synthetic trees per owner. The first real trees also undergo byte checks at each live count. Each timed answer must reproduce serial Qwen. Separate audits reconstruct the trees and accepted advances for every prompt.
+
+The pilot adds a final replay that compares all hidden states, logits, proposed cache rows and committed prefixes after every step. The replay also checks that idle banks stay unchanged. `lockstep.json` records the owner order and committed lengths for each round. The pilot records the peak allocated bytes for this replay separately in `complete.json`.
+
 ### Choose the DSpine tree width for each number of active requests
 
 A wider proposal can save a Qwen call when the correct continuation appears on an extra branch. The wider call also costs more work. The experiment tests whether matching the width to the number of active requests reduces GPU seconds per correct answer on one physical card.
