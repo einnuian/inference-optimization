@@ -131,17 +131,27 @@ def aggregate(groups):
                                    active=sum(s.floor_active for s in studies)))
 
 
-def screen(model, cap, items):
+def screen(model, cap, items, *, bound=False):
     ordered = sorted(items, key=lambda x: x.key)
     if ([(x.key, x.stratum) for x in ordered] != [(i, str(i % 4)) for i in range(24)]
             or (model, cap) not in PUBLISHED):
         raise ValueError("Expected the registered 24 development answers")
     answers = [compile_answer(x) for x in ordered]
-    result = aggregate([answers[i:i+4] for i in range(0, 24, 4)])
+    groups = [answers[i:i+4] for i in range(0, 24, 4)]
+    result = aggregate(groups)
     actual = (result["keep"]["rounds"], result["keep"]["active"],
               result["eligible"], result["transfers"])
     if actual != PUBLISHED[model, cap]:
         raise ValueError("The fixed-width control differs from the published route")
+    if bound:
+        from .row_exchange_bound import certify
+        result["optimal"] = [certify(g) for g in groups]
+        for i, key in enumerate(("rounds", "active")):
+            exact = sum(o[key][key] for o in result["optimal"])
+            if (not result["relaxed_floor"][key] <= exact <= result["keep"][key]
+                    or any(exact > c[key] for c in result["repeated"].values())
+                    or sum(o["keep"][i] for o in result["optimal"]) != result["keep"][key]):
+                raise ArithmeticError("Search certificate disagrees with replay")
     return dict(model=model, horizon=cap, **result)
 
 
@@ -171,6 +181,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("root", "study", "reference", "grids"):
         parser.add_argument("--"+key, type=Path, required=True)
+    parser.add_argument("--bound", action="store_true", help="Certify the repeated-transfer optima")
     args = parser.parse_args()
     for shard, expected in enumerate(BASE):
         if sha_file(args.grids/f"part-{shard:02}"/"complete.json") != expected:
@@ -179,7 +190,7 @@ def main():
         tables, source = math_tables(args)
     print(json.dumps(dict(source=provenance(source)), sort_keys=True), flush=True)
     for model, cap in PUBLISHED:
-        print(json.dumps(screen(model, cap, tables[model, cap]), sort_keys=True), flush=True)
+        print(json.dumps(screen(model, cap, tables[model, cap], bound=args.bound), sort_keys=True), flush=True)
 
 
 if __name__ == "__main__":
