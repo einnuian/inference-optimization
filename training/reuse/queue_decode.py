@@ -24,23 +24,33 @@ def check_shape(mode, widths):
         raise ValueError("Unexpected verification policy")
 
 
-def step(engine, active, width, mode, cap, eos, audit, finished):
-    if mode == "tree":
-        for q in active:
-            q.draft.width = width
-    items = [proposal(engine, q, width, mode=="tree") for q in active]
+def step(engine, active, width, mode, cap, eos, audit, finished, *, group=None):
+    if group is None:
+        if mode == "tree":
+            for q in active:
+                q.draft.width = width
+        items = [proposal(engine, q, width, mode=="tree") for q in active]
+    else:
+        items = []
+        for q, prepared in zip(active, group(active), strict=True):
+            if prepared is None:
+                raise ValueError("Missing grouped tree proposal")
+            items.append(proposal(engine, q, width, mode=="tree", prepared=prepared))
     return verify_blocks(engine, active, items, cap, eos, True, audit, finished)
 
 
 @torch.inference_mode()
-def run(engine, inputs, drafts, mode, widths, cap, eos, *, audit=False, limit=None,
+def run(engine, inputs, drafts, mode, widths, cap, eos, *, audit=False, limit=None, group=None,
         clock=time.perf_counter, sync=torch.cuda.synchronize):
     """Include prompt processing and all waits in the common request clock.
 
+    A group proposes one 31-node tree per active owner in ascending slot order.
     A calibration run stops at the first slot departure or the fixed probe limit.
     Only complete runs can contribute to speed, cost, or answer quality.
     """
     check_shape(mode, widths)
+    if group is not None and (mode != "tree" or tuple(widths) != CHAIN or not callable(group)):
+        raise ValueError("Grouped drafting requires a callable and fixed 31-node trees")
     n = len(inputs)
     if (n < 1 or len(engine.banks)!=4 or len(drafts)!=4
             or any((d is None)!=(mode=="serial") for d in drafts)
@@ -84,7 +94,7 @@ def run(engine, inputs, drafts, mode, widths, cap, eos, *, audit=False, limit=No
             break
         w = widths[live-1]
         t = clock()-before
-        step(engine, batch, w, mode, cap, eos, audit, finish)
+        step(engine, batch, w, mode, cap, eos, audit, finish, group=group)
         active = {o: v for o,v in active.items() if v[1].active(cap, eos)}
         if limit and (len(calls)+1==limit or len(active)!=live):
             # Charge deferred writes to the last calibration step.
