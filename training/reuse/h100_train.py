@@ -178,11 +178,18 @@ def audit(p):
         raise ValueError("Final token or anchor count differs from the scheduled exposure")
 
 
-def record(folder, spec, p, update, emit):
-    info = st.save(folder, spec, p, update)
+def publish_progress(folder, spec, p, info):
+    if info["step"] != p["step"] or info["progress_sha256"] != digest(p):
+        raise ValueError("Restart and validated exposure do not match")
     write_json(folder / "exposure.json", dict(signature=spec, progress=p,
                                               progress_sha256=info["progress_sha256"]))
-    emit(event="restart", **info)
+
+
+def record(folder, spec, p, update, emit):
+    start = time.monotonic()
+    info = st.save(folder, spec, p, update)
+    publish_progress(folder, spec, p, info)
+    emit(event="restart", seconds=time.monotonic() - start, **info)
 
 
 def run(args, spec, model, teacher, train, valid, reference, update, emit):
@@ -199,7 +206,11 @@ def run(args, spec, model, teacher, train, valid, reference, update, emit):
     space = reserve(folder, update, first)
     emit(event="start", step=step, until=args.until, parameters=update.size,
          resume=args.resume, quota=space, signature=spec, corpus=train.summary)
-    if not args.resume:
+    if args.resume:
+        # A hard stop can occur after latest.json and before exposure.json.
+        # Rebuild the latter from the already verified restart before freezing.
+        publish_progress(folder, spec, p, read(folder / "latest.json"))
+    else:
         record(folder, spec, p, update, emit)
     perm, last_epoch = None, -1
     persisted = first
@@ -226,11 +237,15 @@ def run(args, spec, model, teacher, train, valid, reference, update, emit):
             p["validations"][key] = result
             emit(event="validation", step=step, **result)
             persisted = -1
-        if step in st.SAVES and key in p["validations"]:
-            emit(event="candidate", step=step, **st.freeze(folder, spec, p, update))
-        if persisted != step and (stopping or training_done or step in VALIDATE or step % 16 == 0):
+        # Publish a milestone only after its optimizer and validation are durable.
+        # On restart, reconstruct the candidate from these exact FP32 masters.
+        if persisted != step and (stopping or STOP or training_done or step in VALIDATE or step % 16 == 0):
             record(folder, spec, p, update, emit)
             persisted = step
+        if step in st.SAVES and key in p["validations"]:
+            if persisted != step:
+                raise RuntimeError("A frozen model requires a restart at its validated step")
+            emit(event="candidate", step=step, **st.freeze(folder, spec, p, update))
         if training_done and (step not in VALIDATE or key in p["validations"]):
             if step == st.STEPS:
                 write_json(folder / "trained.json", dict(signature=spec, progress=p,

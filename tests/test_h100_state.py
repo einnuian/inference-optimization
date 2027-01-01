@@ -117,6 +117,22 @@ class StateTests(unittest.TestCase):
         st.save(self.folder, self.spec, self.p, self.u)
         self.assertEqual(st.resume(self.folder, self.spec, toy()[1])["step"], 1)
 
+    def test_bad_first_readback_never_publishes(self):
+        take(self.model, self.u, self.p)
+        self.p["validations"]["1"] = dict(matched=4)
+        save = torch.save
+        for field in ("weight", "codes"):
+            with self.subTest(field=field):
+                def corrupt(payload, file):
+                    copy_ = copy.deepcopy(payload)
+                    tensor = copy_["codes"] if field == "codes" else copy_["model"]["weight"]
+                    tensor[0, 0] += 1
+                    save(copy_, file)
+
+                with patch.object(torch, "save", side_effect=corrupt), self.assertRaises(ValueError):
+                    st.freeze(self.folder, self.spec, self.p, self.u)
+                self.assertEqual(list(self.folder.iterdir()), [])
+
     def test_small_candidate_with_no_optimizer(self):
         take(self.model, self.u, self.p)
         self.p["validations"]["1"] = dict(matched=4)

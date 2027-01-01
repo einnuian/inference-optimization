@@ -230,25 +230,28 @@ def freeze(folder, signature, p, update):
                   metrics=p["validations"][str(step)])
     receipt = folder / f"fixed-{step:05d}.json"
 
+    def identical(value, expected):
+        _same(value, expected)
+        return torch.equal(value.reshape(-1).view(torch.uint8),
+                           expected.detach().cpu().reshape(-1).view(torch.uint8))
+
     def check(saved):
         if saved["header"] != header or list(saved["model"]) != list(update.weights):
             raise ValueError("Changed evaluation snapshot")
         for k, param in update.weights.items():
-            _same(saved["model"][k], param)
-        if update.codes is not None:
-            _same(saved["codes"], update.codes)
+            if not identical(saved["model"][k], param):
+                raise ValueError("Published weights differ from the current parameters")
+        if update.codes is None:
+            if saved["codes"] is not None:
+                raise ValueError("Unexpected transfer codes")
+        elif not identical(saved["codes"], update.codes):
+            raise ValueError("Published transfer codes differ")
 
     if receipt.exists():
         info = read(receipt)
         if info["name"] != name:
             raise ValueError("Wrong evaluation path")
-        saved = load_verified(folder, info)
-        check(saved)
-        for k, param in update.weights.items():
-            if not torch.equal(saved["model"][k], param.detach().cpu()):
-                raise ValueError("Published weights differ from the current parameters")
-        if update.codes is not None and not torch.equal(saved["codes"], update.codes.cpu()):
-            raise ValueError("Published transfer codes differ")
+        check(load_verified(folder, info))
         return info
     payload = dict(header=header, model={k: p.detach() for k, p in update.weights.items()},
                    codes=update.codes)
