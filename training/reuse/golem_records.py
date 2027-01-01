@@ -45,7 +45,7 @@ def _measured(rows, name, size):
                 acceptance_rate=accepted/proposed if proposed else None)
 
 
-def verify(data, rows, audits, serial, base, batched):
+def verify(data, rows, audits, serial, base, batched, *, fixed_readout=False):
     """Compare both timing passes and count prompts whose trees or advances change."""
     methods = [serial, base, batched]
     layouts = {serial: [1, False], base: [32, True], batched: [32, True]}
@@ -70,8 +70,9 @@ def verify(data, rows, audits, serial, base, batched):
     def compare(left, a, right, b):
         drafts = sum(proposals(left, i, a) != proposals(right, i, b) for i in range(count))
         advances = sum(traces[left, i, a] != traces[right, i, b] for i in range(count))
-        # Only the batched four-request run can change the draft matrix shapes.
-        if (right, b) != (batched, 4) and any(
+        # A fixed head can change both loads. Its own trees must match across loads.
+        same_path = left == right if fixed_readout else (right, b) != (batched, 4)
+        if same_path and any(
                 records[left, i, a]["events"] != records[right, i, b]["events"] for i in range(count)):
             raise ArithmeticError(f"Golem audit drift between {left} C{a} and {right} C{b}")
         first, second = totals[left, a], totals[right, b]

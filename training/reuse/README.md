@@ -1611,6 +1611,38 @@ sbatch --parsable --job-name=hpml-golem-dev --partition=short --qos=free \
 6. In `controlled/checks.json`, inspect `stats.changes` for differences in proposed trees and accepted advances. A change in the number of rows in a BF16 matrix product can alter a draft choice. Every controlled run must reproduce the serial Qwen tokens exactly. Every single-request Golem run also has to reproduce the original proposal path. GPU checks cover all 15 active subsets and test cache writes before timing.
 7. In `components`, group the separate replay measurements by `live` and `clock`. The replay separates prompt processing, drafting, Qwen verification, host readback and cache updates. The CUDA stream clock includes gaps between launches. The host wall clock includes waiting for GPU work, while the thread clock measures CPU time on the calling thread. The clocks overlap, so use each clock independently. The throughput comparison uses the two uninstrumented passes.
 
+### Test a fixed draft vocabulary in Golem
+
+**Both DSpine arms build a 31-node tree from 31 draft positions.** The control scores all 151,936 rows with the original Tencent selector. The candidate scores the 32,768 most frequent training IDs and breaks ties at rank 16 by the lowest global token ID. Qwen3-8B verifies each tree with its full output matrix. Every final token must match serial greedy Qwen.
+
+The frequency list counts 14,498,356 completion tokens from 18,432 training replies selected with seed 42. The loader checks the hashes of both data splits and the resulting order of 67,214 IDs. Validation replies contribute no counts. The four owners share one 256 MiB BF16 matrix and keep private draft caches.
+
+1. From the staged release, submit the first four screened GSM8K development questions. The launcher accepts an A6000, L40 or L40S.
+
+```bash
+cd "$private/source/$REUSE_COMMIT"
+export HPML_TRAIN_ROOT="$root" HPML_VERIFIED_ROOT="$private"
+run=training/reuse/golem_readout.sbatch
+log="$private/logs/%x-%j.log"
+sbatch --parsable --output="$log" "$run" 4 "$panel"
+```
+
+2. After the pilot prints `VERIFIED`, set `pilot` to its output directory under `$private/runs/$REUSE_COMMIT`. Submit the six quartets at indices 8 through 31. The launcher verifies the pilot from the same release and records its receipt hash.
+
+```bash
+sbatch --parsable --output="$log" "$run" 24 "$panel" "$pilot"
+```
+
+3. For the development run, set `result` to its output directory and `gpu` to its device label. Rebuild the measurements from the saved token paths and clocks. To verify the pilot alone, use its directory and GPU label with `--count 4` and omit `--pilot`.
+
+```bash
+"$root/envs/baselines-torch291-cu126/bin/python" -B -m training.reuse.golem_readout verify \
+  --root "$root" --study "$panel" --gpu "$gpu" --out "$result" --count 24 --pilot "$pilot"
+```
+
+4. In `checks.json`, read `results.comparisons` for the full-to-fixed elapsed ratio at one request and four requests. A value above one favors the fixed head. The two timed passes reverse the entire schedule and include prompt processing through the last visible token. The 24-question intervals resample prompts within length quartiles or whole quartets, keeping both passes together.
+5. Compare `results.totals` for tokens per second, GPU seconds per correct answer and elapsed seconds with one packing operation per load. The `setup` section reports frequency counting and packing separately. The `replay.mean_us` section reports warmed CUDA microseconds per 31-position call on four matched hidden states. The combined measurement covers projection, selection and ID mapping. The separate `results.components` replay records how much time each stage uses as requests finish.
+
 ### Test Qwen weight reuse across Golem verification tiles
 
 **The experiment changes how Qwen assigns row tiles to GPU work units.** Each active request submits an anchor and 31 DSpine candidates. Three or four requests produce 96 or 128 rows, so Qwen projects the rows in two 64-row tiles. The baseline places the row tile on grid axis 2. The candidate pairs adjacent IDs on axis 0 so both programs read the same weight columns and the same slice of the reduction dimension. If the GPU reuses those weights in its L2 cache, verification may run faster. Both grids keep the same arithmetic, attention, original per-request Golem draft and cache layout.

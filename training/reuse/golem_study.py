@@ -80,10 +80,10 @@ def draft_checks(engine, group, warm):
     return records
 
 
-def warmup(engine, drafts, warm, eos, group):
+def warmup(engine, drafts, warm, eos, group, *, methods=METHODS):
     """Check the complete visible response on each of four singletons and one quartet."""
     hashes = {}
-    for name, layout in METHODS.items():
+    for name, layout in methods.items():
         batched = group if name == BATCHED else None
         batch, _ = generate(engine, warm, drafts[name], layout, 64, eos, audit=True, group=batched)
         single = []
@@ -99,15 +99,20 @@ def warmup(engine, drafts, warm, eos, group):
     return hashes
 
 
-def validate_checks(checks):
+def validate_verifier(checks):
     check_groups(checks["groups"], LAYOUTS)
     projections = [[k, size, *weight] for k, weight in zip(PRODUCTS, WEIGHTS, strict=True)
                    for size in (65, 96, 128)]
+    if checks["products"] != projections:
+        raise ValueError("Incomplete Qwen projection checks")
+
+
+def validate_checks(checks):
+    validate_verifier(checks)
     expected = [(list(key), i, LENGTHS[i]) for key in subsets() for i in key]
     draft = checks["draft"]
     warm = checks["warm"]
-    if (checks["products"] != projections
-            or [(r["owners"], r["owner"], r["prefix"]) for r in draft] != expected
+    if ([(r["owners"], r["owner"], r["prefix"]) for r in draft] != expected
             or any(r["cache_checked"] is not True or type(r["same_original"]) is not bool
                    or len(r["owners"]) == 1 and not r["same_original"]
                    for r in draft)
@@ -119,7 +124,7 @@ def validate_checks(checks):
         raise ValueError("Incomplete GPU qualification or changed warmup response")
 
 
-def prepare(root, data, warm, eos):
+def prepare_verifier(data, warm):
     net = target_model(data["paths"]["target"], disable_mmap=True)
     engine = PairedQwen(net, CAPACITY, fixed=True, owners=4, row_limit=128)
     for bank in engine.banks:
@@ -128,6 +133,12 @@ def prepare(root, data, warm, eos):
         for blocks in shapes(engine, *layout):
             engine.capture(blocks)
     checks = dict(products=products(engine), groups=challenges(engine, warm, LAYOUTS))
+    return engine, checks
+
+
+def prepare(root, data, warm, eos):
+    engine, checks = prepare_verifier(data, warm)
+    net = engine.target
     parts, revision = load_rival(root, "dspine", net)
     if revision != Path(data["paths"]["dspine"]).name:
         raise ValueError("Changed DSpine revision")
@@ -203,7 +214,7 @@ def validate(folder, data, rows, checks):
         raise ArithmeticError("Reconstructed paths, acceptance or component costs changed")
 
 
-def evaluate(folder, engine, data, prompts, drafts, eos, group):
+def evaluate(folder, engine, data, prompts, drafts, eos, group, *, methods=METHODS):
     answers = {}
     for audit, path in ((False, "timing.jsonl"), (True, "paths.jsonl")):
         with (folder/path).open("x") as stream:
@@ -212,7 +223,7 @@ def evaluate(folder, engine, data, prompts, drafts, eos, group):
                 if audit and rep:
                     break
                 inputs = [prompts[i] for i in indices]
-                args = (engine, inputs, drafts[name][:len(inputs)], METHODS[name], data["cap"], eos)
+                args = (engine, inputs, drafts[name][:len(inputs)], methods[name], data["cap"], eos)
                 batched = group if name == BATCHED else None
                 if audit:
                     observe = ReplayClock()
