@@ -1,0 +1,17 @@
+before,after,concurrency,units,identical,exact_references,elapsed_ratio,saved_pct,low,high,correct_cost_saved_pct,correct_cost_low,correct_cost_high,exact_win
+target/serial,dspine/graph-tree-best31-d31-first31-flex-shared,1,4,True,True,10.2648313,90.2579987,,,90.2579987,,,False
+target/serial,dspine/batched-31,1,4,True,True,10.2565359,90.2501194,,,90.2501194,,,False
+dspine/graph-tree-best31-d31-first31-flex-shared,dspine/batched-31,1,4,True,True,0.999191858,-0.0808795265,,,-0.0808795265,,,False
+dspine/graph-tree-best31-d31-first31-flex-shared,dspine/interleaved-31,1,4,True,True,0.999890727,-0.0109284555,,,-0.0109284555,,,False
+dspine/batched-31,dspine/batched-interleaved-31,1,4,True,True,1.00043659,0.0436395517,,,0.0436395517,,,False
+dspine/interleaved-31,dspine/batched-interleaved-31,1,4,True,True,0.999737335,-0.0262733526,,,-0.0262733526,,,False
+dspine/graph-tree-best31-d31-first31-flex-shared,dspine/batched-interleaved-31,1,4,True,True,0.999628092,-0.0372046793,,,-0.0372046793,,,False
+target/serial,dspine/batched-interleaved-31,1,4,True,True,10.2610137,90.2543742,,,90.2543742,,,False
+target/serial,dspine/graph-tree-best31-d31-first31-flex-shared,4,1,True,True,4.53320475,77.9405508,,,77.9405508,,,False
+target/serial,dspine/batched-31,4,1,True,True,5.37379138,81.3911645,,,81.3911645,,,False
+dspine/graph-tree-best31-d31-first31-flex-shared,dspine/batched-31,4,1,True,True,1.18542878,15.6423385,,,15.6423385,,,False
+dspine/graph-tree-best31-d31-first31-flex-shared,dspine/interleaved-31,4,1,True,True,1.13647792,12.008849,,,12.008849,,,False
+dspine/batched-31,dspine/batched-interleaved-31,4,1,True,True,1.15456917,13.3876058,,,13.3876058,,,False
+dspine/interleaved-31,dspine/batched-interleaved-31,4,1,True,True,1.20429927,16.9641611,,,16.9641611,,,False
+dspine/graph-tree-best31-d31-first31-flex-shared,dspine/batched-interleaved-31,4,1,True,True,1.36865952,26.9358096,,,26.9358096,,,False
+target/serial,dspine/batched-interleaved-31,4,1,True,True,6.20441385,83.882442,,,83.882442,,,False

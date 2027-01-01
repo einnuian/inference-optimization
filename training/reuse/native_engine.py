@@ -31,9 +31,12 @@ def sgl_options(method, paths, *, two_slots=False):
     return cfg
 
 
-def check_plugin():
-    expected = {"sglang": "0.5.20", "sglang-dspine": "0.1.0", "sglang-kernel": "0.4.7",
+SGL_PACKAGES = {"sglang": "0.5.20", "sglang-dspine": "0.1.0", "sglang-kernel": "0.4.7",
                 "torch": "2.13.0+cu129", "flashinfer-python": "0.6.18"}
+
+
+def check_plugin():
+    expected = SGL_PACKAGES
     packages = {k: version(k) for k in expected}
     plugins = [e.value for e in entry_points(group="sglang.srt.plugins") if e.name == "dspine"]
     if (packages != expected or plugins != ["sglang_dspine.plugin:register"]

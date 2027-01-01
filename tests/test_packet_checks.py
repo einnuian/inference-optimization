@@ -53,3 +53,28 @@ class Qualify(unittest.TestCase):
         engine.banks[0].linear = lambda x, m: x[..., :3] + int(x.size(1) > 64)
         with self.assertRaises(ArithmeticError):
             products(engine)
+
+    def test_projection_override(self):
+        modules = [torch.nn.Linear(4, n, bias=False) for n in range(1, 6)]
+        query, key, up, down, vocabulary = modules
+        layer = NS(self_attn=NS(q_proj=query, k_proj=key), mlp=NS(up_proj=up, down_proj=down))
+        engine = NS(target=NS(model=NS(layers=[layer]), get_output_embeddings=lambda: vocabulary))
+        calls = []
+
+        def project(x, module):
+            calls.append((module, x.size(1)))
+            return (x.unsqueeze(-2) * module.weight).sum(-1)
+
+        rows = (65, 96, 128)
+        self.assertEqual(products(engine, linear=project),
+                         [[label, n, i, 4] for i, label in enumerate(PRODUCTS, 1) for n in rows])
+        self.assertEqual(calls, [(module, n) for module in modules for n in (16,) * 8 + rows])
+
+        def changed(x, module):
+            output = project(x, module)
+            if module is vocabulary and x.size(1) == 65:
+                output[:, 64] += 1
+            return output
+
+        with self.assertRaisesRegex(ArithmeticError, "vocabulary/65"):
+            products(engine, linear=changed)

@@ -18,9 +18,11 @@ def subsets():
 class Group:
     """Keep each captured tree alive and reuse only the selected owners' storage."""
 
+    policy = SHORT
+
     def __init__(self, states, *, shared, fixed):
         if (len(states) != 4 or len(set(map(id, states))) != 4
-                or any(d.policy != SHORT or d.pos.is_cuda != fixed or d.capacity != states[0].capacity
+                or any(d.policy != self.policy or d.pos.is_cuda != fixed or d.capacity != states[0].capacity
                        or d.pos.device != states[0].pos.device or d.model is not states[0].model
                        or d.head is not states[0].head for d in states)):
             raise ValueError("Supply four private DSpine states on one device")

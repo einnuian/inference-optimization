@@ -10,13 +10,19 @@ from .paired_decode import start, verify_blocks
 from .tree import audit_tree
 
 
-def proposal(engine, request, width, routed):
+def proposal(engine, request, width, routed, *, prepared=None):
     """Supply the anchor followed by the proposed tokens in the verifier's order."""
     i = request.cache.get_seq_length()
     draft = request.draft
     ids = request.buffer[:, i:i+1]
     tree = None
-    if draft is not None:
+    if prepared is not None:
+        guesses, tree = prepared
+        if (draft is None or not routed or width != 32 or draft.cursor != i
+                or guesses.shape != (1, 31) or tree is None or tree.parent.shape != guesses.shape):
+            raise ValueError("Expected a complete 31-node tree at this owner's cursor")
+        ids = torch.cat((ids, guesses), 1)
+    elif draft is not None:
         result, reused = draft.propose(request.buffer, i)
         guesses = result.ids
         cursor = draft.committed if hasattr(draft, "append_raw") else draft.cursor
@@ -36,7 +42,8 @@ def proposal(engine, request, width, routed):
 
 
 @torch.inference_mode()
-def generate(engine, prompts, drafts, layout, cap, eos, *, audit=False, first=None, finished=None):
+def generate(engine, prompts, drafts, layout, cap, eos, *, audit=False, first=None, finished=None,
+             group=None, observe=None):
     """Prefill each prompt separately, then combine all active requests at every step."""
     n = len(prompts)
     width, routed = layout
@@ -45,16 +52,30 @@ def generate(engine, prompts, drafts, layout, cap, eos, *, audit=False, first=No
             or any((d is None) != (width == 1) for d in drafts)
             or width != 1 and len({id(d) for d in drafts}) != n):
         raise ValueError("Supply one or four requests and independent drafters of the declared shape")
+    if group is not None and layout != (32, True):
+        raise ValueError("Batched DSpine requires the 31-node tree verifier")
+    if observe is not None:
+        observe("start", n)
     batch = []
     for i, (prompt, draft) in enumerate(zip(prompts, drafts, strict=True)):
         request = start(engine, i, prompt, draft, cap, eos, first=first)
         batch.append(request)
         if finished is not None and not request.active(cap, eos):
             finished(i)
+    if observe is not None:
+        observe("prefill", n)
     calls = 0
     while active := [q for q in batch if q.active(cap, eos)]:
-        items = [proposal(engine, q, width, routed) for q in active]
-        calls += verify_blocks(engine, active, items, cap, eos, True, audit, finished)
+        if group is None:
+            items = [proposal(engine, q, width, routed) for q in active]
+        else:
+            items = [proposal(engine, q, width, routed, prepared=p)
+                     for q, p in zip(active, group(active), strict=True)]
+        if observe is not None:
+            observe("proposal", len(active))
+        calls += verify_blocks(engine, active, items, cap, eos, True, audit, finished, observe=observe)
+        if observe is not None:
+            observe("commit", len(active))
     if calls != max(len(q.steps) for q in batch):
         raise ArithmeticError("Each live request needs one verification per group step")
     for q in batch:
@@ -65,7 +86,8 @@ def generate(engine, prompts, drafts, layout, cap, eos, *, audit=False, first=No
     return [(q.answer, q.steps) for q in batch], calls
 
 
-def measure(engine, prompts, drafts, layout, cap, eos, *, clock=time.perf_counter, sync=torch.cuda.synchronize):
+def measure(engine, prompts, drafts, layout, cap, eos, *, group=None, clock=time.perf_counter,
+            sync=torch.cuda.synchronize):
     """Use one wall clock for the group, including prefill and the last host-visible token."""
     n = len(prompts)
     first, ready = [None]*n, [None]*n
@@ -75,7 +97,7 @@ def measure(engine, prompts, drafts, layout, cap, eos, *, clock=time.perf_counte
         values[i] = clock()-t0
     sync()
     t0 = clock()
-    out, calls = generate(engine, prompts, drafts, layout, cap, eos,
+    out, calls = generate(engine, prompts, drafts, layout, cap, eos, group=group,
                           first=lambda i: record(first, i), finished=lambda i: record(ready, i))
     sync()
     elapsed = clock()-t0

@@ -8,6 +8,10 @@
 #SBATCH --mem=16G
 set -euo pipefail
 umask 077
+if (( $# > 1 )) || [[ $# == 1 && $1 != --switching && $1 != --wide ]]; then
+    echo "Usage: sbatch training/reuse/compile_groups.sbatch [--switching|--wide]" >&2
+    exit 2
+fi
 root=${HPML_TRAIN_ROOT:-/insomnia001/depts/edu/users/$USER/hpml-baselines/training-20261203}
 python="$root/envs/baselines-torch291-cu126/bin/python"
 export PYTHONPATH=".:tests" PYTHONNOUSERSITE=1 OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
@@ -19,5 +23,7 @@ trap 'rm -rf -- "$TRITON_CACHE_DIR"' EXIT
     test_paired_benchmark test_ordered test_static_qwen
 if [[ ${1:-} == --switching ]]; then
     "$python" -B -m unittest test_width_switch test_switch_shapes test_packet_checks
+elif [[ ${1:-} == --wide ]]; then
+    "$python" -B -m unittest test_compile_wide test_interleaved_matmul test_wide_graph
 fi
 "$python" -B -u -m training.reuse.compile_groups "$@"

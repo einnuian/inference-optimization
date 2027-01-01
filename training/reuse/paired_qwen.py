@@ -75,6 +75,15 @@ def bank_attention(bank, index, attn, block, positions, cos, sin, route, q, k, v
     return attention(rotate(q, cos, sin), key, value, route)
 
 
+def _separate(meta, sizes):
+    def attend(i, attn, q, k, v):
+        q, k, v = (x.split(sizes, 1) for x in (q, k, v))
+        attended = [bank_attention(bank, i, attn, b, *args, q[j], k[j], v[j])
+                    for j, (bank, b, args) in enumerate(meta)]
+        return torch.cat(attended, 1).flatten(2)
+    return attend
+
+
 class PairedQwen:
     """Decode independent requests with optional 128-row projection support."""
     def __init__(self, target, capacity=1536, *, fixed=True, owners=2, row_limit=64):
@@ -83,6 +92,7 @@ class PairedQwen:
         if type(row_limit) is not int or row_limit not in ((64, 128) if owners == 4 else (64,)):
             raise ValueError("The wider projection requires four private banks")
         self.row_limit = row_limit
+        self.grouped_attention = None
         sample = target.get_input_embeddings().weight
         if (capacity < 64 or capacity % 64 or
                 fixed and (not sample.is_cuda or sample.dtype != torch.bfloat16)):
@@ -119,6 +129,10 @@ class PairedQwen:
             raise ValueError("Use distinct cache owners within the projection limit")
         return tuple(b.key for b in blocks)
 
+    def projection(self):
+        """Choose the recorded decode product without changing shared prefill banks."""
+        return self.banks[0].linear
+
     def step(self, blocks):
         model = self.target.model
         if self.fixed:
@@ -126,19 +140,18 @@ class PairedQwen:
         else:
             def rms(x, norm):
                 return norm(x)
-        linear = self.banks[0].linear
+        linear = self.projection()
         sizes = [b.tokens.size(1) for b in blocks]
         meta = [(self.banks[b.owner], b, layout(self.banks[b.owner], b, self.fixed)) for b in blocks]
+        attend = (self.grouped_attention(meta) if len(meta) > 1 and self.grouped_attention is not None
+                  else _separate(meta, sizes))
         x = model.embed_tokens(torch.cat([b.tokens for b in blocks], dim=1))
         hidden = [x]
         for i, layer in enumerate(model.layers):
             attn, mlp = layer.self_attn, layer.mlp
             norm = rms(x, layer.input_layernorm)
-            q, k, v = [linear(norm, proj).split(sizes, 1)
-                       for proj in (attn.q_proj, attn.k_proj, attn.v_proj)]
-            attended = [bank_attention(bank, i, attn, b, *args, q[j], k[j], v[j])
-                        for j, (bank, b, args) in enumerate(meta)]
-            context = torch.cat(attended, 1).flatten(2)
+            q, k, v = [linear(norm, proj) for proj in (attn.q_proj, attn.k_proj, attn.v_proj)]
+            context = attend(i, attn, q, k, v)
             x = x+linear(context, attn.o_proj)
             z = rms(x, layer.post_attention_layernorm)
             gate, up = linear(z, mlp.gate_proj), linear(z, mlp.up_proj)

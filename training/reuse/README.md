@@ -1575,6 +1575,185 @@ Every native engine starts twice. The second pass reverses the order around the 
 
 The confidence intervals resample full groups at concurrency four and individual prompts within length quartiles at concurrency one. Both repeats stay together in each draw. The experiment has six independent group units at concurrency four. We report internal engine latency separately from host return times. A blank field indicates that the engine supplied no comparable reading.
 
+### Batch the 31-position DSpine draft across active requests
+
+The original Golem implementation batches Qwen verification and runs a separate DSpine draft for each request. The `dspine/batched-31` experiment also batches DSpine's input projection, attention projections, feed-forward layers and vocabulary projection. Four active requests contribute 128 draft rows and 124 vocabulary rows because each draft has one anchor. Each request keeps its own attention cache, predecessor messages and 31-node tree. When only one request remains, the graph runs the original draft.
+
+1. Stage the measured commit under `$private/source/$REUSE_COMMIT` with its `release.sha256` manifest. Use the training root, screened panel and pinned SGLang wheel from the preceding comparison. The launcher copies verified Qwen files into the job's local scratch directory.
+2. To check the controlled paths on the first four development questions, run the pilot on an A6000, L40 or L40S.
+
+```bash
+cd "$private/source/$REUSE_COMMIT"
+export HPML_TRAIN_ROOT="$root" HPML_VERIFIED_ROOT="$private"
+mkdir -p "$private/logs"
+run=training/reuse/native.sbatch
+sbatch --parsable --job-name=hpml-golem-pilot --partition=short --qos=free \
+  --constraint='A6000|l40|l40s' --gres=gpu:1 --cpus-per-task=13 --mem=80G \
+  --output="$private/logs/%x-%j.log" "$run" --golem-only --mirrored dspine-depth 4 "$panel"
+```
+
+3. For the paired comparison, submit the 24 development questions at indices 8 through 31. The program runs SGLang Qwen and native DSpine on each side of the controlled comparison and reverses the order on the second pass. Each method serves every question alone and in a fixed quartet.
+
+```bash
+sbatch --parsable --job-name=hpml-golem-dev --partition=short --qos=free \
+  --constraint='A6000|l40|l40s' --gres=gpu:1 --cpus-per-task=13 --mem=80G \
+  --output="$private/logs/%x-%j.log" "$run" --golem --mirrored dspine-depth 24 "$panel" "$kernel"
+```
+
+4. In `$private/runs/$REUSE_COMMIT`, set `result` to the completed job directory and `gpu` to the GPU label. The launcher checks the receipts at completion. To check them again from persistent storage, run the read-only verification command.
+
+```bash
+"$root/envs/baselines-torch291-cu126/bin/python" -B -m training.reuse.golem_joint verify \
+  --root "$root" --study "$panel" --gpu "$gpu" --out "$result"
+```
+
+5. In `totals.csv`, compare `tokens_s` and `gpu_s_correct` separately at each concurrency. Each group contributes its elapsed time once, including prompt processing and incorrect answers. Check `equal_target` and `equal_controlled` before interpreting a native comparison. In `comparisons.csv`, positive `saved_pct` means lower elapsed time. The intervals keep both passes together and resample six quartets at concurrency four. The pilot has one quartet and supplies no interval.
+6. In `controlled/checks.json`, inspect `stats.changes` for differences in proposed trees and accepted advances. A change in the number of rows in a BF16 matrix product can alter a draft choice. Every controlled run must reproduce the serial Qwen tokens exactly. Every single-request Golem run also has to reproduce the original proposal path. GPU checks cover all 15 active subsets and test cache writes before timing.
+7. In `components`, group the separate replay measurements by `live` and `clock`. The replay separates prompt processing, drafting, Qwen verification, host readback and cache updates. The CUDA stream clock includes gaps between launches. The host wall clock includes waiting for GPU work, while the thread clock measures CPU time on the calling thread. The clocks overlap, so use each clock independently. The throughput comparison uses the two uninstrumented passes.
+
+### Test a fixed draft vocabulary in Golem
+
+**Both DSpine arms build a 31-node tree from 31 draft positions.** The control scores all 151,936 rows with the original Tencent selector. The candidate scores the 32,768 most frequent training IDs and breaks ties at rank 16 by the lowest global token ID. Qwen3-8B verifies each tree with its full output matrix. Every final token must match serial greedy Qwen.
+
+The frequency list counts 14,498,356 completion tokens from 18,432 training replies selected with seed 42. The loader checks the hashes of both data splits and the resulting order of 67,214 IDs. Validation replies contribute no counts. The four owners share one 256 MiB BF16 matrix and keep private draft caches.
+
+1. From the staged release, submit the first four screened GSM8K development questions. The launcher accepts an A6000, L40 or L40S.
+
+```bash
+cd "$private/source/$REUSE_COMMIT"
+export HPML_TRAIN_ROOT="$root" HPML_VERIFIED_ROOT="$private"
+run=training/reuse/golem_readout.sbatch
+log="$private/logs/%x-%j.log"
+sbatch --parsable --output="$log" "$run" 4 "$panel"
+```
+
+2. After the pilot prints `VERIFIED`, set `pilot` to its output directory under `$private/runs/$REUSE_COMMIT`. Submit the six quartets at indices 8 through 31. The launcher verifies the pilot from the same release and records its receipt hash.
+
+```bash
+sbatch --parsable --output="$log" "$run" 24 "$panel" "$pilot"
+```
+
+3. For the development run, set `result` to its output directory and `gpu` to its device label. Rebuild the measurements from the saved token paths and clocks. To verify the pilot alone, use its directory and GPU label with `--count 4` and omit `--pilot`.
+
+```bash
+"$root/envs/baselines-torch291-cu126/bin/python" -B -m training.reuse.golem_readout verify \
+  --root "$root" --study "$panel" --gpu "$gpu" --out "$result" --count 24 --pilot "$pilot"
+```
+
+4. In `checks.json`, read `results.comparisons` for the full-to-fixed elapsed ratio at one request and four requests. A value above one favors the fixed head. The two timed passes reverse the entire schedule and include prompt processing through the last visible token. The 24-question intervals resample prompts within length quartiles or whole quartets, keeping both passes together.
+5. Compare `results.totals` for tokens per second, GPU seconds per correct answer and elapsed seconds with one packing operation per load. The `setup` section reports frequency counting and packing separately. The `replay.mean_us` section reports warmed CUDA microseconds per 31-position call on four matched hidden states. The combined measurement covers projection, selection and ID mapping. The separate `results.components` replay records how much time each stage uses as requests finish.
+
+### Test Qwen weight reuse across Golem verification tiles
+
+**The experiment changes how Qwen assigns row tiles to GPU work units.** Each active request submits an anchor and 31 DSpine candidates. Three or four requests produce 96 or 128 rows, so Qwen projects the rows in two 64-row tiles. The baseline places the row tile on grid axis 2. The candidate pairs adjacent IDs on axis 0 so both programs read the same weight columns and the same slice of the reduction dimension. If the GPU reuses those weights in its L2 cache, verification may run faster. Both grids keep the same arithmetic, attention, original per-request Golem draft and cache layout.
+
+1. In the checked release for the preceding comparison, set `root`, `private` and `panel` to the training root, private workspace and screened GSM8K development panel. To check the projection kernels on a CPU worker, submit the existing compiler job.
+
+```bash
+cd "$private/source/$REUSE_COMMIT"
+export HPML_TRAIN_ROOT="$root" HPML_VERIFIED_ROOT="$private"
+mkdir -p "$private/logs"
+log="$private/logs/%x-%j.log"
+sbatch --parsable --output="$log" training/reuse/compile_groups.sbatch
+```
+
+2. To check the first four development questions, submit the pilot. The launcher selects one A6000, L40 or L40S and stages the verified Qwen weights in local scratch.
+
+```bash
+run=training/reuse/golem_tiles.sbatch
+sbatch --parsable --output="$log" "$run" 4 "$panel"
+```
+
+3. When the pilot prints `VERIFIED`, submit the six development quartets at indices 8 through 31.
+
+```bash
+sbatch --parsable --output="$log" "$run" 24 "$panel"
+```
+
+4. Under `$private/runs/$REUSE_COMMIT`, set `result` to the completed job directory and `gpu` to its device label. To check the pilot, set `count=4`. To check the six quartets, set `count=24`. From the same release, reconstruct the results with the persistent model files.
+
+```bash
+"$root/envs/baselines-torch291-cu126/bin/python" -B -m training.reuse.golem_tiles verify \
+  --root "$root" --study "$panel" --count "$count" --gpu "$gpu" --out "$result"
+```
+
+5. In `checks.json`, compare `results.totals` for tokens per second and GPU seconds per correct answer. The host clock covers each quartet from prefill through the final response, including errors and capped responses. The two passes reverse the grid order for each quartet. Each timed response must match serial Qwen exactly. After timing, a separate replay checks that both grids produce the same trees and decisions and reproduce every timed advance. The field `calls_by_live` counts verifier calls as requests finish.
+
+6. Read `results.end_to_end.speedup` as baseline time divided by candidate time. A value above one favors the candidate. The 95% interval resamples complete quartets 10,000 times and keeps the two passes together. The pilot supplies a point estimate. The six-quartet interval describes this development sample.
+
+7. In `results.verifier`, inspect the CUDA time at each active request count. Each probe uses the first proposal trees from a development quartet and rotates the selected requests across quartets. Before timing, the program checks every hidden state, logit, greedy token and new cache entry. A separate qualification covers all 15 active subsets and tests five projection shapes at 65, 96 and 128 rows. The probe runs eight paired trials. Within each trial, the program warms each graph once and times four replays per grid. The one- and two-request controls share the same graph. The probes measure graph execution on prepared inputs. Use the complete response timings to judge throughput.
+
+### Test grouped attention across private Golem requests
+
+**The grouped verifier launches three attention kernels per Qwen layer for two to four active requests.** The baseline launches three kernels per request. Both schedules share the same single-request graph. Each request keeps its own key and value cache, 32-row tree and absolute 64-position attention tiles. Both runs use the original projection grid and one DSpine draft per request.
+
+1. From the same verified release, compile both attention schedules on an allocated CPU worker. The compiler targets SM86, SM89 and SM90.
+
+```bash
+python="$root/envs/baselines-torch291-cu126/bin/python"
+"$python" -B -m training.reuse.compile_private
+```
+
+2. With the same panel and log settings, submit the four-question pilot.
+
+```bash
+run=training/reuse/golem_tiles.sbatch
+sbatch --parsable --output="$log" "$run" --private-attention 4 "$panel"
+```
+
+3. After the pilot prints `VERIFIED`, set `pilot` to its output directory under `$private/runs/$REUSE_COMMIT`. Submit the six development quartets. The launcher verifies the pilot again and records its receipt hash.
+
+```bash
+sbatch --parsable --output="$log" "$run" --private-attention 24 "$panel" "$pilot"
+```
+
+4. From the same release, set `result` and `gpu` to the development run directory and GPU label. Reconstruct the comparison with the persistent weights.
+
+```bash
+"$python" -B -m training.reuse.golem_private verify --root "$root" --study "$panel" \
+  --count 24 --gpu "$gpu" --out "$result" --pilot "$pilot"
+```
+
+5. In `checks.json`, compare `results.end_to_end` and `results.totals` across the two passes. The uninstrumented wall clock covers prefill through the last token. Separate replays record `results.components` by active request count. The CUDA stream and host clocks overlap.
+
+Both runs check every nonempty subset of the four owners and three reordered groups on two synthetic trees per owner. The first real trees also undergo byte checks at each live count. Each timed answer must reproduce serial Qwen. Separate audits reconstruct the trees and accepted advances for every prompt.
+
+The pilot adds a final replay that compares all hidden states, logits, proposed cache rows and committed prefixes after every step. The replay also checks that idle banks stay unchanged. `lockstep.json` records the owner order and committed lengths for each round. The pilot records the peak allocated bytes for this replay separately in `complete.json`.
+
+### Test wider Qwen projection tiles in Golem
+
+**The `--wide` benchmark compares two 64-row tiles (`baseline`) with one 128-row tile (`wide`) when three or four requests are active.** Each request contributes 32 rows. Both methods share the same CUDA graph for one or two requests and capture separate graphs for three or four. The wider tile applies to projections with at least 4,096 output columns. Key and value projections keep the baseline tiles. Both methods preserve the reduction order along the input dimension `K` and run attention separately for each request with its own cache.
+
+1. From the verified release, use the same environment and log settings as the tile experiment. Compile the kernels for SM86, SM89 and SM90 on a CPU worker.
+
+```bash
+sbatch --parsable --output="$log" training/reuse/compile_groups.sbatch --wide
+```
+
+2. After compilation succeeds, submit the four-question pilot.
+
+```bash
+run=training/reuse/golem_tiles.sbatch
+sbatch --parsable --output="$log" "$run" --wide 4 "$panel"
+```
+
+3. When the pilot prints `VERIFIED`, set `pilot` to its `wide-4-*` directory under `$private/runs/$REUSE_COMMIT`. Submit the six development quartets. The launcher rechecks the wide pilot against the same release and panel.
+
+```bash
+sbatch --parsable --output="$log" "$run" --wide 24 "$panel" "$pilot"
+```
+
+4. Set `result` to the completed `wide-24-*` directory and `gpu` to its GPU label. Verify both runs with the persistent model files.
+
+```bash
+"$root/envs/baselines-torch291-cu126/bin/python" -B -m training.reuse.golem_private verify \
+  --wide --root "$root" --study "$panel" --count 24 --gpu "$gpu" --out "$result" --pilot "$pilot"
+```
+
+Both runs check five projection shapes at 65, 96 and 128 rows, all 15 nonempty request subsets and three reordered groups. The pilot also compares hidden states, logits and cache contents after every step. Each timed answer must match serial Qwen, and both methods must reproduce the same draft trees and advances.
+
+In `checks.json`, `results.end_to_end.speedup` divides baseline time by wide time. Values above one favor `wide`. Compare tokens per second and GPU seconds per correct answer in `results.totals`. Use `calls_by_live` in each total to see how often the wider tile applies. The one- and two-request timings in `results.verifier` measure variation on the shared graphs.
+
 ### Choose the DSpine tree width for each number of active requests
 
 A wider proposal can save a Qwen call when the correct continuation appears on an extra branch. The wider call also costs more work. The experiment tests whether matching the width to the number of active requests reduces GPU seconds per correct answer on one physical card.
@@ -2424,3 +2603,40 @@ sbatch --parsable --output="$log" training/reuse/recovery_export.sbatch \
 4. Use `changes.csv` to trace the difference. At each start reached by the new model, measure the remaining calls under the control after each model's advance. Subtract the count after the new advance from the count after the control advance. The sum over the new model's path equals the total calls saved. The exporter checks this identity. A longer advance can increase the remaining calls when it skips a position where the control would have made more progress.
 
 5. Check `levels.csv` for the number of capped replies and `concentration.csv` and `directions.csv` for optimizer behavior. The training comparison measures verification work on fixed replies. A separate generation experiment must measure speed and answer quality.
+
+### Compare Golem and SGLang with a queue of 24 requests
+
+**Each method receives all 24 GSM8K development questions in one wave.** The first pass submits questions 8 through 31 in order. The second pass reverses both the question order and the method order. The 192 held-out requests stay sealed.
+
+The controlled decoder fills four slots and assigns the next waiting prompt to each slot that becomes free. Serial Qwen generates one token per active request at each verification step. Both Golem methods check 31 DSpine candidates plus the current token per active request. The original Golem runs a separate draft for each request. The grouped version combines the active drafts while each request keeps its own cache.
+
+SGLang receives one batch of 24 requests with `max_running_requests=4` and prefix caching disabled. Native DSpine proposes 15 tokens per verification. The launcher starts a fresh process for each SGLang method and pass. The program checks request IDs and output order when the batch returns. SGLang controls admission and scheduling internally, so only the controlled runs establish first-in, first-out admission.
+
+Before each process loads its model, the launcher checks the request plan against the digest from registration. Each method warms up with a separate 24-request wave that rotates four prompts and limits each response to 64 tokens. The controlled warmup must exercise all four slots and refill a slot. The reported times exclude startup, warmups and replay. The controlled timer starts with prompt tensors on the GPU. The SGLang timer starts with token IDs on the host and includes the engine call.
+
+1. Reuse the private directory, training root, screened panel and qualified SGLang wheel directory from the previous Golem comparison. From the verified checkout, submit one development GPU job.
+
+```bash
+cd "$private/source/$REUSE_COMMIT"
+export HPML_TRAIN_ROOT="$root" HPML_VERIFIED_ROOT="$private"
+mkdir -p "$private/logs"
+sbatch --parsable --job-name=hpml-golem-queue --partition=short --qos=free \
+  --constraint='A6000|l40|l40s' --gres=gpu:1 --cpus-per-task=13 --mem=80G \
+  --output="$private/logs/%x-%j.log" training/reuse/native.sbatch \
+  --golem-queue --mirrored dspine-depth 24 "$panel" "$kernel"
+```
+
+2. After the job finishes, set `result` to the matching `golem-queue-24-*` directory under `$private/runs/$REUSE_COMMIT`. Set `gpu` to the recorded label, which can be `A6000`, `L40` or `L40S`. From the same checkout, verify the run against the persistent model files.
+
+```bash
+"$root/envs/baselines-torch291-cu126/bin/python" -B -m training.reuse.golem_queue verify \
+  --root "$root" --study "$panel" --gpu "$gpu" --out "$result"
+```
+
+3. In `totals.csv`, read phases `0` and `1` separately before checking `pooled`. Each wave clock starts after warmup and includes prompt processing, waiting and generation through the final response. The program counts each wave once when it divides generated tokens by elapsed seconds for `tokens_s`. For `gpu_s_correct`, it divides those seconds by the number of correct answers, including time spent on errors and responses that reach the 2,048-token cap. The field stays blank when every answer misses.
+4. Check `mismatch_target` against each runtime's own Qwen, `mismatch_controlled` against controlled Qwen and `mismatch_repeat` across orders. The controlled replay checks each generated token against a separate single-request Qwen run. It also reconstructs slot assignments, tree decisions and stopping points from the untimed traces. A discrepancy invalidates the run. Native differences remain visible in the scores.
+5. In `comparisons.csv`, read `elapsed_ratio` as the time for `before` divided by the time for `after`. A positive `correct_cost_saved_pct` means that `after` used fewer GPU seconds per correct answer. When `exact` is false, inspect the output differences before attributing a speed change to the implementation. Grouped BF16 projections can change the draft tree even when every output token agrees. Compare `calls` and `accepted` for the two Golem methods to see whether their verification work changed.
+6. For the controlled methods, check how often the queue fills all four slots. The `slot_utilization` column averages the fraction of occupied slots over verification calls. The `slot_time_utilization` column weights each call by its decode time, excluding prompt processing. The `tail_fraction` column counts the share of calls with fewer than four active requests. The SGLang rows leave these fields blank because the batch response omits the active set for each call.
+7. In the controlled rows, compare `mean_wait_s`, `mean_first_s` and `mean_ready_s`. Each clock starts when the full wave arrives. The clocks end when the decoder admits a prompt, observes its first token or finishes its response, respectively.
+
+The two passes repeat one workload on one physical GPU. The pooled totals describe 48 answers to 24 distinct questions. The study reports descriptive comparisons without confidence intervals because the questions share one wave clock.
