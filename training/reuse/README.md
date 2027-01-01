@@ -1905,6 +1905,28 @@ sbatch --export=ALL,HPML_QUARTETS=3 --output="$log" training/reuse/route_inputs.
 4. In `admission.csv`, start with `reverse=0` and `first=0`. The 24 answers arrive in waves of four, eight, 12 or 24. Each free slot takes the next waiting request immediately. The simulation starts a new wave when the prior wave finishes. Compare the 12 rotations and reversals as a sensitivity check. Each order uses the same 24 answers.
 5. Interpret `wait` and `completion` as sums of round numbers relative to arrival. GPU measurements determine how changes in the work per round and time to process each prompt affect elapsed time.
 
+### Measure a transfer between two live requests
+
+**The primary replay uses six quartets of complete math answers.** Each live request gets 32 rows including its anchor. At each round with at least two live requests, the evaluator tries every ordered pair. The donor gets 16 rows and the receiver gets 48 for one round. All other widths stay at 32.
+
+1. In the CPU environment from the branch study, run the command with the same grid, reference and panel directories.
+
+```bash
+python -B -m training.reuse.row_transfer_report --root "$root" --study "$panel" \
+    --reference "$HPML_REFERENCE" --grids "$math_tables"
+```
+
+2. Check the first JSON line for receipt hashes, drafter identities and differences between CPU predictions and recorded GPU tokens. The DSpine cache audit covers the original width-32 routes on full answers. The next four lines report both drafters on complete answers and their first 128 tokens.
+3. Compare `keep`, `single` and `repeated`. The evaluator counts width-32 calls backward from each answer’s end. After a transfer, each owner’s finish time equals the elapsed rounds plus one call and the count at its new offset. The latest finish gives `rounds`. The sum of finish times gives live request visits (`active`), so feasible routes use `32 * active` rows. The `saved_by_group` values give rounds saved per quartet. The `relaxed_floor` lets every owner choose 16, 32 or 48 rows independently at every step. Its difference from KEEP bounds the possible savings.
+
+The `mass` rule subtracts the donor’s lost path mass from the receiver’s added mass. A common row price cancels because total rows stay fixed. The rule adapts [Hybrid Spark’s pricing idea](https://arxiv.org/abs/2611.05611) to one tree per request. The `history` rule divides each contribution by one plus prior progress. The `lag` rule maximizes the smallest sum of prior progress and proposed path mass among live requests. A short answer can have the smallest sum. [TreeSpark, appendix C.4](https://arxiv.org/abs/2610.20175) distinguishes mass coverage from greedy acceptance.
+
+Scores must strictly improve on KEEP. Positive ties follow round, donor and receiver order. In `single`, each causal rule takes its first positive action, then restores width 32. The uniform controls average all ordered pairs at round zero or at the corresponding rule’s first edit. Each oracle uses future labels to choose at most one edit per quartet. In `repeated`, each rule follows its own offsets.
+
+Each `*_by_*` table counts transfers by the signs of the first quantity (rows) and second quantity (columns), in negative, zero and positive order. Tokens measure extra progress now. Rounds and visits measure savings through completion. A changed offset can leave every finish unchanged (`offset_only`), and a changed individual finish can leave the group finish unchanged (`hidden_finish`). At each baseline state, `below_best` and `tied_best` compare round savings with every transfer and KEEP. These states overlap, so the evaluator adds savings only across disjoint quartets.
+
+Live cache behavior at new offsets, support for unequal widths and GPU time require separate checks.
+
 ### Estimate how much one extra token can change the remaining calls
 
 1. Use the full math and Compact grids from the preceding study. Stage revision `f563b797514a99954c2429aeea669297e5a85742` with the verification instructions. Set `states` to the original directory of Qwen captures and `log` to the private Slurm log pattern.
