@@ -2385,6 +2385,33 @@ sbatch "${opts[@]}" "$run" compact "$out" --resume 23380
 
 5. Before an inference comparison, verify the selected snapshot and its receipt. The trainer preserves BF16 candidates at updates 64, 256 and 935 and at each epoch boundary. Each candidate excludes the optimizer. The final training record requires a validated candidate at update 23,380. For matched controls, select `dspark`, `dflash` or `dspine`. Use a separate directory with sufficient quota. Pass the path to Compact's `exposure.json` as the fifth argument. These controls use seven proposals and each model's own objective. The released checkpoints remain separate deployment comparisons. The 128 validation windows measure learning. Claims about speed or GPU seconds per correct answer require timed generation of complete responses on the same physical accelerator.
 
+### Evaluate the final model on different conversation families
+
+For a direct comparison of the two training runs, use the earlier 4,608-update Compact checkpoint and the final model at update 23,380. Both models see identical frozen Qwen features and the same confirmed token. Each model predicts seven tokens with its own preceding predictions. Qwen generates the reference greedily from the original context. The score counts consecutive matches up to and including a matching stop token. The comparison measures the combined effect of changes to the corpus, optimization schedule and sampling.
+
+Each model also constructs a 31-node tree from the same seven predictions. We measure the longest path that matches Qwen. The difference between the tree gain and the chain gain tests whether training changes the value of branching. All proposal scores exclude the guaranteed target token.
+
+The program reconstructs five earlier development panels. The panels cover 704 distinct turns in 695 families. It excludes those families, conversations and exact prompt matches, then requires seven recorded continuation positions at the predetermined cut. The resulting 497 distinct prefixes come from 328 families. The separate final benchmark remains reserved.
+
+For each family, average the change in consecutive matches over its eligible turns. Average those family means with equal weight. Report a 95% percentile interval from 10,000 paired resamples of families with seed 20261231. The first-token change and four length groups are secondary diagnostics. All 28 prefixes longer than 4,096 tokens come from UltraChat. The within-family comparison relates the change in that group to the change over 2,049 to 4,096 tokens for the same 16 families. Different turns can also differ in difficulty. A controlled length experiment requires varying the training cap on otherwise matched runs.
+
+1. In an allocated CPU job, verify the published milestone against the training signature, validation history, exposure hashes and exact BF16 layout. Supply the recorded checksum when checking a transferred snapshot.
+
+```bash
+python -B -m training.reuse.h100_candidate "$out" 23380 --sha256 "$expected"
+```
+
+2. For the paired quality comparison, set `HPML_TRAIN_ROOT` to the frozen data and model root and `HPML_VERIFIED_ROOT` to the private results root. Stage the evaluation revision in its own source directory. Set `match` to the earlier two-pass Compact run. Set `branch` to the membership directory for job 14394607. Set `states` to the trajectory split directory from revision `cca46ce`. The launcher accepts a completed training job through a Slurm dependency.
+
+```bash
+cd "$HPML_VERIFIED_ROOT/source/$evaluation"
+sbatch --dependency="afterok:$training_job" --kill-on-invalid-dep=yes \
+    --output="$HPML_VERIFIED_ROOT/logs/%x-%j.log" training/reuse/h100_compare.sbatch \
+    "$out" "$match" "$branch" "$states"
+```
+
+3. Inspect `comparison.json` for the exact checkpoint hashes, family counts and paired changes. Verify the stored digest against `pairs.json`. Interpret this study as a development check of proposal quality. Measure throughput and GPU seconds per correct answer separately with full responses and the same physical GPU across methods.
+
 ## Train Compact to reduce the remaining Qwen calls
 
 A correct extra token changes the point at which the next proposal starts. That change can skip a long, easy continuation. The experiment tests whether the expected cost of the remaining reply helps a drafter choose which errors to correct during training. The deployed model keeps the same architecture, seven prediction positions, recursive shortlist of 16 tokens and 31-node tree.

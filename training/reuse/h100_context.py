@@ -19,6 +19,7 @@ STATES = "24dbb94df5cac7432f5eb5e31702ce8fc3a11b1c9d45c33fc3b5c84cd6de53ce"
 CHAT = "mlabonne/ultrachat_200k_sft"
 LIMITS = (512, 2048, 4096, 8192)
 WIDTH = 7
+IDENTITY = "22ab17b85c214b68b46191c784c52f5f676a18faf550570547acbe03100585b7"
 
 
 def earlier(rows, branch, states):
@@ -93,7 +94,8 @@ def panel(root, branch, states):
     prior = earlier(rows, branch, states)
     items = list(cases(rows, prior))
     report = inventory([r for r, _ in items])
-    if (report["turns"] != 497
+    if (report["turns"] != report["prefixes"] or report["turns"] != 497
+            or report["identity"] != IDENTITY or report["families"] != 328
             or [report["buckets"][str(k)]["families"] for k in LIMITS] != [236, 119, 43, 17]
             or report["buckets"]["8192"]["sources"] != {CHAT: 28}):
         raise ValueError("Unexpected development coverage")
