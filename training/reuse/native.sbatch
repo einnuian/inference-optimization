@@ -17,9 +17,9 @@ base=$(dirname "$root")
 study="$root/research-reuse-dec12"
 program=native_panel
 extra_bind=()
-if [[ ${1:-} == --golem-queue ]]; then
+if [[ ${1:-} == --golem-queue || ${1:-} == --golem-queue-cross ]]; then
     program=golem_queue
-    design=golem-queue
+    design=${1#--}
     shift
 elif [[ ${1:-} == --golem || ${1:-} == --golem-only || ${1:-} == --golem-cross || ${1:-} == --golem-cross-only ]]; then
     program=golem_joint
@@ -123,7 +123,7 @@ if [[ $program == verified_panel || $program == quality_panel || $program == pac
         rank31:depth:0|pool31:depth:0) test "$count" = 24 ;;
         quality:dspine-depth:0) test "$count" = 24 ;;
         golem:dspine-depth:1|golem-only:dspine-depth:1|golem-cross:dspine-depth:1|golem-cross-only:dspine-depth:1) [[ $program == golem_joint && $gpu != H100* ]] || exit 2 ;;
-        golem-queue:dspine-depth:1) [[ $program == golem_queue && $gpu != H100* ]] || exit 2 ;;
+        golem-queue:dspine-depth:1|golem-queue-cross:dspine-depth:1) [[ $program == golem_queue && $gpu != H100* ]] || exit 2 ;;
         packets:joint:1) [[ $count == 4 || $count == 24 ]] ;;
         *) exit 2 ;;
     esac
@@ -176,11 +176,14 @@ if [[ $program == golem_joint || $program == golem_queue ]]; then
     wait "$staged"
     PYTHONPATH=.:tests "$dev" -B -m unittest test_stage_teacher test_group_native test_packet_cost \
         test_golem_batch test_golem_records test_golem_study test_golem_joint
-    if [[ $design == golem-cross || $design == golem-cross-only ]]; then
+    if [[ $design == golem-cross || $design == golem-cross-only || $design == golem-queue-cross ]]; then
         args+=(--cross)
         PYTHONPATH=.:tests "$dev" -B -m unittest test_tile_graph test_packet_checks test_interleaved_matmul test_golem_cross
     fi
     if [[ $program == golem_queue ]]; then
+        if [[ $design == golem-queue-cross ]]; then
+            PYTHONPATH=.:tests "$dev" -B -m unittest test_golem_queue_cross test_wide_graph
+        fi
         PYTHONPATH=.:tests "$dev" -B -m unittest test_queue_decode test_queue_results test_golem_queue \
             test_golem_queue_controlled test_golem_queue_native test_golem_queue_metrics
     fi

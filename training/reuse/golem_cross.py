@@ -14,6 +14,11 @@ from .packet_layout import CAPACITY
 PROJECT = "dspine/interleaved-31"
 BOTH = "dspine/batched-interleaved-31"
 METHODS = {**golem_study.METHODS, PROJECT: tile_graph.TREE, BOTH: tile_graph.TREE}
+WIDE = "dspine/wide-31"
+GROUP_WIDE = "dspine/batched-wide-31"
+ALL = {**METHODS, WIDE: tile_graph.TREE, GROUP_WIDE: tile_graph.TREE}
+SOURCE = {SERIAL: SERIAL, BASE: BASE, BATCHED: BATCHED, PROJECT: BASE,
+          BOTH: BATCHED, WIDE: BASE, GROUP_WIDE: BATCHED}
 PAIRS = ((BASE, PROJECT), (BATCHED, BOTH), (PROJECT, BOTH), (BASE, BOTH), (SERIAL, BOTH))
 PROGRAM = "golem-cross-v1"
 
@@ -49,23 +54,37 @@ def routes(baseline, alternate, group):
             PROJECT: (alternate, None), BOTH: (alternate, group)}
 
 
-def qualify(baseline, drafts, group, warm, eos, checks):
-    alternate = tile_graph.interleaved(baseline)
+def qualification(alternate, drafts, group, warm, eos):
     for bank, start in zip(alternate.banks, packet_checks.LENGTHS, strict=True):
         bank.storage[..., start:start+32, :].fill_(float("nan"))
     extra = dict(products=packet_checks.products(alternate),
                  groups=packet_checks.challenges(alternate, warm, (tile_graph.TREE,)))
     extra["warm"] = golem_study.warmup(
         alternate, drafts, warm, eos, group, methods={k: tile_graph.TREE for k in (BASE, BATCHED)})
-    checks["interleaved"] = extra
-    validate_checks(checks)
-    drafts[PROJECT], drafts[BOTH] = drafts[BASE], drafts[BATCHED]
-    return routes(baseline, alternate, group)
+    return extra
 
 
-def validate_checks(checks):
+def qualify(baseline, drafts, group, warm, eos, checks, *, include_wide=False):
+    alternate = tile_graph.interleaved(baseline)
+    checks["interleaved"] = qualification(alternate, drafts, group, warm, eos)
+    dispatch = routes(baseline, alternate, group)
+    if include_wide:
+        wide = tile_graph.alternate(baseline, wide=True)
+        checks["wide"] = qualification(wide, drafts, group, warm, eos)
+        dispatch.update({WIDE: (wide, None), GROUP_WIDE: (wide, group)})
+    validate_checks(checks, include_wide=include_wide)
+    for name in dispatch:
+        drafts[name] = drafts[SOURCE[name]]
+    return dispatch
+
+
+def validate_checks(checks, *, include_wide=False):
     golem_study.validate_checks(checks)
-    extra = checks["interleaved"]
+    for key in (("interleaved", "wide") if include_wide else ("interleaved",)):
+        validate_alternate(checks, checks[key])
+
+
+def validate_alternate(checks, extra):
     packet_checks.validate(extra["groups"], (tile_graph.TREE,))
     if (extra["products"] != checks["products"] or
             extra["warm"] != {k: checks["warm"][k] for k in (BASE, BATCHED)}):

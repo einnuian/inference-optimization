@@ -34,30 +34,34 @@ def qualified(ids):
     return checks
 
 
+def synthetic(data, inputs, widths, audit):
+    stop = data["eos"][0]
+    width = widths[0]
+    guesses = list(range(200, 200+width-1))
+    event = [width-1, 0, 1, 0]
+    if audit:
+        event.extend([guesses, [stop]*width, list(range(width-1))])
+    rounds, admitted, first, done, owners = [], [], [], [], []
+    for i in range(len(inputs)):
+        step, owner = divmod(i, 4)
+        start = 20*step
+        if owner == 0:
+            rounds.append([min(4, len(inputs)-i), width, start+9, start+15])
+        admitted.append([step, start+2*owner])
+        first.append(start+2*owner+1)
+        done.append(start+10+owner)
+        owners.append(owner)
+    return dict(owners=owners, admitted=admitted, first=first, done=done, seconds=rounds[-1][-1]+1,
+                rounds=rounds, ids=[[100+i, stop] for i in inputs], steps=[[event] for _ in inputs])
+
+
 def fixture(folder, data):
     """Return two tokens per request with one verification per occupied slot."""
-    def synthetic(engine, inputs, states, mode, widths, cap, eos, *, audit, group):
-        stop = data["eos"][0]
-        width = widths[0]
-        guesses = list(range(200, 200+width-1))
-        event = [width-1, 0, 1, 0]
-        if audit:
-            event.extend([guesses, [stop]*width, list(range(width-1))])
-        rounds, admitted, first, done, owners = [], [], [], [], []
-        for i in range(len(inputs)):
-            step, owner = divmod(i, 4)
-            start = 20*step
-            if owner == 0:
-                rounds.append([min(4, len(inputs)-i), width, start+9, start+15])
-            admitted.append([step, start+2*owner])
-            first.append(start+2*owner+1)
-            done.append(start+10+owner)
-            owners.append(owner)
-        return dict(owners=owners, admitted=admitted, first=first, done=done, seconds=rounds[-1][-1]+1,
-                    rounds=rounds, ids=[[100+i, stop] for i in inputs], steps=[[event] for _ in inputs])
+    def scripted(engine, inputs, states, mode, widths, cap, eos, *, audit, group):
+        return synthetic(data, inputs, widths, audit)
 
     checks = qualified([[100+i, data["eos"][0]] for i in range(4)])
-    with patch.object(study.queue_decode, "run", synthetic), patch("builtins.print"):
+    with patch.object(study.queue_decode, "run", scripted), patch("builtins.print"):
         drafts, eos = dict.fromkeys(METHODS), set(data["eos"])
         checks["queue_warm"] = study.warmup(None, data, list(range(4)), drafts, eos, group)
         study.evaluate(folder, None, data, list(range(24)), drafts, eos, group)

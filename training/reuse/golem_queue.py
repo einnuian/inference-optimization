@@ -17,13 +17,23 @@ from .native_engine import SGL_PACKAGES
 from .native_panel import question_block
 
 PROGRAM = "golem-queue-v1"
+CROSSED = "golem-queue-cross-v1"
 COUNT = 24
 # Rotate the four qualification prompts so each new quartet changes its slot assignments.
 WARM_ORDER = tuple((i + i//4) % 4 for i in range(COUNT))
 
 
+def methods(data):
+    if data.get("program", PROGRAM) == PROGRAM:
+        from .golem_study import METHODS
+        return METHODS
+    if data["program"] == CROSSED:
+        from .golem_cross import ALL
+        return ALL
+    raise ValueError("Unexpected queue registration")
+
+
 def design(args):
-    from .golem_study import METHODS
     from .packet_layout import CAPACITY
     release = args.out.parent.name
     if not re.fullmatch("[0-9a-f]{40}", release):
@@ -34,9 +44,12 @@ def design(args):
             or len({tuple(x) for x in data["inputs"]}) != COUNT
             or max(max(map(len, data["inputs"])), sum(map(len, data["warm"]))) + CAP + 63 > CAPACITY):
         raise ValueError("Expected the 24 screened development questions and full answers")
-    data.update(program=PROGRAM, release=release, gpu=args.gpu, slots=4,
+    data["program"] = CROSSED if getattr(args, "cross", False) else PROGRAM
+    layouts = methods(data)
+    data.update(release=release, gpu=args.gpu, slots=4, methods=list(layouts),
+                layouts={k: list(v) for k, v in layouts.items()},
                 waves=[list(range(COUNT)), list(reversed(range(COUNT)))],
-                controlled_order=[list(METHODS), list(reversed(METHODS))])
+                controlled_order=[list(layouts), list(reversed(layouts))])
     return data
 
 
@@ -84,7 +97,7 @@ def score(args):
 
     results = golem_queue_metrics.summarize(data, records, grader)
     tables(args.out, results, dict(identity=identity, plan=digest(data), children=receipts,
-                                   development=True, program=PROGRAM), args.action == "verify")
+                                   development=True, program=data["program"]), args.action == "verify")
 
 
 def main(argv=None):
@@ -99,6 +112,7 @@ def main(argv=None):
     p.add_argument("--method", choices=NATIVE)
     p.add_argument("--phase", type=int, choices=(0, 1))
     p.add_argument("--plan-sha")
+    p.add_argument("--cross", action="store_true")
     args = p.parse_args(argv)
     if args.action == "prepare":
         prepare(args)
@@ -107,7 +121,8 @@ def main(argv=None):
     else:
         data = read(args.out/"requests.json")
         method = "controlled" if args.action == "controlled" else args.method
-        if (digest(data) != args.plan_sha or data["program"] != PROGRAM or data["profile"] != PROFILE
+        program = CROSSED if args.cross else PROGRAM
+        if (digest(data) != args.plan_sha or data["program"] != program or data["profile"] != PROFILE
                 or data["mirrored"] is not True
                 or data["count"] != COUNT or data["slots"] != 4 or data["gpu"] != args.gpu
                 or data["release"] != args.out.parent.name or data["release"] != os.environ.get("REUSE_COMMIT")

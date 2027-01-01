@@ -6,16 +6,16 @@ import math
 
 from .artifacts import digest
 from .golem_joint import NATIVE
-from .golem_queue import COUNT
-from .golem_study import BASE, BATCHED, METHODS, SERIAL
+from .golem_queue import COUNT, methods as layouts
+from .golem_study import SERIAL
 from .packet_cost import LABELS, reference
 from .packet_records import duration
 
 
 def _index(data, records, grader):
     """Keep timing rows in submission order while matching responses by prompt."""
-    methods = [*METHODS, *NATIVE]
-    if (data["methods"] != list(METHODS) or data["native"] != NATIVE or data["slots"] != 4
+    methods = [*layouts(data), *NATIVE]
+    if (data["methods"] != list(layouts(data)) or data["native"] != NATIVE or data["slots"] != 4
             or data["count"] != COUNT or len(data["inputs"]) != COUNT):
         raise ValueError("Expected the registered four-slot queue panel")
     rows, answers = {}, {}
@@ -135,8 +135,9 @@ def summarize(data, records, grader):
     rows, answers = _index(data, records, grader)
     totals, comparisons = [], []
     for phases in ((0,), (1,), (0, 1)):
-        table = {m: _total(rows, answers, m, phases, data["slots"]) for m in [*METHODS, *NATIVE]}
+        table = {m: _total(rows, answers, m, phases, data["slots"]) for m in [*layouts(data), *NATIVE]}
         totals.extend(table.values())
-        for before, after in combinations([SERIAL, *NATIVE, BASE, BATCHED], 2):
+        arms = [m for m in layouts(data) if m != SERIAL]
+        for before, after in combinations([SERIAL, *NATIVE, *arms], 2):
             comparisons.append(_compare(table, answers, phases, before, after))
     return dict(totals=totals, comparisons=comparisons)

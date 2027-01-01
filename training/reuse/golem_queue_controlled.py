@@ -6,8 +6,8 @@ import torch
 from ..candidate_retention import sha_file, write_json
 from . import golem_study, queue_decode
 from .artifacts import digest, source
-from .golem_queue import COUNT, WARM_ORDER
-from .golem_study import BATCHED, METHODS, SERIAL, read_rows
+from .golem_queue import COUNT, CROSSED, WARM_ORDER, methods
+from .golem_study import BATCHED, SERIAL, read_rows
 from .math_panel import CAP
 from .native_panel import begin, finish
 from .packet_layout import CAPACITY
@@ -18,10 +18,11 @@ from .queue_audit import reconstruct
 def schedule(data):
     """Reject a changed wave or layout before allocating GPU memory or reading results."""
     indices = list(range(COUNT))
+    arms = methods(data)
     expected = dict(count=COUNT, slots=4, mirrored=True, profile="dspine-depth", workload="gsm8k",
-                    labels=list(map(str, range(8, 8+COUNT))), cap=CAP, methods=list(METHODS),
-                    layouts={k: list(v) for k, v in METHODS.items()},
-                    waves=[indices, indices[::-1]], controlled_order=[list(METHODS), list(reversed(METHODS))])
+                    labels=list(map(str, range(8, 8+COUNT))), cap=CAP, methods=list(arms),
+                    layouts={k: list(v) for k, v in arms.items()},
+                    waves=[indices, indices[::-1]], controlled_order=[list(arms), list(reversed(arms))])
     if digest({k: data.get(k) for k in expected}) != digest(expected):
         raise ValueError("Changed Golem queue panel, layout or order")
     inputs, warm, eos = data["inputs"], data["warm"], data["eos"]
@@ -47,10 +48,15 @@ def layout(name):
     return ("serial", queue_decode.SERIAL) if name == SERIAL else ("tree", queue_decode.CHAIN)
 
 
-def decode(engine, data, prompts, drafts, eos, group, name, phase, indices, cap, audit):
+def decode(engine, data, prompts, drafts, eos, group, name, phase, indices, cap, audit, routes=None):
     batch = [prompts[i] for i in indices]
-    result = queue_decode.run(engine, batch, drafts[name], *layout(name), cap, eos,
-                              audit=audit, group=group if name == BATCHED else None)
+    if data.get("program") == CROSSED:
+        if routes is None or set(routes) != set(methods(data)):
+            raise ValueError("Missing queue verifier or draft selection")
+        engine, batched = routes[name]
+    else:
+        batched = group if name == BATCHED else None
+    result = queue_decode.run(engine, batch, drafts[name], *layout(name), cap, eos, audit=audit, group=batched)
     return dict(header(data, name, phase, indices), **result)
 
 
@@ -61,24 +67,25 @@ def check(data, row, name, phase, indices, cap, audit):
     return reconstruct(row, len(indices), *layout(name), cap, set(data["eos"]), audit=audit)
 
 
-def warmup(engine, data, warm, drafts, eos, group):
+def warmup(engine, data, warm, drafts, eos, group, routes=None):
     if not callable(group) or len(warm) != 4:
         raise ValueError("Expected the grouped drafter and all four qualified prompts")
-    return [decode(engine, data, warm, drafts, eos, group, name, None, list(WARM_ORDER), 64, False)
-            for name in METHODS]
+    return [decode(engine, data, warm, drafts, eos, group, name, None, list(WARM_ORDER), 64, False, routes)
+            for name in methods(data)]
 
 
 def validate_warmup(data, checks):
-    for name, row in zip(METHODS, checks.get("queue_warm", []), strict=True):
+    from .golem_cross import SOURCE
+    for name, row in zip(methods(data), checks.get("queue_warm", []), strict=True):
         check(data, row, name, None, list(WARM_ORDER), 64, False)
         ids = row["ids"]
-        if (digest(ids[:4]) != checks["warm"][name]["ids"] or ids != [ids[i] for i in WARM_ORDER]):
+        if (digest(ids[:4]) != checks["warm"][SOURCE[name]]["ids"] or ids != [ids[i] for i in WARM_ORDER]):
             raise ArithmeticError("Queue warmup diverged from qualified Qwen answers")
         if not any(r[0] == 4 for r in row["rounds"]) or row["admitted"][-1][0] == 0:
             raise ValueError("Queue warmup must exercise four active slots and a subsequent refill")
 
 
-def evaluate(folder, engine, data, prompts, drafts, eos, group):
+def evaluate(folder, engine, data, prompts, drafts, eos, group, routes=None):
     waves = schedule(data)
     if not callable(group) or len(prompts) != COUNT or eos != set(data["eos"]):
         raise ValueError("Expected a grouped drafter and all registered queue inputs")
@@ -87,7 +94,7 @@ def evaluate(folder, engine, data, prompts, drafts, eos, group):
                                ("paths.jsonl", True, waves)):
         with (folder/file).open("x") as stream:
             for name, phase, indices in order:
-                row = decode(engine, data, prompts, drafts, eos, group, name, phase, indices, data["cap"], audit)
+                row = decode(engine, data, prompts, drafts, eos, group, name, phase, indices, data["cap"], audit, routes)
                 append(stream, row)
                 if phase is not None:
                     print(file, phase, name, flush=True)
@@ -103,6 +110,7 @@ def reconcile(folder, data, rows):
         truth.append(row["ids"][0])
 
     traces = []
+    reference = {}
     for key, timed, replay in zip(waves, rows, read_rows(paths), strict=True):
         name, phase, indices = key
         compact = check(data, timed, *key, data["cap"], False)
@@ -112,12 +120,22 @@ def reconcile(folder, data, rows):
             raise ArithmeticError(f"Queue tokens differ from individual Qwen for {name} in phase {phase}")
         if compact != audited:
             raise ArithmeticError(f"Queue acceptance changed for {name} in phase {phase}")
-        traces.append(dict(method=name, phase=phase, compact=digest(compact), full=digest(replay["steps"])))
+        trace = dict(method=name, phase=phase, compact=digest(compact), full=digest(replay["steps"]))
+        if data.get("program") == CROSSED:
+            from .golem_cross import SOURCE
+            schedule_digest = digest([trace["full"], replay["owners"], [x[0] for x in replay["admitted"]]])
+            if reference.setdefault((SOURCE[name], phase), schedule_digest) != schedule_digest:
+                raise ArithmeticError("Changing only the verifier changed the tree or refill schedule")
+        traces.append(trace)
     return dict(single=sha_file(singles), paths=sha_file(paths), answers=digest(truth), traces=traces)
 
 
 def validate(folder, data, rows, checks):
-    golem_study.validate_checks(checks)
+    if data.get("program") == CROSSED:
+        from .golem_cross import validate_checks
+        validate_checks(checks, include_wide=True)
+    else:
+        golem_study.validate_checks(checks)
     validate_warmup(data, checks)
     evidence = reconcile(folder, data, rows)
     if any(digest(checks.get(k)) != digest(v) for k, v in evidence.items()):
@@ -139,11 +157,15 @@ def run(args, data):
     warm += [torch.cat([a, b], 1) for a, b in (warm, warm[::-1])]
     prompts = [torch.tensor([x], device="cuda") for x in data["inputs"]]
     engine, drafts, group, checks = golem_study.prepare(args.root, data, warm, eos)
-    checks["queue_warm"] = warmup(engine, data, warm, drafts, eos, group)
+    routes = None
+    if data.get("program") == CROSSED:
+        from .golem_cross import qualify
+        routes = qualify(engine, drafts, group, warm, eos, checks, include_wide=True)
+    checks["queue_warm"] = warmup(engine, data, warm, drafts, eos, group, routes)
     validate_warmup(data, checks)
     info.update(setup_peak=torch.cuda.max_memory_allocated())
     torch.cuda.reset_peak_memory_stats()
-    evaluate(folder, engine, data, prompts, drafts, eos, group)
+    evaluate(folder, engine, data, prompts, drafts, eos, group, routes)
     info.update(evaluation_peak=torch.cuda.max_memory_allocated())
     checks.update(reconcile(folder, data, read_rows(folder/"timing.jsonl")))
     finish(folder, info, checks)

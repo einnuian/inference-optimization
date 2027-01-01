@@ -25,13 +25,17 @@ VARIANTS = ("baseline", "interleaved")
 
 
 def interleaved(baseline):
+    return alternate(baseline, wide=False)
+
+
+def alternate(baseline, *, wide):
     """Share the captured graphs for one and two owners with the new schedule."""
     from .matmul import linear
 
     candidate = copy(baseline)
     candidate.banks = [copy(bank) for bank in baseline.banks]
     for bank in candidate.banks:
-        bank.linear = partial(linear, interleave=True)
+        bank.linear = partial(linear, wide=True) if wide else partial(linear, interleave=True)
     candidate.graphs = {}
     for blocks in shapes(baseline, *TREE):
         if len(blocks) <= 2:
