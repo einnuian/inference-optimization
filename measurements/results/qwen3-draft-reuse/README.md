@@ -1301,3 +1301,21 @@ On the 244 additional windows within the limit, DSpark matched 1,050 tokens. The
 python3 -m training.reuse.recipe_audit --deepspec "$root/sources/deepspec"
 python3 -m training.reuse.recipe_audit --panel "$panel" "$earlier_replay"
 ```
+
+## How grouping proposals changes the cost of verification
+
+In the [earlier A6000 comparison](packet-totals-14456963.csv), each of 24 GSM8K development questions ran twice. At one request Golem used 0.710 GPU seconds per correct answer and native DSpine used 0.983. At four simultaneous requests those costs were 0.521 and 0.449 respectively. Both methods got 44 of 48 responses correct at that load. Only 16 of the 48 native responses matched the controlled responses token for token. The native comparison measures serving performance with different generated outputs.
+
+The [new A6000 pilot](golem-cross-totals-14876364.csv) isolates two changes to Golem. The first combines dense calculations across active draft requests. The second changes the order of the GPU programs that verify those drafts. Each method generated the same 1,760 tokens as serial Qwen over two passes of one group of four different development questions. The pilot uses a different card and separate questions from the earlier comparison.
+
+| Method | Tokens per second | GPU seconds per 1,000 tokens | GPU seconds per correct answer |
+| --- | ---: | ---: | ---: |
+| Serial Qwen at four requests | 145.15 | 6.889 | 1.516 |
+| Golem | 658.00 | 1.520 | 0.334 |
+| Golem with grouped drafts | 780.01 | 1.282 | 0.282 |
+| Golem with interleaved verification | 747.81 | 1.337 | 0.294 |
+| Golem with both changes | **900.58** | **1.110** | **0.244** |
+
+The [paired measurements](golem-cross-comparisons-14876364.csv) give a 26.94% reduction in time for both changes together. The [interaction calculation](golem-cross-interaction-14876364.csv) subtracts the two separate savings from the combined saving. Per group the changes saved 209.20 ms and 160.60 ms separately and 360.23 ms together. The combined saving falls 9.57 ms short of their sum. With one group we cannot estimate variation across groups. This pilot has no native engine comparison.
+
+The earlier run used commit `e29d1d5566d5aa44027c6a03a63b8f026479e8d9`. The pilot used commit `64b7cf78f65b97deb341d84480689ad9acbdf08f`. The aggregate CSV files match the SHA-256 digests in the two completion records. The private records retain the original tokens, timings and replay evidence.
