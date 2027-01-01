@@ -52,6 +52,11 @@ def prepare(args):
 
 def collect(args, data):
     from .golem_study import validate
+    return collect_runs(args, data, validate, validate_native)
+
+
+def collect_runs(args, data, validate_controlled, check_native, *, check_process=None):
+    """Check the shared process schedule before applying each study's replay rules."""
     from .native_score import same_card
     from .packet_joint import unpack
     records, receipts = [], []
@@ -66,21 +71,25 @@ def collect(args, data):
         same_card(owner, info)
         if (info["gpu"] != GPUS[args.gpu] or info["release"] != args.out.parent.name
                 or info["target"] != TARGET or info["method"] != method or info["phase"] != phase
+                or type(info["phase"]) is not type(phase)
+                or any(type(info[k]) is not int for k in ("begin_ns", "end_ns"))
                 or not end < info["begin_ns"] < info["end_ns"]):
             raise ValueError("Changed device, release, checkpoint or engine order")
         end = info["end_ns"]
         if method == "controlled":
             if digest(read(folder/"requests.json")) != digest(data):
                 raise ValueError("Changed controlled requests")
-            validate(folder, data, rows, checks)
+            validate_controlled(folder, data, rows, checks)
         else:
             current = (info["packages"], info["kernel_sha"], info["plugin"])
-            if (info["options"] != sgl_options(method.split("/")[1], data["paths"])
+            if (digest(info["options"]) != digest(sgl_options(method.split("/")[1], data["paths"]))
                     or info["plugin"] != PLUGIN or not re.fullmatch("[a-f0-9]{64}", info["kernel_sha"])
                     or not info["packages"] or (build and build != current)):
                 raise ValueError("Changed SGLang configuration or build")
             build = current
-            validate_native(data, method, phase, rows, checks)
+            check_native(data, method, phase, rows, checks)
+        if check_process is not None:
+            check_process(info, rows, checks)
         records.extend(rows)
         receipts.append(sha_file(folder/"complete.json"))
     identity = {k: owner[k] for k in ("gpu", "slurm", "uuid", "host", "driver", "release", "target")}

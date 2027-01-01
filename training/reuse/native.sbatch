@@ -17,7 +17,11 @@ base=$(dirname "$root")
 study="$root/research-reuse-dec12"
 program=native_panel
 extra_bind=()
-if [[ ${1:-} == --golem || ${1:-} == --golem-only ]]; then
+if [[ ${1:-} == --golem-queue ]]; then
+    program=golem_queue
+    design=golem-queue
+    shift
+elif [[ ${1:-} == --golem || ${1:-} == --golem-only ]]; then
     program=golem_joint
     design=${1#--}
     shift
@@ -71,7 +75,9 @@ case "$profile" in
     *) exit 2 ;;
 esac
 case "$count" in 4|8|16|24|30|32) ;; *) exit 2 ;; esac
-if [[ $program == golem_joint ]]; then
+if [[ $program == golem_queue ]]; then
+    [[ $profile == dspine-depth && ${#mode[@]} == 1 && $count == 24 ]] || exit 2
+elif [[ $program == golem_joint ]]; then
     [[ $profile == dspine-depth && ${#mode[@]} == 1 && ( $count == 4 || $count == 24 ) ]] || exit 2
 elif [[ $program == score_isolated ]]; then
     test "$profile:${#mode[@]}:$count" = scores:0:8
@@ -109,12 +115,13 @@ export VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1 PYTHONNOUSERSITE=1 PYTHONPATH="$PWD"
 export VLLM_CACHE_ROOT="$work/vllm" TORCHINDUCTOR_CACHE_DIR="$work/inductor"
 export TRITON_CACHE_DIR="$work/triton" REUSE_COMMIT=$(basename "$PWD")
 out="$study/native-runs/$REUSE_COMMIT/$gpu-$SLURM_JOB_ID-${SLURM_RESTART_COUNT:-0}"
-if [[ $program == verified_panel || $program == quality_panel || $program == packet_joint || $program == golem_joint ]]; then
+if [[ $program == verified_panel || $program == quality_panel || $program == packet_joint || $program == golem_joint || $program == golem_queue ]]; then
     case "$design:$profile:${#mode[@]}" in
         p1:depth:0|p2:dspine-depth:1|p3:depth:0|updates:depth:0) ;;
         rank31:depth:0|pool31:depth:0) test "$count" = 24 ;;
         quality:dspine-depth:0) test "$count" = 24 ;;
         golem:dspine-depth:1|golem-only:dspine-depth:1) [[ $program == golem_joint && $gpu != H100* ]] || exit 2 ;;
+        golem-queue:dspine-depth:1) [[ $program == golem_queue && $gpu != H100* ]] || exit 2 ;;
         packets:joint:1) [[ $count == 4 || $count == 24 ]] ;;
         *) exit 2 ;;
     esac
@@ -127,7 +134,7 @@ echo "Allocation $SLURM_JOB_ID on $(hostname), source $REUSE_COMMIT"
 nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv,noheader
 sha256sum --check --quiet release.sha256
 inputs="$root"
-if [[ $program == packet_joint || $program == golem_joint ]]; then
+if [[ $program == packet_joint || $program == golem_joint || $program == golem_queue ]]; then
     inputs="$work/inputs"
     "$dev" -B -S training/reuse/stage_teacher.py "$root" "$inputs" &
     staged=$!
@@ -163,10 +170,14 @@ if [[ $profile == compact || $profile == retrieval-* ]]; then
     PYTHONPATH=.:tests "$dev" -B -c 'from test_history_graph import parity; print("GPU COPY CHECKS", parity("cuda"))'
 fi
 args=(--gpu "$gpu" --root "$inputs" --study "$panel" --out "$out")
-if [[ $program == golem_joint ]]; then
+if [[ $program == golem_joint || $program == golem_queue ]]; then
     wait "$staged"
     PYTHONPATH=.:tests "$dev" -B -m unittest test_stage_teacher test_group_native test_packet_cost \
         test_golem_batch test_golem_records test_golem_study test_golem_joint
+    if [[ $program == golem_queue ]]; then
+        PYTHONPATH=.:tests "$dev" -B -m unittest test_queue_decode test_queue_results test_golem_queue \
+            test_golem_queue_controlled test_golem_queue_native test_golem_queue_metrics
+    fi
 elif [[ $program == packet_joint ]]; then
     wait "$staged"
     PYTHONPATH=.:tests "$dev" -B -m unittest test_stage_teacher test_packet_checks test_packet_decode test_packet_records \
@@ -213,7 +224,13 @@ cmd=(-B -u -m "training.reuse.$program")
 prepare=("${args[@]}" --count "$count" --profile "$profile")
 if (( ${#mode[@]} )); then prepare+=(--mirrored); fi
 if [[ $program == golem_joint && $design == golem-only ]]; then prepare+=(--controlled-only); fi
-"$dev" "${cmd[@]}" prepare "${prepare[@]}"
+if [[ $program == golem_queue ]]; then
+    plan_sha=$("$dev" "${cmd[@]}" prepare "${prepare[@]}")
+    [[ $plan_sha =~ ^[a-f0-9]{64}$ ]] || exit 2
+    args+=(--plan-sha "$plan_sha")
+else
+    "$dev" "${cmd[@]}" prepare "${prepare[@]}"
+fi
 
 function prepare_sglang() {
     module load apptainer/1.4.5
@@ -305,7 +322,7 @@ else
 fi
 if ((failed)); then exit 1; fi
 "$dev" "${cmd[@]}" score "${args[@]}"
-if [[ $program == golem_joint ]]; then
+if [[ $program == golem_joint || $program == golem_queue ]]; then
     "$dev" "${cmd[@]}" verify "${args[@]}"
 fi
 cat "$out/totals.csv"

@@ -2537,3 +2537,40 @@ sbatch --parsable --output="$log" training/reuse/recovery_export.sbatch \
 4. Use `changes.csv` to trace the difference. At each start reached by the new model, measure the remaining calls under the control after each model's advance. Subtract the count after the new advance from the count after the control advance. The sum over the new model's path equals the total calls saved. The exporter checks this identity. A longer advance can increase the remaining calls when it skips a position where the control would have made more progress.
 
 5. Check `levels.csv` for the number of capped replies and `concentration.csv` and `directions.csv` for optimizer behavior. The training comparison measures verification work on fixed replies. A separate generation experiment must measure speed and answer quality.
+
+### Compare Golem and SGLang with a queue of 24 requests
+
+**Each method receives all 24 GSM8K development questions in one wave.** The first pass submits questions 8 through 31 in order. The second pass reverses both the question order and the method order. The 192 held-out requests stay sealed.
+
+The controlled decoder fills four slots and assigns the next waiting prompt to each slot that becomes free. Serial Qwen generates one token per active request at each verification step. Both Golem methods check 31 DSpine candidates plus the current token per active request. The original Golem runs a separate draft for each request. The grouped version combines the active drafts while each request keeps its own cache.
+
+SGLang receives one batch of 24 requests with `max_running_requests=4` and prefix caching disabled. Native DSpine proposes 15 tokens per verification. The launcher starts a fresh process for each SGLang method and pass. The program checks request IDs and output order when the batch returns. SGLang controls admission and scheduling internally, so only the controlled runs establish first-in, first-out admission.
+
+Before each process loads its model, the launcher checks the request plan against the digest from registration. Each method warms up with a separate 24-request wave that rotates four prompts and limits each response to 64 tokens. The controlled warmup must exercise all four slots and refill a slot. The reported times exclude startup, warmups and replay. The controlled timer starts with prompt tensors on the GPU. The SGLang timer starts with token IDs on the host and includes the engine call.
+
+1. Reuse the private directory, training root, screened panel and qualified SGLang wheel directory from the previous Golem comparison. From the verified checkout, submit one development GPU job.
+
+```bash
+cd "$private/source/$REUSE_COMMIT"
+export HPML_TRAIN_ROOT="$root" HPML_VERIFIED_ROOT="$private"
+mkdir -p "$private/logs"
+sbatch --parsable --job-name=hpml-golem-queue --partition=short --qos=free \
+  --constraint='A6000|l40|l40s' --gres=gpu:1 --cpus-per-task=13 --mem=80G \
+  --output="$private/logs/%x-%j.log" training/reuse/native.sbatch \
+  --golem-queue --mirrored dspine-depth 24 "$panel" "$kernel"
+```
+
+2. After the job finishes, set `result` to the matching `golem-queue-24-*` directory under `$private/runs/$REUSE_COMMIT`. Set `gpu` to the recorded label, which can be `A6000`, `L40` or `L40S`. From the same checkout, verify the run against the persistent model files.
+
+```bash
+"$root/envs/baselines-torch291-cu126/bin/python" -B -m training.reuse.golem_queue verify \
+  --root "$root" --study "$panel" --gpu "$gpu" --out "$result"
+```
+
+3. In `totals.csv`, read phases `0` and `1` separately before checking `pooled`. Each wave clock starts after warmup and includes prompt processing, waiting and generation through the final response. The program counts each wave once when it divides generated tokens by elapsed seconds for `tokens_s`. For `gpu_s_correct`, it divides those seconds by the number of correct answers, including time spent on errors and responses that reach the 2,048-token cap. The field stays blank when every answer misses.
+4. Check `mismatch_target` against each runtime's own Qwen, `mismatch_controlled` against controlled Qwen and `mismatch_repeat` across orders. The controlled replay checks each generated token against a separate single-request Qwen run. It also reconstructs slot assignments, tree decisions and stopping points from the untimed traces. A discrepancy invalidates the run. Native differences remain visible in the scores.
+5. In `comparisons.csv`, read `elapsed_ratio` as the time for `before` divided by the time for `after`. A positive `correct_cost_saved_pct` means that `after` used fewer GPU seconds per correct answer. When `exact` is false, inspect the output differences before attributing a speed change to the implementation. Grouped BF16 projections can change the draft tree even when every output token agrees. Compare `calls` and `accepted` for the two Golem methods to see whether their verification work changed.
+6. For the controlled methods, check how often the queue fills all four slots. The `slot_utilization` column averages the fraction of occupied slots over verification calls. The `slot_time_utilization` column weights each call by its decode time, excluding prompt processing. The `tail_fraction` column counts the share of calls with fewer than four active requests. The SGLang rows leave these fields blank because the batch response omits the active set for each call.
+7. In the controlled rows, compare `mean_wait_s`, `mean_first_s` and `mean_ready_s`. Each clock starts when the full wave arrives. The clocks end when the decoder admits a prompt, observes its first token or finishes its response, respectively.
+
+The two passes repeat one workload on one physical GPU. The pooled totals describe 48 answers to 24 distinct questions. The study reports descriptive comparisons without confidence intervals because the questions share one wave clock.
