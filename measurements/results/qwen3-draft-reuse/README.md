@@ -1319,3 +1319,32 @@ The [new A6000 pilot](golem-cross-totals-14876364.csv) isolates two changes to G
 The [paired measurements](golem-cross-comparisons-14876364.csv) give a 26.94% reduction in time for both changes together. The [interaction calculation](golem-cross-interaction-14876364.csv) subtracts the two separate savings from the combined saving. Per group the changes saved 209.20 ms and 160.60 ms separately and 360.23 ms together. The combined saving falls 9.57 ms short of their sum. With one group we cannot estimate variation across groups. This pilot has no native engine comparison.
 
 The earlier run used commit `e29d1d5566d5aa44027c6a03a63b8f026479e8d9`. The pilot used commit `64b7cf78f65b97deb341d84480689ad9acbdf08f`. The aggregate CSV files match the SHA-256 digests in the two completion records. The private records retain the original tokens, timings and replay evidence.
+
+## What changes when a request finishes early
+
+We compared the same 24 GSM8K development questions under two arrival rules. In the [fixed groups](golem-fixed-totals-14871211.csv), the next group waits for all four requests to finish. In the [continuous queue](golem-queue-totals-14875070.csv), Golem admits the next request whenever a slot opens. SGLang receives the entire list and controls its own scheduling. The two studies used different physical A6000 cards. Each row includes the time to process the prompt and return the last token. Each study used two passes over the same questions.
+
+| Arrival rule | Method | Tokens per second | GPU seconds per 1,000 tokens | GPU seconds per correct answer |
+| --- | --- | ---: | ---: | ---: |
+| Fixed groups of four | Controlled Qwen | 112.40 | 8.896 | 3.066 |
+| Fixed groups of four | Native Qwen | 108.07 | 9.253 | 3.243 |
+| Fixed groups of four | Golem | 657.05 | 1.522 | 0.524 |
+| Fixed groups of four | Golem with grouped drafts | 747.14 | 1.338 | 0.461 |
+| Fixed groups of four | Native DSpine | **755.02** | **1.324** | **0.453** |
+| Continuous queue | Serial Qwen | 152.78 | 6.545 | 2.255 |
+| Continuous queue | Native Qwen | 153.79 | 6.502 | 2.253 |
+| Continuous queue | Golem | 731.98 | 1.366 | 0.471 |
+| Continuous queue | Golem with grouped drafts | 888.18 | 1.126 | 0.388 |
+| Continuous queue | Native DSpine | **992.87** | **1.007** | **0.348** |
+
+All rows scored 44 of 48 responses correctly. Both Golem variants matched all 48 serial Qwen responses exactly in each study. Native DSpine matched 16 of the 48 serial Qwen responses in fixed groups and 13 of 48 in the queue. It matched 14 and 15 of its own native Qwen responses respectively. This distinction matters because changing the generated tokens changes the amount of work. Native DSpine also produced distinct responses between passes for eight of 24 questions in the queue.
+
+### How grouping helps
+
+In [fixed groups](golem-fixed-comparisons-14871211.csv), grouping saved 12.06% of GPU time per correct answer against Golem. A 95% interval from 10,000 paired resamples of six complete groups spans 9.91% to 14.89%. In the separate instrumented replay, each proposal with all four requests active took 13.15 ms on average after grouping and 29.92 ms before. The number of verification calls rose from 400 to 402 over the two passes. The generated proposals changed on all 24 questions. The accepted lengths changed on nine. Grouping reduced the cost of each set of proposals while preserving every final answer token.
+
+Against native DSpine, grouped Golem took 1.85% more GPU time per correct answer in fixed groups. The paired interval spans a 17.71% loss to a 9.81% saving. At one request, grouped Golem took 0.715 GPU seconds per correct answer and native DSpine took 0.990. Each method gave 44 correct responses at that load. Native Qwen produced 46 correct responses there.
+
+In the [queue comparison](golem-queue-comparisons-14875070.csv), grouping saved 18.01% in one order and 17.18% in reverse order. Pooling total time and correct answers gives a 17.59% saving. Grouped Golem used 11.60% more time per correct answer than native DSpine. To draw level on time at equal grades, Golem needs to save 1.774 of its 17.071 seconds. With 268 calls, the required average saving is 6.62 ms per call. Both passes reuse one set of requests. They give us two observations of the same workload, so we report each order separately.
+
+Job `14871211` used commit `3b8712b1b9f3f1af1fa1de7f01ed988d3f642853`. Job `14875070` used commit `39f7d3b6165fa8b2c5be69d945f9eee11045f2b8`. Each aggregate file matches its completion record. Both runs use target revision `b968826d9c46dd6066d109eabc6255188de91218`.
