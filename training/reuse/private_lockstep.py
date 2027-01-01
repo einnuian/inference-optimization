@@ -38,13 +38,15 @@ def validate(inputs, audit, receipt):
 @torch.inference_mode()
 def check(engines, prompts, drafts, cap, eos, audit):
     """Replay both verifiers on the same live inputs outside every timed pass."""
-    baseline, grouped = engines["baseline"], engines["grouped"]
-    engine = copy(grouped)
+    if tuple(engines) not in (("baseline", "grouped"), ("baseline", "wide")):
+        raise ValueError("Pair the baseline with grouped attention or wide projections")
+    baseline, candidate = engines.values()
+    engine = copy(candidate)
     starts = [p.size(1) for p in prompts]
     expected, rounds = [], []
 
     def verify(blocks):
-        outputs = checked_verify(baseline, grouped, blocks)
+        outputs = checked_verify(baseline, candidate, blocks)
         step = len(rounds)
         for block, out in zip(blocks, outputs, strict=True):
             i = block.owner

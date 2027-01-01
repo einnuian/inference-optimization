@@ -6,9 +6,9 @@ from .compile_ordered import _combine, _partial, _search, check
 from .packet_layout import CAPACITY, LAYOUTS, SWITCH_LAYOUTS
 
 
-def main(switching=False):
+def main(switching=False, *, wide=False):
     import triton
-    products()
+    products(wide=wide)
     for arch in (86, 89, 90):
         signature = dict(q="*bf16", k="*bf16", v="*bf16", position="*i64", route="*i64",
                          output="*fp32", maximum="*fp32", mass="*fp32")
@@ -26,6 +26,9 @@ def main(switching=False):
 
 if __name__ == "__main__":
     import argparse
-    p = argparse.ArgumentParser()
-    p.add_argument("--switching", action="store_true")
-    main(p.parse_args().switching)
+    p = argparse.ArgumentParser(allow_abbrev=False)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--switching", action="store_true")
+    mode.add_argument("--wide", action="store_true", help="Include 128-row projection tiles")
+    args = p.parse_args()
+    main(args.switching, wide=args.wide)

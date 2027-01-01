@@ -1720,6 +1720,40 @@ Both runs check every nonempty subset of the four owners and three reordered gro
 
 The pilot adds a final replay that compares all hidden states, logits, proposed cache rows and committed prefixes after every step. The replay also checks that idle banks stay unchanged. `lockstep.json` records the owner order and committed lengths for each round. The pilot records the peak allocated bytes for this replay separately in `complete.json`.
 
+### Test wider Qwen projection tiles in Golem
+
+**The `--wide` benchmark compares two 64-row tiles (`baseline`) with one 128-row tile (`wide`) when three or four requests are active.** Each request contributes 32 rows. Both methods share the same CUDA graph for one or two requests and capture separate graphs for three or four. The wider tile applies to projections with at least 4,096 output columns. Key and value projections keep the baseline tiles. Both methods preserve the reduction order along the input dimension `K` and run attention separately for each request with its own cache.
+
+1. From the verified release, use the same environment and log settings as the tile experiment. Compile the kernels for SM86, SM89 and SM90 on a CPU worker.
+
+```bash
+sbatch --parsable --output="$log" training/reuse/compile_groups.sbatch --wide
+```
+
+2. After compilation succeeds, submit the four-question pilot.
+
+```bash
+run=training/reuse/golem_tiles.sbatch
+sbatch --parsable --output="$log" "$run" --wide 4 "$panel"
+```
+
+3. When the pilot prints `VERIFIED`, set `pilot` to its `wide-4-*` directory under `$private/runs/$REUSE_COMMIT`. Submit the six development quartets. The launcher rechecks the wide pilot against the same release and panel.
+
+```bash
+sbatch --parsable --output="$log" "$run" --wide 24 "$panel" "$pilot"
+```
+
+4. Set `result` to the completed `wide-24-*` directory and `gpu` to its GPU label. Verify both runs with the persistent model files.
+
+```bash
+"$root/envs/baselines-torch291-cu126/bin/python" -B -m training.reuse.golem_private verify \
+  --wide --root "$root" --study "$panel" --count 24 --gpu "$gpu" --out "$result" --pilot "$pilot"
+```
+
+Both runs check five projection shapes at 65, 96 and 128 rows, all 15 nonempty request subsets and three reordered groups. The pilot also compares hidden states, logits and cache contents after every step. Each timed answer must match serial Qwen, and both methods must reproduce the same draft trees and advances.
+
+In `checks.json`, `results.end_to_end.speedup` divides baseline time by wide time. Values above one favor `wide`. Compare tokens per second and GPU seconds per correct answer in `results.totals`. Use `calls_by_live` in each total to see how often the wider tile applies. The one- and two-request timings in `results.verifier` measure variation on the shared graphs.
+
 ### Choose the DSpine tree width for each number of active requests
 
 A wider proposal can save a Qwen call when the correct continuation appears on an extra branch. The wider call also costs more work. The experiment tests whether matching the width to the number of active requests reduces GPU seconds per correct answer on one physical card.
