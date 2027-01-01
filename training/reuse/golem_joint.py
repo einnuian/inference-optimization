@@ -33,11 +33,17 @@ def sequence_file(data):
 def design(args, count, controlled_only):
     from .golem_study import METHODS
     program = "golem-batch-v1"
+    if getattr(args, "wide", False) and not getattr(args, "cross", False):
+        raise ValueError("The wide comparison requires a crossed experiment")
     if getattr(args, "cross", False):
         from .golem_cross import METHODS, PROGRAM
         if controlled_only != (count == 4):
             raise ValueError("Select a four-question control pilot or a 24-question native comparison")
         program = PROGRAM
+        if getattr(args, "wide", False):
+            from .golem_cross import ALL as METHODS, FULL as program
+            if controlled_only or count != 24:
+                raise ValueError("Use the full six-way study with 24 questions and both native engines")
     if count not in (4, 24) or args.gpu not in DEVICES:
         raise ValueError("Select four or 24 development questions on A6000, L40 or L40S")
     data = requests(args.root, args.study, count, PROFILE, mirrored=True)
@@ -134,12 +140,20 @@ def score(args):
         pairs.extend(PAIRS)
         if data["native"]:
             pairs.extend([("sglang/dspine", PROJECT), ("sglang/dspine", BOTH), ("sglang/target", BOTH)])
+        if getattr(args, "wide", False):
+            from .golem_cross import WIDE, GROUP_WIDE
+            pairs.extend([(BASE, WIDE), (BATCHED, GROUP_WIDE), (WIDE, GROUP_WIDE),
+                          (BASE, GROUP_WIDE), (SERIAL, GROUP_WIDE), (PROJECT, WIDE),
+                          (BOTH, GROUP_WIDE), ("sglang/dspine", WIDE), ("sglang/dspine", GROUP_WIDE),
+                          ("sglang/target", GROUP_WIDE)])
     cells = grouped(data, records, methods, grader)
     results = dict(totals=summarize(data, cells, methods, SERIAL),
                    comparisons=contrasts(cells, data["count"], SERIAL, pairs))
     if getattr(args, "cross", False):
         from .golem_cross import interaction
         results["interaction"] = interaction(cells, data["count"])
+        if getattr(args, "wide", False):
+            results["wide-interaction"] = interaction(cells, data["count"], wide=True)
     tables(args.out, results, dict(identity=identity, plan=digest(data), children=receipts, development=True),
            args.action == "verify")
 
@@ -155,10 +169,13 @@ def main():
     p.add_argument("--mirrored", action="store_true")
     p.add_argument("--controlled-only", action="store_true")
     p.add_argument("--cross", action="store_true")
+    p.add_argument("--wide", action="store_true")
     p.add_argument("--plan-sha")
     p.add_argument("--method", choices=NATIVE)
     p.add_argument("--phase", type=int, choices=(0, 1))
     args = p.parse_args()
+    if args.wide and not args.cross:
+        p.error("Wide comparisons require the crossed study")
     if args.action == "prepare":
         prepare(args)
     elif args.action in ("score", "verify"):
@@ -168,6 +185,8 @@ def main():
         method = "controlled" if args.action == "controlled" else args.method
         if args.cross:
             from .golem_cross import PROGRAM, run
+            if args.wide:
+                from .golem_cross import FULL as PROGRAM
             if args.plan_sha != digest(data):
                 p.error("Changed factorial registration")
         else:

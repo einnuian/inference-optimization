@@ -45,14 +45,16 @@ def _measured(rows, name, size):
                 acceptance_rate=accepted/proposed if proposed else None)
 
 
-def verify(data, rows, audits, serial, base, batched, *, fixed_readout=False, interleaved=None):
+def verify(data, rows, audits, serial, base, batched, *, fixed_readout=False, interleaved=None, wide=None):
     """Compare both timing passes and count prompts whose trees or advances change."""
     methods = [serial, base, batched]
     layouts = {serial: [1, False], base: [32, True], batched: [32, True]}
     grouped = {batched}
-    if interleaved is not None:
-        left, both = interleaved
-        if fixed_readout or len({*methods, left, both}) != 5:
+    if wide is not None and interleaved is None:
+        raise ValueError("Register the interleaved pair before the wide comparison")
+    alternates = [x for x in (interleaved, wide) if x is not None]
+    for left, both in alternates:
+        if fixed_readout or len({*methods, left, both}) != len(methods)+2:
             raise ValueError("Expected two distinct alternate verifier methods")
         methods.extend((left, both))
         layouts.update({left: [32, True], both: [32, True]})
@@ -93,7 +95,7 @@ def verify(data, rows, audits, serial, base, batched, *, fixed_readout=False, in
 
     changes = [compare(m, 1, m, 4) for m in methods]
     changes.extend(compare(base, n, batched, n) for n in (1, 4))
-    if interleaved is not None:
+    for left, both in alternates:
         for a, b in ((base, left), (batched, both), (left, both)):
             changes.extend(compare(a, n, b, n) for n in (1, 4))
     return dict(measured=list(totals.values()), changes=changes)

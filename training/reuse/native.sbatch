@@ -21,7 +21,7 @@ if [[ ${1:-} == --golem-queue || ${1:-} == --golem-queue-cross ]]; then
     program=golem_queue
     design=${1#--}
     shift
-elif [[ ${1:-} == --golem || ${1:-} == --golem-only || ${1:-} == --golem-cross || ${1:-} == --golem-cross-only ]]; then
+elif [[ ${1:-} == --golem || ${1:-} == --golem-only || ${1:-} == --golem-cross || ${1:-} == --golem-cross-only || ${1:-} == --golem-six ]]; then
     program=golem_joint
     design=${1#--}
     shift
@@ -78,7 +78,7 @@ case "$count" in 4|8|16|24|30|32) ;; *) exit 2 ;; esac
 if [[ $program == golem_queue ]]; then
     [[ $profile == dspine-depth && ${#mode[@]} == 1 && $count == 24 ]] || exit 2
 elif [[ $program == golem_joint ]]; then
-    if [[ $design == golem-cross ]]; then [[ $count == 24 ]] || exit 2; fi
+    if [[ $design == golem-cross || $design == golem-six ]]; then [[ $count == 24 ]] || exit 2; fi
     if [[ $design == golem-cross-only ]]; then [[ $count == 4 ]] || exit 2; fi
     [[ $profile == dspine-depth && ${#mode[@]} == 1 && ( $count == 4 || $count == 24 ) ]] || exit 2
 elif [[ $program == score_isolated ]]; then
@@ -122,7 +122,7 @@ if [[ $program == verified_panel || $program == quality_panel || $program == pac
         p1:depth:0|p2:dspine-depth:1|p3:depth:0|updates:depth:0) ;;
         rank31:depth:0|pool31:depth:0) test "$count" = 24 ;;
         quality:dspine-depth:0) test "$count" = 24 ;;
-        golem:dspine-depth:1|golem-only:dspine-depth:1|golem-cross:dspine-depth:1|golem-cross-only:dspine-depth:1) [[ $program == golem_joint && $gpu != H100* ]] || exit 2 ;;
+        golem:dspine-depth:1|golem-only:dspine-depth:1|golem-cross:dspine-depth:1|golem-cross-only:dspine-depth:1|golem-six:dspine-depth:1) [[ $program == golem_joint && $gpu != H100* ]] || exit 2 ;;
         golem-queue:dspine-depth:1|golem-queue-cross:dspine-depth:1) [[ $program == golem_queue && $gpu != H100* ]] || exit 2 ;;
         packets:joint:1) [[ $count == 4 || $count == 24 ]] ;;
         *) exit 2 ;;
@@ -176,8 +176,12 @@ if [[ $program == golem_joint || $program == golem_queue ]]; then
     wait "$staged"
     PYTHONPATH=.:tests "$dev" -B -m unittest test_stage_teacher test_group_native test_packet_cost \
         test_golem_batch test_golem_records test_golem_study test_golem_joint
-    if [[ $design == golem-cross || $design == golem-cross-only || $design == golem-queue-cross ]]; then
+    if [[ $design == golem-cross || $design == golem-cross-only || $design == golem-queue-cross || $design == golem-six ]]; then
         args+=(--cross)
+        if [[ $design == golem-six ]]; then
+            args+=(--wide)
+            PYTHONPATH=.:tests "$dev" -B -m unittest test_wide_graph
+        fi
         PYTHONPATH=.:tests "$dev" -B -m unittest test_tile_graph test_packet_checks test_interleaved_matmul test_golem_cross
     fi
     if [[ $program == golem_queue ]]; then
@@ -233,7 +237,7 @@ cmd=(-B -u -m "training.reuse.$program")
 prepare=("${args[@]}" --count "$count" --profile "$profile")
 if (( ${#mode[@]} )); then prepare+=(--mirrored); fi
 if [[ $program == golem_joint && ( $design == golem-only || $design == golem-cross-only ) ]]; then prepare+=(--controlled-only); fi
-if [[ $program == golem_queue || ${design:-} == golem-cross || ${design:-} == golem-cross-only ]]; then
+if [[ $program == golem_queue || ${design:-} == golem-cross || ${design:-} == golem-cross-only || ${design:-} == golem-six ]]; then
     plan_sha=$("$dev" "${cmd[@]}" prepare "${prepare[@]}")
     [[ $plan_sha =~ ^[a-f0-9]{64}$ ]] || exit 2
     args+=(--plan-sha "$plan_sha")

@@ -12,11 +12,14 @@ from training.reuse import golem_cross as c, golem_joint as joint, golem_records
 from training.reuse.packet_layout import CAPACITY, shapes
 
 
-def factorial():
+def factorial(*, wide=False):
     data, rows, paths = example()
     methods = ["serial", "base", "batched", "tiles", "both"]
-    data = dict(data, methods=methods, layouts=dict(data["layouts"], tiles=[32, True], both=[32, True]))
     renamed = dict(tiles="base", both="batched")
+    if wide:
+        methods.extend(("wide", "widegroup"))
+        renamed.update(wide="base", widegroup="batched")
+    data = dict(data, methods=methods, layouts={**data["layouts"], **{m: [32, True] for m in renamed}})
     timed, replay = [], []
     for rep, order, group, name in packet_records.sequence(data["labels"], methods):
         old = renamed.get(name, name)
@@ -105,3 +108,41 @@ class Factorial(TestCase):
                 self.assertEqual(data["native"], [] if controlled else joint.NATIVE)
                 with self.assertRaises(ValueError):
                     joint.design(a, count, not controlled)
+
+    def test_full_schedule(self):
+        data, rows, paths = factorial(wide=True)
+        options = dict(interleaved=("tiles", "both"), wide=("wide", "widegroup"))
+        args = data, rows, paths, "serial", "base", "batched"
+        info = golem_records.verify(*args, **options)
+        self.assertEqual(len(info["measured"]), 14)
+        self.assertEqual(len(info["changes"]), 21)
+        for pair in (dict(wide=options["wide"]), dict(interleaved=options["wide"]),
+                     dict(interleaved=options["wide"], wide=options["wide"])):
+            with self.assertRaises(ValueError):
+                golem_records.verify(*args, **pair)
+        for method in options["wide"]:
+            for width in (1, 4):
+                bad = deepcopy(paths)
+                audit = next(r for r in bad if r["method"] == method and len(r["indices"]) == width
+                             and 1 in r["indices"])
+                audit["events"][audit["indices"].index(1)][0][4][-1] = 99
+                with self.assertRaises(ArithmeticError):
+                    golem_records.verify(data, rows, bad, "serial", "base", "batched", **options)
+
+    def test_wide_factorial(self):
+        cells = {(m, r, 4, i): {"seconds": sec}
+                 for m, sec in ((c.BASE, 2.), (c.BATCHED, 1.7), (c.WIDE, 1.8), (c.GROUP_WIDE, 1.6))
+                 for r in (0, 1) for i in range(0, 24, 4)}
+        out, = c.interaction(cells, 24, wide=True)
+        self.assertAlmostEqual(out["extra_saved_ms"], -100.)
+        with TemporaryDirectory() as folder, mock.patch.object(joint, "requests", fixture):
+            a = NS(root=Path(folder), study="study", cross=True, wide=True, gpu="A6000")
+            data = joint.design(a, 24, False)
+            self.assertEqual(data["program"], c.FULL)
+            self.assertEqual(data["methods"], list(c.ALL))
+            self.assertEqual(data["native"], joint.NATIVE)
+            with self.assertRaises(ValueError):
+                joint.design(a, 4, True)
+            a.cross = False
+            with self.assertRaises(ValueError):
+                joint.design(a, 24, False)

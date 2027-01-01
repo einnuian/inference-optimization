@@ -21,20 +21,22 @@ SOURCE = {SERIAL: SERIAL, BASE: BASE, BATCHED: BATCHED, PROJECT: BASE,
           BOTH: BATCHED, WIDE: BASE, GROUP_WIDE: BATCHED}
 PAIRS = ((BASE, PROJECT), (BATCHED, BOTH), (PROJECT, BOTH), (BASE, BOTH), (SERIAL, BOTH))
 PROGRAM = "golem-cross-v1"
+FULL = "golem-six-v1"
 
 
-def interaction(cells, count):
+def interaction(cells, count, *, wide=False):
     """Keep both passes and all four methods together for each resampled quartet."""
     if count not in (4, 24, 96):
         raise ValueError("Expected registered quartets")
     means = {}
-    for method in (BASE, BATCHED, PROJECT, BOTH):
+    single, combined_method = (WIDE, GROUP_WIDE) if wide else (PROJECT, BOTH)
+    for method in (BASE, BATCHED, single, combined_method):
         means[method] = np.array([sum(cells[method, r, 4, i]["seconds"] for r in (0, 1)) / 2
                                   for i in range(0, count, 4)])
     base = means[BASE]
     draft = base - means[BATCHED]
-    verifier = base - means[PROJECT]
-    combined = base - means[BOTH]
+    verifier = base - means[single]
+    combined = base - means[combined_method]
     extra = combined - draft - verifier
     n = len(base)
     lo = hi = None
@@ -94,12 +96,14 @@ def validate_alternate(checks, extra):
 def reconcile(folder, data, rows):
     file = folder/"paths.jsonl"
     audits = golem_study.read_rows(file)
-    stats = golem_records.verify(data, rows, audits, SERIAL, BASE, BATCHED, interleaved=(PROJECT, BOTH))
+    wide = (WIDE, GROUP_WIDE) if data["program"] == FULL else None
+    stats = golem_records.verify(data, rows, audits, SERIAL, BASE, BATCHED,
+                                 interleaved=(PROJECT, BOTH), wide=wide)
     return dict(paths=sha_file(file), stats=stats, components=golem_study.components(audits))
 
 
 def validate(folder, data, rows, checks):
-    validate_checks(checks)
+    validate_checks(checks, include_wide=data["program"] == FULL)
     audited = reconcile(folder, data, rows)
     if any(digest(checks[k]) != digest(v) for k, v in audited.items()):
         raise ArithmeticError("Changed factorial replay or component clocks")
@@ -109,8 +113,10 @@ def validate(folder, data, rows, checks):
 def run(args, data):
     source(args.root)
     plan, folder, info = begin(args, "controlled")
-    if (plan != data or data["methods"] != list(METHODS)
-            or data["layouts"] != {k: list(v) for k, v in METHODS.items()}
+    include_wide = data["program"] == FULL
+    methods = ALL if include_wide else METHODS
+    if (plan != data or data["program"] not in (FULL, PROGRAM) or data["methods"] != list(methods)
+            or data["layouts"] != {k: list(v) for k, v in methods.items()}
             or max(max(map(len, data["inputs"])), sum(map(len, data["warm"]))) + data["cap"] + 63 > CAPACITY):
         raise ValueError("Changed Golem factorial methods or context limits")
     write_json(folder/"requests.json", data)
@@ -121,12 +127,12 @@ def run(args, data):
     warm += [torch.cat([a, b], 1) for a, b in (warm, warm[::-1])]
     prompts = [torch.tensor([x], device="cuda") for x in data["inputs"]]
     engine, drafts, group, checks = golem_study.prepare(args.root, data, warm, eos)
-    dispatch = qualify(engine, drafts, group, warm, eos, checks)
+    dispatch = qualify(engine, drafts, group, warm, eos, checks, include_wide=include_wide)
     print("QUALIFIED", digest(checks), flush=True)
     info.update(setup_peak=torch.cuda.max_memory_allocated())
     torch.cuda.reset_peak_memory_stats()
     golem_study.evaluate(folder, engine, data, prompts, drafts, eos, group,
-                         methods=METHODS, routes=dispatch)
+                         methods=methods, routes=dispatch)
     info.update(evaluation_peak=torch.cuda.max_memory_allocated())
     checks.update(reconcile(folder, data, golem_study.read_rows(folder/"timing.jsonl")))
     finish(folder, info, checks)

@@ -88,6 +88,9 @@ class GolemJoint(TestCase):
         for mode, flags, count, kernel, valid in (
                 ("--golem", ["--mirrored"], "4", [folder], True),
                 ("--golem-cross", ["--mirrored"], "24", [folder], True),
+                ("--golem-six", ["--mirrored"], "24", [folder], True),
+                ("--golem-six", ["--mirrored"], "4", [folder], False),
+                ("--golem-six", ["--mirrored"], "24", [], False),
                 ("--golem-cross-only", ["--mirrored"], "4", [], True),
                 ("--golem-cross", ["--mirrored"], "4", [folder], False),
                 ("--golem-cross-only", ["--mirrored"], "24", [], False),
