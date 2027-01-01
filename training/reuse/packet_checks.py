@@ -15,12 +15,13 @@ PRODUCTS = ("query", "key", "up", "down", "vocabulary")
 MULTI = tuple(group for n in (2, 3, 4) for group in combinations(range(4), n))
 
 
-def products(engine):
+def products(engine, *, linear=None):
     """Use real weights, including the large vocabulary and the split reductions."""
     layer = engine.target.model.layers[0]
     modules = (layer.self_attn.q_proj, layer.self_attn.k_proj, layer.mlp.up_proj,
                layer.mlp.down_proj, engine.target.get_output_embeddings())
-    linear = engine.banks[0].linear
+    if linear is None:
+        linear = engine.banks[0].linear
     records = []
     for label, proj in zip(PRODUCTS, modules, strict=True):
         w = proj.weight

@@ -51,7 +51,7 @@ def _outputs(results, blocks, layers):
 
 @torch.inference_mode()
 def checked_verify(baseline, grouped, blocks):
-    """Return the grouped outputs with the grouped KV writes ready for compaction."""
+    """Return the candidate outputs and leave its KV writes ready for compaction."""
     storage = _banks(baseline, grouped)
     PairedQwen.key(blocks, 4, 128)
     writes = {}
@@ -86,7 +86,7 @@ def checked_verify(baseline, grouped, blocks):
     for i, bank in enumerate(_banks(baseline, grouped)):
         if bank is not storage[i]:
             raise ValueError("A replay replaced private storage")
-        _same(expected[i], bank, f"grouped KV for owner {i}")
+        _same(expected[i], bank, f"candidate KV for owner {i}")
     for block, left, right in zip(blocks, saved, _outputs(actual, blocks, layers), strict=True):
         if not torch.stack([torch.isfinite(x).all() for x in left]).all():
             raise ArithmeticError(f"Nonfinite verifier output for owner {block.owner}")

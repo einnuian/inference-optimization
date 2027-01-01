@@ -81,7 +81,7 @@ class InterleavedMatmulTest(TestCase):
         paired = kwargs.get("interleave", False) and rows > 64
         grid = (width//32, parts, 1) if paired else (width//64, parts, (rows+bm-1)//bm)
         expected = [("_dot", grid, (rows, width, 256, parts, 64, 64, bm, paired),
-                     dict(num_warps=4, num_stages=3))]
+                     dict(num_warps=8 if bm == 128 else 4, num_stages=3))]
         if parts == 4:
             expected.append(("_sum_parts", (rows*width//256,), (rows*width, 256), {}))
         self.assertEqual(self.launches, expected)
@@ -104,6 +104,24 @@ class InterleavedMatmulTest(TestCase):
             with self.subTest(rows=rows, width=width):
                 self.check_projection(rows, width, 64)
                 self.check_projection(rows, width, 64, interleave=True)
+
+    def test_three_and_four_owner_tile(self):
+        for rows in (65, 96, 128):
+            for width in (1024, 4096, 12288):
+                with self.subTest(rows=rows, width=width):
+                    self.check_projection(rows, width, 64 if width == 1024 else 128, wide=True)
+
+    def test_one_and_two_owner_controls(self):
+        for rows, bm in ((1, 16), (32, 32), (64, 64)):
+            with self.subTest(rows=rows):
+                self.check_projection(rows, 4096, bm, wide=True)
+
+    def test_alternatives_are_exclusive(self):
+        layer = SimpleNamespace(weight=torch.empty(4096, 256, dtype=torch.bfloat16), bias=None)
+        for opts in (dict(wide=True, interleave=True), dict(wide=1), dict(interleave="no")):
+            with self.assertRaisesRegex(ValueError, "at most one"):
+                self.matmul.linear(layer.weight[:128], layer, **opts)
+        self.assertFalse(self.launches)
 
     def test_row_limit(self):
         layer = SimpleNamespace(weight=torch.empty(256, 256, dtype=torch.bfloat16), bias=None)

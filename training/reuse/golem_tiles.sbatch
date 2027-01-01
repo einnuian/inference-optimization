@@ -17,6 +17,8 @@ usage() {
     echo "Usage: sbatch training/reuse/golem_tiles.sbatch {4|24} PANEL" >&2
     echo "       sbatch training/reuse/golem_tiles.sbatch --private-attention 4 PANEL" >&2
     echo "       sbatch training/reuse/golem_tiles.sbatch --private-attention 24 PANEL PILOT_DIR" >&2
+    echo "       sbatch training/reuse/golem_tiles.sbatch --wide 4 PANEL" >&2
+    echo "       sbatch training/reuse/golem_tiles.sbatch --wide 24 PANEL PILOT_DIR" >&2
     exit 2
 }
 
@@ -24,11 +26,14 @@ mode=tiles
 if [[ ${1:-} == --private-attention ]]; then
     mode=private-attention
     shift
+elif [[ ${1:-} == --wide ]]; then
+    mode=wide
+    shift
 fi
 [[ ( ${1:-} == 4 || ${1:-} == 24 ) && -n ${2:-} ]] || usage
 count=$1
 panel=$2
-if [[ $mode == private-attention && $count == 24 ]]; then
+if [[ $mode != tiles && $count == 24 ]]; then
     [[ $# == 3 && -n ${3:-} ]] || usage
 else
     [[ $# == 2 ]] || usage
@@ -71,10 +76,15 @@ tests=(test_stage_teacher test_packet_checks test_packet_decode
        test_interleaved_matmul test_tile_pairs test_tile_graph test_golem_tiles)
 module=training.reuse.golem_tiles
 args=(measure --root "$work/inputs" --study "$panel" --count "$count" --gpu "$gpu" --out "$out")
-if [[ $mode == private-attention ]]; then
+if [[ $mode != tiles ]]; then
     module=training.reuse.golem_private
-    tests+=(test_private_graph test_private_qwen test_private_checks test_private_launcher
-            test_private_kernels test_private_lockstep)
+    if [[ $mode == wide ]]; then
+        args+=(--wide)
+        tests+=(test_wide_graph test_private_checks test_private_launcher test_private_lockstep)
+    else
+        tests+=(test_private_graph test_private_qwen test_private_checks test_private_launcher
+                test_private_kernels test_private_lockstep)
+    fi
     if [[ $count == 24 ]]; then
         test -s "$3/complete.json"
         args+=(--pilot "$3")

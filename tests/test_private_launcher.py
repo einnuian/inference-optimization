@@ -14,8 +14,12 @@ RELEASE = "a"*40
 
 class PrivateLauncher(TestCase):
     def test_sbatch_private_arguments(self):
+        for mode in ("--private-attention", "--wide"):
+            with self.subTest(mode=mode):
+                self.check_sbatch_mode(mode)
+
+    def check_sbatch_mode(self, mode):
         guards = test_tile_launcher.TileLauncher().check_guards
-        mode = "--private-attention"
         for args in ((), ("4",), ("4", "panel", "pilot"), ("24", "panel"),
                      ("24", "panel", ""), ("24", "panel", "pilot", "more"), ("8", "panel")):
             with self.subTest(args=args):
@@ -40,7 +44,8 @@ class PrivateLauncher(TestCase):
         self.verify = self.enterContext(patch.object(tiles, "verify"))
 
     def record(self, release=RELEASE, gpu="NVIDIA RTX A6000"):
-        self.receipt.write_text(json.dumps(dict(identity=dict(release=release, gpu=gpu))))
+        identity = dict(release=release, gpu=gpu, method=private.private_graph.PROGRAM)
+        self.receipt.write_text(json.dumps(dict(identity=identity)))
 
     def plan(self, args, graph):
         self.assertIs(graph, private.private_graph)
@@ -110,6 +115,11 @@ class PrivateLauncher(TestCase):
 
 class PrivateReceipts(TestCase):
     def test_development_verification_binds_the_exact_pilot(self):
+        for graph in (private.private_graph, private.wide_graph):
+            with self.subTest(program=graph.PROGRAM):
+                self.check_receipts(graph)
+
+    def check_receipts(self, graph):
         root = Path(self.enterContext(TemporaryDirectory()))/RELEASE
         pilot, run = root/"pilot", root/"run"
 
@@ -130,12 +140,23 @@ class PrivateReceipts(TestCase):
         with (patch.dict(os.environ, REUSE_COMMIT=RELEASE), patch("builtins.print"),
               patch.object(tiles, "requests", requests), patch.object(tiles, "run", write_fixture),
               patch.object(tiles, "score", return_value={"speedup": 0.8}),
-              patch.object(private.private_graph, "validate")):
+              patch.object(graph, "validate")):
             common = ["--root", "root", "--study", "panel"]
-            private.main(["measure", *common, "--gpu", "A6000", "--count", "4", "--out", str(pilot)])
+            wide = graph is private.wide_graph
+            flags = ["--wide"] if wide else []
+            private.main(["measure", *flags, *common, "--gpu", "A6000", "--count", "4", "--out", str(pilot)])
             self.assertTrue(tiles.read(pilot/"requests.json")["pilot_lockstep"])
             dev = [*common, "--gpu", "L40", "--count", "24", "--out", str(run), "--pilot", str(pilot)]
+            other = dev if wide else [*dev, "--wide"]
+            dev = [*flags, *dev]
+            for action in ("measure", "verify"):
+                with self.assertRaisesRegex(ValueError, "same program"):
+                    private.main([action, *other])
+            self.assertFalse(run.exists())
             private.main(["measure", *dev])
+            plan = tiles.read(run/"requests.json")
+            self.assertEqual(plan["program"], graph.PROGRAM)
+            self.assertEqual(plan["methods"], list(graph.VARIANTS))
             private.main(["verify", *dev])
             # A whitespace change leaves the pilot valid and changes its exact file digest.
             with (pilot/"complete.json").open("a") as stream:
